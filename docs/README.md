@@ -20,6 +20,8 @@ How you sign in depends on how the server was set up:
   TraceFolio has no password of its own for you.
 
 The gallery has your artifacts and the ones shared with you. Search it by title or description.
+Each card shows the artifact's main picture or the top of its page, made in the background when
+Chrome is installed.
 Click an artifact to open it in the viewer, where the top bar has its version picker, **Share** and
 **Export**.
 

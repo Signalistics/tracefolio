@@ -24,10 +24,25 @@ let query = params.get("q") ?? "";
 let cursor = null;
 let request = 0; // only the newest request may draw, so a slow answer never overwrites a newer one
 
-function card(item) {
+// `keepRoom` is the page's `thumbnails`: this install can make them, so a card without its picture yet
+// still holds the space and the grid does not jump when it arrives.
+function card(item, keepRoom) {
   const a = document.createElement("a");
   a.className = "card";
   a.href = `/a/${encodeURIComponent(item.id)}`;
+
+  if (item.thumbnail || keepRoom) {
+    const thumb = document.createElement("div");
+    thumb.className = "card-thumb";
+    if (item.thumbnail) {
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.alt = "";
+      img.src = item.thumbnail;
+      thumb.append(img);
+    }
+    a.append(thumb);
+  }
 
   const top = document.createElement("div");
   top.className = "card-top";
@@ -78,7 +93,7 @@ async function load(append) {
     const page = await api(`/api/artifacts?${qs}`);
     if (mine !== request) return;
     if (!append) cards.replaceChildren();
-    cards.append(...page.items.map(card));
+    cards.append(...page.items.map((item) => card(item, page.thumbnails)));
     cursor = page.next;
     more.hidden = cursor === null;
     status.textContent = cards.childElementCount === 0 ? (query ? `Nothing matches “${query}”.` : EMPTY[scope]) : "";
