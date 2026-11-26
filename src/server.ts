@@ -162,15 +162,16 @@ export function startServer(cfg: Config): RunningServer {
     content,
     setupLink,
     thumbnails,
-    // Stops taking requests at once, then ends the update check and the thumbnail in progress, closes
-    // Chrome, then the database. Safe to call twice.
+    // Stops taking requests at once, then ends the update check, and closes Chrome as the thumbnail
+    // maker stops, so a render in progress ends at once (and records nothing); then the database. Safe
+    // to call twice.
     stop: () => {
       if (stopping === null) {
         clearInterval(timer);
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = Promise.all([checksStopped, thumbnails.stop()]).then(closeRenderer).finally(() => db.close());
+        stopping = Promise.all([checksStopped, thumbnails.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
       }
       return stopping;
     },

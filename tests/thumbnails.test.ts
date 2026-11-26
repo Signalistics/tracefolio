@@ -109,6 +109,15 @@ describe("nextPendingThumb", () => {
     const row = db.query("SELECT thumb_failed_at AS at, thumb_failed_by AS by, thumb_error AS error FROM versions WHERE artifact_id = ?").get(a);
     expect(row).toEqual({ at: "2026-02-01T00:00:00.000Z", by: "0.3.0", error: "did not load" });
   });
+
+  test("a skipped version is passed over; a newer version of it is not", async () => {
+    const a = await make("A", "2026-01-01T00:00:00.000Z");
+    const b = await make("B", "2026-01-03T00:00:00.000Z");
+    expect(nextPendingThumb(db, "0.3.0", [{ artifactId: b, version: 1 }])).toEqual({ artifactId: a, version: 1 });
+    expect(nextPendingThumb(db, "0.3.0", [{ artifactId: b, version: 1 }, { artifactId: a, version: 1 }])).toBeNull();
+    await publishVersion(db, cfg, b, { author: "bob", baseVersion: 1, page: enc("<title>B2</title>"), files: [] });
+    expect(nextPendingThumb(db, "0.3.0", [{ artifactId: b, version: 1 }])).toEqual({ artifactId: b, version: 2 });
+  });
 });
 
 describe("thumbOf and currentThumbs", () => {

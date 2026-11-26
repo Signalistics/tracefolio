@@ -149,6 +149,43 @@ describe("stopping the server mid-render (RF4)", () => {
       await stop(r);
     }
   });
+
+  test("ends the render at once: well inside the 5 s a stop is given", async () => {
+    const r = await start({}, undefined, {}, { thumbnails: true });
+    try {
+      await publish(r, HUNG_PAGE, {}, {}, ALICE);
+      const deadline = Date.now() + 10_000;
+      while (!exportsUnderway() && Date.now() < deadline) await Bun.sleep(20);
+      await Bun.sleep(1_500); // Chrome is up and the page is loading
+      const t = Date.now();
+      await r.srv.stop();
+      expect(Date.now() - t).toBeLessThan(4_000);
+    } finally {
+      await stop(r);
+    }
+  });
+});
+
+describe("a page that breaks the maker in an unexpected way", () => {
+  test("is passed over for the rest of the process, recording nothing; older pages still get theirs", async () => {
+    const r = await start();
+    try {
+      const older = await publish(r, "<title>Older</title><p>older</p>", {}, {}, ALICE);
+      await Bun.sleep(5);
+      // Its poster is not a URL, so reading the page's pictures throws (not a RenderFailedError).
+      const odd = await publish(r, '<title>Odd</title><video poster="http://[bad" width="400" height="300"></video>', {}, {}, ALICE);
+      const maker = startThumbnails(r.srv.db, r.cfg);
+      await maker.idle();
+      expect(thumbState(r, odd)).toEqual({ thumb_failed_at: null, thumb_failed_by: null, thumb_sha: null });
+      expect(thumbState(r, older).thumb_sha).not.toBeNull();
+      maker.wake(); // not tried again
+      await maker.idle();
+      expect(thumbState(r, odd).thumb_sha).toBeNull();
+      await maker.stop();
+    } finally {
+      await stop(r);
+    }
+  });
 });
 
 describe("without a working Chrome", () => {

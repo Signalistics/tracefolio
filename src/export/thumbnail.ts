@@ -23,6 +23,7 @@ import { exportReader, type ExportReader } from "./stored";
 
 const WEBP_QUALITY = 80;
 const BUSY_RETRY_MS = 60_000; // the export queue was full: people's exports go first
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const WEBP = { type: "webp", quality: WEBP_QUALITY } as const;
 
 // Runs in the page: its visible pictures (an <img>, or a <video>'s poster) in document order, as the
@@ -113,13 +114,15 @@ export type ThumbnailMaker = {
 // Starts the backfill at once. A render that failed because of the page is recorded against `running`
 // (this TraceFolio version), so it is tried again only under another one. Nothing else is recorded:
 // a browser that will not start, the server stopping, a full queue, a version that is no longer the
-// current one (replaced, trashed or gone).
+// current one (replaced, trashed or gone). A version that fails in any other way is logged and passed
+// over until the process restarts, so one odd page never holds up the pages behind it.
 export function startThumbnails(db: Database, cfg: Config, running: string = currentVersion()): ThumbnailMaker {
   const available = () => rendererAvailable(cfg);
   let stopping = false;
   let loop: Promise<void> | null = null;
   let wokenWhileRunning = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
+  const passedOver: PendingThumb[] = [];
 
   const makeOne = async ({ artifactId, version }: PendingThumb): Promise<void> => {
     try {
@@ -134,10 +137,11 @@ export function startThumbnails(db: Database, cfg: Config, running: string = cur
   };
 
   // One render at a time until nothing is pending. Returns early when the queue is full (and comes
-  // back later) or the maker is stopping; throws on anything unexpected.
+  // back later), the maker is stopping (a render torn down by the stop says nothing), or Chrome would
+  // not start; throws on anything unexpected that is not one version's.
   const run = async (): Promise<void> => {
     while (!stopping && available()) {
-      const next = nextPendingThumb(db, running);
+      const next = nextPendingThumb(db, running, passedOver);
       if (next === null) return;
       let leave: () => void;
       try {
@@ -151,14 +155,18 @@ export function startThumbnails(db: Database, cfg: Config, running: string = cur
       try {
         if (stopping) return;
         await makeOne(next);
+      } catch (err) {
+        if (stopping || !available()) return;
+        console.error(`thumbnail of ${next.artifactId} v${next.version} failed; passed over until restart:`, messageOf(err));
+        passedOver.push(next);
       } finally {
         leave();
       }
     }
   };
 
-  // An unexpected error stops the maker until the next wake (a browser that would not start has
-  // already turned available() off, so that wake does nothing until a launch works).
+  // An unexpected error stops the maker until the next wake. A browser that would not start has
+  // already turned available() off (and said so), so that wake does nothing until a launch works.
   function wake(): void {
     if (stopping) return;
     if (retry !== null) clearTimeout(retry);
@@ -169,7 +177,7 @@ export function startThumbnails(db: Database, cfg: Config, running: string = cur
     }
     wokenWhileRunning = false;
     loop = run()
-      .catch((err) => console.error("thumbnail failed:", err instanceof Error ? err.message : err))
+      .catch((err) => console.error("thumbnails stopped:", messageOf(err)))
       .finally(() => {
         loop = null;
         if (wokenWhileRunning) wake();

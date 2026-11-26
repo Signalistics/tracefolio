@@ -47,16 +47,17 @@ export type PendingThumb = { artifactId: string; version: number };
 
 // The current version of the most recently updated artifact that is not in the trash and has no
 // thumbnail. A version whose render failed under `running` (this TraceFolio version) is left alone;
-// a later release tries it again.
-export function nextPendingThumb(db: Database, running: string): PendingThumb | null {
+// a later release tries it again. So is each version in `skip` (the caller's own, unrecorded list).
+export function nextPendingThumb(db: Database, running: string, skip: readonly PendingThumb[] = []): PendingThumb | null {
+  const notSkipped = skip.map(() => " AND NOT (a.id = ? AND a.current_version = ?)").join("");
   const row = db
     .query(
       `SELECT a.id AS artifactId, a.current_version AS version
        FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.n = a.current_version
-       WHERE a.deleted_at IS NULL AND v.thumb_sha IS NULL AND v.thumb_failed_by IS NOT ?
+       WHERE a.deleted_at IS NULL AND v.thumb_sha IS NULL AND v.thumb_failed_by IS NOT ?${notSkipped}
        ORDER BY a.updated_at DESC, a.id LIMIT 1`,
     )
-    .get(running) as PendingThumb | null;
+    .get(running, ...skip.flatMap((p) => [p.artifactId, p.version])) as PendingThumb | null;
   return row;
 }
 
