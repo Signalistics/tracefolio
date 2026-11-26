@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# folio-admin: Folio's admin commands, run on the machine that holds its data. Link it onto your
+# PATH, for example:  ln -s "<folio dir>/examples/folio-admin" ~/.local/bin/folio-admin
+#
+# It loads the same settings file the service uses, so it finds the same data folder and secrets.
+# Keep that file to plain NAME=value lines (no quotes, no $, no export): systemd reads it too, and
+# parses it differently from bash. A .env file in the clone is read only when you run this from the
+# clone folder. Name another file with FOLIO_ENV_FILE; with no file it uses what is already in your
+# environment. Needs bun on the PATH, and read access to the settings file and data.
+set -euo pipefail
+ENV_FILE=${FOLIO_ENV_FILE:-/etc/folio/folio.env}
+if [[ -f $ENV_FILE ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "$ENV_FILE"
+  set +a
+fi
+REPO=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+exec bun "$REPO/src/admin.ts" "$@"

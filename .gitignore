@@ -1,0 +1,8 @@
+node_modules/
+dist/
+# local tooling
+.superpowers/
+*.log
+.release-deny
+# local settings: bun reads a .env file in the folder it starts in
+.env

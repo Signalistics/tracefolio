@@ -1,0 +1,83 @@
+// Persistence: opens folio.db and brings its schema up to date.
+import { Database } from "bun:sqlite";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Each entry is the SQL that moves the database from version index to index + 1.
+// schema.sql is version 1; a later change appends a step here.
+const MIGRATIONS: string[] = [
+  readFileSync(join(import.meta.dir, "schema.sql"), "utf8"),
+  // 2: the content port looks CDN copies up by sha.
+  "CREATE INDEX cdn_cache_sha ON cdn_cache (sha);",
+  // 3: view tokens carry this, so a change of who may see an artifact ends the links already out.
+  "ALTER TABLE artifacts ADD COLUMN access_epoch INTEGER NOT NULL DEFAULT 0;",
+  // 4: the people the gateway has shown us, so a page can name them (the `user` capability), and the groups they came in with, so a group grant reaches them.
+  "CREATE TABLE people (name TEXT PRIMARY KEY, display_name TEXT NOT NULL, email TEXT, groups TEXT NOT NULL DEFAULT '[]', seen_at TEXT NOT NULL);",
+  // 5: the db capability's documents, one store per artifact; `parent` is the collection path.
+  `CREATE TABLE db_docs (artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    path TEXT NOT NULL, parent TEXT NOT NULL, body TEXT NOT NULL, version INTEGER NOT NULL,
+    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, lease_holder TEXT, lease_until TEXT,
+    PRIMARY KEY (artifact_id, path));
+  CREATE INDEX db_docs_parent ON db_docs (artifact_id, parent);`,
+  // 6: a page's localStorage and sessionStorage (area local or session), one JSON object per viewer; a session row also names its browser tab.
+  `CREATE TABLE page_storage (viewer TEXT NOT NULL, artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    area TEXT NOT NULL, tab TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (viewer, artifact_id, area, tab));`,
+  // 7: built-in sign-in. An account holds only what signing in needs; the display name, email and groups stay in `people`. Accounts are disabled, never deleted, so a name is never reused. A link is stored by the SHA-256 of its token; `name` is null for the first-run setup link.
+  `CREATE TABLE accounts (name TEXT PRIMARY KEY, password_hash TEXT,
+    role TEXT NOT NULL CHECK (role IN ('admin','member')), disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+  CREATE TABLE account_links (hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('setup','invite','reset')),
+    name TEXT, expires_at TEXT, created_at TEXT NOT NULL);`,
+  // 8: built-in sign-in sessions, stored by the SHA-256 of the cookie value; what the browser said about itself is kept for the person's session list.
+  `CREATE TABLE signins (hash TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT NOT NULL,
+    address TEXT NOT NULL, agent TEXT NOT NULL);
+  CREATE INDEX signins_name ON signins (name);`,
+  // 9: a revoked agent token keeps its row, so its name is never given out again.
+  "ALTER TABLE agent_tokens ADD COLUMN revoked_at TEXT;",
+];
+
+const BUSY_MS = 5000;
+const WAL_RETRY_MS = 20;
+
+export function openDb(dataDir: string): Database {
+  mkdirSync(dataDir, { recursive: true });
+  const db = new Database(join(dataDir, "folio.db"), { create: true, strict: true });
+  try {
+    db.run(`PRAGMA busy_timeout = ${BUSY_MS}`); // first, so two processes opening a new database wait for each other
+    enableWal(db);
+    db.run("PRAGMA foreign_keys = ON");
+    migrate(db);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  return db;
+}
+
+// Switching a new database to WAL needs it to itself, and SQLite reports a clash at once rather than
+// through the busy timeout, so the wait is done here.
+function enableWal(db: Database): void {
+  const deadline = Date.now() + BUSY_MS;
+  for (;;) {
+    try {
+      db.run("PRAGMA journal_mode = WAL");
+      return;
+    } catch (err) {
+      if ((err as { code?: string }).code !== "SQLITE_BUSY" || Date.now() > deadline) throw err;
+      Bun.sleepSync(WAL_RETRY_MS);
+    }
+  }
+}
+
+// The version is read inside an IMMEDIATE transaction: a second process opening the same new database
+// waits here, then finds the work done instead of running it again.
+function migrate(db: Database): void {
+  db.transaction(() => {
+    const current = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    if (current > MIGRATIONS.length) {
+      throw new Error(`folio.db is at user_version ${current}, newer than this Folio (${MIGRATIONS.length})`);
+    }
+    for (let version = current; version < MIGRATIONS.length; version++) db.run(MIGRATIONS[version]!);
+    if (current < MIGRATIONS.length) db.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
+  }).immediate();
+}

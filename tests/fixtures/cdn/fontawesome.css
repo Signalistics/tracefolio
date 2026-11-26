@@ -1,0 +1,9 @@
+/* A made-up stylesheet for the tests, shaped like an icon-font CSS file on a CDN. */
+@import url("./brands.css");
+.fa { font-family: "Font Awesome 6 Free"; }
+@font-face {
+  font-family: "Font Awesome 6 Free";
+  src: url(../webfonts/fa-solid-900.woff2) format("woff2"), url('../webfonts/fa-solid-900.ttf?v=6.5.0#iefix') format("truetype");
+}
+.logo { background: url(data:image/png;base64,iVBORw0KGgo=); }
+.frag { fill: url(#gradient); }

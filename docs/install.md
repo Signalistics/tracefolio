@@ -1,0 +1,300 @@
+# Installing TraceFolio
+
+This guide covers running TraceFolio for yourself on one machine, running it as a service, putting it
+behind a TLS proxy, backups and upgrades. The commands, settings and files are named `folio`.
+
+## What you need
+
+- **Linux.** macOS should work but is untested.
+- **[Bun](https://bun.sh).** Tested with Bun 1.3.14.
+- **Chrome or Chromium**, for PDF, PNG and Markdown exports. Tested with Google Chrome 157. Without one, everything else works and
+  those exports answer `no_browser`. On macOS, Chrome is not on the `PATH`, so set
+  `FOLIO_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`.
+- **ffmpeg** (with the `ffprobe` that comes with it), for videos. Without it, videos are kept as
+  uploaded, with no poster frame.
+- **sqlite3** and **rsync**, only for the backup script.
+
+## First start
+
+```
+git clone https://github.com/Signalistics/tracefolio.git
+cd tracefolio
+bun install
+bun run start
+```
+
+TraceFolio prints where it keeps its data, its two addresses, the programs it found, and a setup link:
+
+```
+folio data directory: /home/<user>/.local/share/folio
+folio auth: builtin
+folio app: http://localhost:8796
+folio content: http://127.0.0.1:8797
+folio chrome: /usr/bin/google-chrome
+folio video conversion: /usr/bin/ffmpeg
+Set up TraceFolio: http://localhost:8796/welcome#<token>
+```
+
+Open the setup link in a browser on the same machine. Choose a name (lowercase letters, digits, `.`,
+`_` and `-`, starting with a letter or digit, at most 64 characters) and a password of 10 characters or more, click **Continue**, and you are signed in as
+the first admin. The link works once. Until it is used, a new one is printed at every start and the
+older ones stop working.
+
+The link is printed wherever the server's output goes, such as the service log. Anyone who can read
+that output can use the link, so make the first admin soon after the first start.
+
+Stop the server with Ctrl+C. It also stops cleanly on SIGTERM.
+
+## The two addresses
+
+TraceFolio serves two sites:
+
+- **the app** (`FOLIO_PUBLIC_APP_ORIGIN`): the gallery, the viewer, sign-in and the API;
+- **the content site** (`FOLIO_PUBLIC_CONTENT_ORIGIN`): the pages themselves.
+
+They must be different origins. A page is code someone else wrote, and the browser keeps it away
+from the app only because it comes from another origin. Never serve both from one origin, for
+example with a path for the content. Both must also be `https`, or both `http`: the browser refuses
+an `http` page framed in an `https` app. TraceFolio will not start if the two are the same origin or
+mix `https` and `http`.
+
+Always open the app at its own address. If you open it at another address that reaches the same
+server (`http://127.0.0.1:8796` when the app address is `http://localhost:8796`), the page loads but
+every change is refused with "open TraceFolio at http://localhost:8796".
+
+Three layouts work:
+
+1. **One machine, no proxy.** The defaults: `http://localhost:8796` and `http://127.0.0.1:8797`. Only
+   that machine can reach them. On plain-HTTP `localhost`, the browser sends TraceFolio's sign-in
+   cookie to every service on `localhost`, because cookies ignore ports. That is fine for one person
+   on their own computer. Otherwise, use HTTPS and two host names.
+2. **One host name, two ports, behind a TLS proxy**, for example `https://folio.example.com` and
+   `https://folio.example.com:8443`. Works, but both share the host's cookies; the proxy must drop
+   the `Cookie` header on the content site.
+3. **Two host names behind a TLS proxy**, for example `https://folio.example.com` and
+   `https://content.example.com`. Recommended for anything that faces the internet. If you can, put
+   the content site under a different registered domain, so it shares no cookies with the app at all.
+
+## Settings
+
+All settings are environment variables. Bun also reads a `.env` file (`NAME=value` lines) from the
+folder you start it in; `.env` is ignored by git. That suits a quick try on a laptop. `folio-admin`
+does not read it unless it is run from that same folder, so for anything lasting, put settings in a
+settings file (see [Running as a service](#running-as-a-service)), which the service and
+`folio-admin` both read.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `FOLIO_AUTH` | `builtin` | How people sign in: `builtin` (names and passwords kept by TraceFolio) or `gateway` (a proxy in front signs them in; see [Signing in through a proxy](proxy-sign-in.md)). |
+| `FOLIO_GATEWAY_KEY` | none | Gateway mode only, and required there: the shared secret the proxy sends. |
+| `FOLIO_TRUST_PROXY` | unset | `1`: a proxy in front adds `X-Forwarded-For`, and sign-in limits use the address it adds. `0`: use the connection's address. Required in builtin mode when the app address is not on this machine (see below). |
+| `FOLIO_APP_PORT` | `8796` | The app's port on 127.0.0.1. |
+| `FOLIO_CONTENT_PORT` | `8797` | The content site's port on 127.0.0.1. |
+| `FOLIO_PUBLIC_APP_ORIGIN` | `http://localhost:<app port>` | The app's address as browsers see it. |
+| `FOLIO_PUBLIC_CONTENT_ORIGIN` | `http://127.0.0.1:<content port>` | The content site's address as browsers see it. |
+| `FOLIO_DATA` | `$XDG_DATA_HOME/folio`, else `~/.local/share/folio` | The data folder. |
+| `FOLIO_TOKEN_SECRET` | the file `token-secret` in the data folder | Signs page links. At least 32 bytes when set. |
+| `FOLIO_ID_SECRET` | the file `id-secret` in the data folder | Derives the id each person has on each page. At least 32 bytes when set. Never change it (see Backups). |
+| `FOLIO_CHROME` | the first of `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` on the `PATH` | The browser used for exports. |
+| `FOLIO_EXPORT_BROWSER_IDLE_MS` | `60000` | How long the export browser stays open with no exports, in milliseconds. |
+| `FOLIO_VIEW_TOKEN_TTL` | `43200` | How long a page link lasts, in seconds (12 hours). |
+| `FOLIO_LIMIT_PAGE_BYTES` | `16777216` (16 MiB) | Largest page file. |
+| `FOLIO_LIMIT_TEXT_BYTES` | `16777216` (16 MiB) | Largest text file. |
+| `FOLIO_LIMIT_BINARY_BYTES` | `15728640` (15 MiB) | Largest other file. |
+| `FOLIO_LIMIT_VIDEO_BYTES` | `4294967296` (4 GiB) | Largest video. |
+| `FOLIO_LIMIT_FILES_PER_VERSION` | `511` | Files in one version. |
+| `FOLIO_LIMIT_ASSET_FILES` | `1000` | Uploaded files per artifact. |
+| `FOLIO_LIMIT_ASSET_BYTES` | `21474836480` (20 GiB) | Uploaded bytes per artifact. |
+
+Settings are checked at start. A number, mode, address or secret that is not valid stops the server
+with a one-line message that names the setting (`folio: FOLIO_AUTH must be "builtin" or "gateway", got "ldap"`).
+
+The server always listens on 127.0.0.1. To reach it from other machines, put a reverse proxy in
+front (see [Behind a TLS proxy](#behind-a-tls-proxy)).
+
+## Running as a service
+
+`examples/folio.service` is a systemd unit. Copy it to `/etc/systemd/system/folio.service` and replace
+its three placeholders: the user it runs as, the folder you cloned into, and the full path of `bun`
+(`command -v bun`).
+
+Settings go in `/etc/folio/folio.env`. It can hold secrets such as `FOLIO_GATEWAY_KEY`, and the
+server listens on 127.0.0.1, so any local user who could read that key could sign in as anyone.
+Make the folder and the file readable only by root and the service user's group (`<user>` is the
+account the service runs as; most systems give it a group of the same name). This is for the first
+time only: the second line makes an empty file, and would replace one you already have.
+
+```
+sudo install -d -m 750 -o root -g <user> /etc/folio
+sudo install -m 640 -o root -g <user> /dev/null /etc/folio/folio.env
+sudoedit /etc/folio/folio.env
+```
+
+If the file already exists, fix its owner and mode instead:
+
+```
+sudo chown root:<user> /etc/folio/folio.env
+sudo chmod 640 /etc/folio/folio.env
+```
+
+Write one `NAME=value` per line, with no quotes, no `$` and no `export`: systemd and the
+`folio-admin` wrapper read the file in different ways, and only plain lines mean the same to both.
+Then:
+
+```
+sudo systemctl daemon-reload
+sudo systemctl enable --now folio
+journalctl -u folio | grep "Set up TraceFolio"
+```
+
+The last line finds the setup link on the first start.
+
+## Behind a TLS proxy
+
+`examples/caddy.example` is a [Caddy](https://caddyserver.com) configuration for the two-host-name
+layout. Caddy gets certificates by itself when both names point at the machine and ports 80 and 443
+are reachable. Any reverse proxy works if it:
+
+- sends each name to its port on 127.0.0.1;
+- removes the `Cookie` header on the way to the content site;
+- appends the client's address to `X-Forwarded-For` (TraceFolio reads the last entry).
+
+Then tell TraceFolio its public addresses, in `/etc/folio/folio.env`:
+
+```
+FOLIO_PUBLIC_APP_ORIGIN=https://folio.example.com
+FOLIO_PUBLIC_CONTENT_ORIGIN=https://content.example.com
+FOLIO_TRUST_PROXY=1
+```
+
+In builtin mode with an app address that is not on this machine, TraceFolio will not start until
+`FOLIO_TRUST_PROXY` is set. With `1`, sign-in limits count each client separately. Without a proxy
+that sets `X-Forwarded-For`, use `0`, and every client then shares one address's limits.
+
+With an `https` app address, the sign-in cookie is `Secure` and named `__Host-folio_session`.
+
+## People and folio-admin
+
+In builtin mode, the admin adds people on the **People** page (the gallery's **People** link). Adding
+someone gives you a link to pass on; it lets them set their password, works once and lasts 7 days. A
+password reset is the same kind of link. Nothing is emailed. There is no open sign-up.
+
+`folio-admin` does the same from a terminal on the server, with the database opened directly. It
+must see the same settings as the server: with other settings it opens another data folder (an
+empty one, made on the spot) and its commands seem to work there while the server never sees them.
+Run it through the wrapper `examples/folio-admin`, which loads the same settings file as the service
+(`/etc/folio/folio.env`), so it finds the same data folder and secrets. If the service uses another
+file, name it with `FOLIO_ENV_FILE`, for example `FOLIO_ENV_FILE=/srv/folio/folio.env folio-admin user list`.
+That file must be the plain `NAME=value` lines described above. A `.env` file in the clone is read
+only when you run `folio-admin` from the clone folder. Every run first prints the data folder and
+sign-in mode it is using (`data: <folder>  auth: <mode>`, on stderr); check that they are the
+server's. `folio-admin` stops on the same setting errors as the server, so the settings file must be
+complete (with `FOLIO_TRUST_PROXY` behind a proxy, for example). From the clone folder, link it onto
+your `PATH`:
+
+```
+mkdir -p ~/.local/bin
+ln -s "$PWD/examples/folio-admin" ~/.local/bin/folio-admin
+```
+
+Run it as the user that owns the data folder:
+
+```
+folio-admin user add <name> [--admin] [--adopt]   # prints a link that sets their password
+folio-admin user reset <name>                     # prints a new link; older links stop working
+folio-admin user list
+folio-admin user disable <name>                   # signs them out; their links stop working
+folio-admin user enable <name>
+folio-admin user role <name> admin|member
+folio-admin token create <name> --for <user>      # an agent token, printed once
+folio-admin token list
+folio-admin token revoke <name>
+folio-admin artifacts transfer <from> <to>        # hand one person's artifacts to another
+folio-admin purge                                 # empty the trash now
+```
+
+Accounts are disabled, never deleted, and a name is never given to a second person. `--adopt` is for
+making an account whose name already owns artifacts or shares, for example when moving an install
+from gateway mode to builtin mode.
+
+If you run `bun src/admin.ts` yourself instead of the wrapper, give it the same `FOLIO_*` settings as
+the server, or it opens a different data folder.
+
+## The folio command
+
+`folio` publishes, reads, shares and exports from a terminal, for people and for agents. From the
+clone:
+
+```
+bun src/cli/folio.ts --help
+```
+
+To type `folio` instead, run this in the clone folder to put a small script on your `PATH`:
+
+```
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec bun "%s/src/cli/folio.ts" "$@"\n' "$PWD" > ~/.local/bin/folio
+chmod +x ~/.local/bin/folio
+```
+
+It needs the server's address and an agent token. Make the token on the **Account** page (the
+gallery's **Account** link, then **Agent tokens**); it is shown once. Then either export both:
+
+```
+export FOLIO_SERVER=https://folio.example.com
+export FOLIO_TOKEN=folio_...
+```
+
+or put them in `~/.config/folio/cli.json`:
+
+```
+{"server": "https://folio.example.com", "token": "folio_..."}
+```
+
+`FOLIO_SERVER` and `FOLIO_TOKEN` win over the file. `FOLIO_CONFIG` names another folder for
+`cli.json`. An agent acts with the rights of the person who made its token. An agent token carries
+no groups, so a share to a group does not reach agents.
+
+## Exports and videos
+
+PDF, PNG and Markdown exports run the page in headless Chrome. The server starts it on the first
+export and closes it after a minute with nothing to do. The start-up line `folio chrome:` shows which
+browser it found, or `exports off`. Zip and single-HTML exports need no browser.
+
+Video uploads use ffmpeg to take a poster frame and, when needed, to move the file's index to the
+front so it plays before it has fully loaded. Nothing is re-encoded. The start-up line says
+`folio video conversion: <path>` or `folio video conversion off (no ffmpeg on PATH)`.
+
+## Backups
+
+Everything is in the data folder:
+
+- `folio.db`, the database;
+- `blobs/`, every stored file, named by its content hash;
+- `token-secret`, which signs page links;
+- `id-secret`, which derives the id each person has on each page. A page's private data for each
+  person is stored under that id.
+
+Back up all of it, both secrets included. Without `id-secret`, a restored database cannot find
+anyone's private page data again. Never change or rotate `id-secret`. Replacing `token-secret` only
+ends the page links already handed out. If you set `FOLIO_TOKEN_SECRET` or `FOLIO_ID_SECRET` in the
+environment instead, keep those values safe yourself.
+
+`examples/backup.sh` makes a consistent copy while the server runs:
+
+```
+examples/backup.sh /home/<user>/.local/share/folio /path/to/backups/folio
+```
+
+It copies the database with SQLite's online backup, keeps one dated copy per day for 14 days, copies
+`blobs/` without deleting anything, and copies both secrets. Run it from cron or a systemd timer as
+the user that owns the data folder. Keep the backup folder as private as the data folder.
+
+## Upgrading
+
+1. Back up the data folder (`examples/backup.sh`).
+2. Stop the server.
+3. `git pull` and `bun install`.
+4. Start the server. Database changes are applied at start.
+
+To go back to an older version, restore the backup made in step 1.

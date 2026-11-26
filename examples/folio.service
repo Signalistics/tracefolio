@@ -1,0 +1,27 @@
+# A systemd unit for Folio. Copy it to /etc/systemd/system/folio.service, replace the three
+# placeholders, then:  systemctl daemon-reload && systemctl enable --now folio
+#
+#   <user>        the account Folio runs as (it owns the data folder)
+#   <folio dir>   where you cloned Folio, for example /srv/folio
+#   <bun>         the full path of the bun program: run `command -v bun` to find it
+#
+# Settings go in /etc/folio/folio.env as plain NAME=value lines, no quotes or $ (see the guide for the
+# names, and for making the file readable only by root and <user>'s group: it can hold secrets). With no
+# file, Folio uses its defaults: the data folder is ~/.local/share/folio of <user>, the app listens
+# on 127.0.0.1:8796 and the content site on 127.0.0.1:8797. The leading "-" below means a missing
+# file is not an error.
+[Unit]
+Description=Folio artifact server
+After=network.target
+
+[Service]
+Type=simple
+User=<user>
+WorkingDirectory=<folio dir>
+EnvironmentFile=-/etc/folio/folio.env
+ExecStart=<bun> <folio dir>/src/server.ts
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

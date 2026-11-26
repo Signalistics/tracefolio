@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Welcome · TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script type="module" src="/ui/welcome.js"></script>
+</head>
+<body>
+<main class="signin">
+  <h1 class="wordmark">TraceFolio</h1>
+  <!-- The link's token is in the address after the #, which the browser never sends; the script reads it. -->
+  <p id="folio-welcome-lede" class="signin-lede" role="status">Checking your link…</p>
+  <!-- method=post keeps a password out of the address bar should the script not run. -->
+  <form id="folio-welcome" class="signin-form" method="post" action="/api/welcome" hidden>
+    <label class="signin-label" for="folio-welcome-name" data-setup hidden>Name</label>
+    <input id="folio-welcome-name" class="field" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" data-setup hidden>
+    <label class="signin-label" for="folio-welcome-display" data-setup hidden>Display name (optional)</label>
+    <input id="folio-welcome-display" class="field" name="displayName" autocomplete="name" data-setup hidden>
+    <label class="signin-label" for="folio-welcome-password">Password</label>
+    <input id="folio-welcome-password" class="field" name="password" type="password" autocomplete="new-password" required>
+    <label class="signin-label" for="folio-welcome-confirm">Password again</label>
+    <input id="folio-welcome-confirm" class="field" type="password" autocomplete="new-password" required>
+    <p id="folio-welcome-error" class="error" role="alert" hidden></p>
+    <button class="button primary signin-submit" type="submit">Continue</button>
+  </form>
+</main>
+</body>
+</html>

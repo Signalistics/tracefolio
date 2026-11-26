@@ -1,0 +1,166 @@
+// folio-admin: run on the machine that holds the data, opens the database directly (no HTTP, no gateway).
+// Exit codes: 0 ok, 2 usage error, 1 failure.
+import type { Database } from "bun:sqlite";
+import { SettingError, loadConfig } from "./config";
+import { invite, issueLink, listAccounts, personExists, updateAccount, welcomeLink, type Account, type Role } from "./domain/accounts";
+import { transferArtifacts } from "./domain/access";
+import { purgeTrash } from "./domain/artifacts";
+import { createAgentToken, listAgentTokens, revokeAgentToken } from "./domain/tokens";
+import { openDb } from "./store/db";
+
+const USAGE = `usage:
+  folio-admin token create <name> --for <user>
+  folio-admin token list
+  folio-admin token revoke <name>
+  folio-admin user add <name> [--admin] [--adopt]
+  folio-admin user reset <name>
+  folio-admin user list
+  folio-admin user disable <name>
+  folio-admin user enable <name>
+  folio-admin user role <name> admin|member
+  folio-admin artifacts transfer <from> <to>
+  folio-admin purge
+settings: the same FOLIO_* environment as the server (FOLIO_DATA, by default ~/.local/share/folio)`;
+
+class UsageError extends Error {}
+
+type Io = { out: (line: string) => void; err: (line: string) => void };
+
+function parseCreate(args: string[]): { name: string; actsFor: string } {
+  let actsFor: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--for") {
+      const value = args[++i];
+      if (value === undefined) throw new UsageError("--for needs a user name");
+      actsFor = value;
+    } else if (args[i]!.startsWith("--")) {
+      throw new UsageError(`unknown option ${args[i]}`);
+    } else {
+      positional.push(args[i]!);
+    }
+  }
+  if (positional.length !== 1) throw new UsageError("token create takes exactly one <name>");
+  if (actsFor === undefined) throw new UsageError("token create needs --for <user>");
+  return { name: positional[0]!, actsFor };
+}
+
+type UserCommand =
+  | { action: "add"; name: string; role: Role; adopt: boolean }
+  | { action: "reset" | "disable" | "enable"; name: string }
+  | { action: "role"; name: string; role: Role }
+  | { action: "list" };
+
+const USER_ACTIONS = ["add", "reset", "list", "disable", "enable", "role"];
+
+function parseUser(action: string | undefined, args: string[]): UserCommand {
+  if (action === undefined || !USER_ACTIONS.includes(action)) throw new UsageError(`unknown user command: ${action ?? ""}`);
+  const flags = args.filter((a) => a.startsWith("--"));
+  const positional = args.filter((a) => !a.startsWith("--"));
+  const allowed = action === "add" ? ["--admin", "--adopt"] : [];
+  const unknown = flags.find((f) => !allowed.includes(f));
+  if (unknown !== undefined) throw new UsageError(`unknown option ${unknown}`);
+  if (action === "list") {
+    if (positional.length !== 0) throw new UsageError("user list takes no arguments");
+    return { action };
+  }
+  if (action === "role") {
+    const [name, role, ...extra] = positional;
+    if (name === undefined || (role !== "admin" && role !== "member") || extra.length !== 0) {
+      throw new UsageError("user role takes <name> and admin or member");
+    }
+    return { action, name, role };
+  }
+  if (positional.length !== 1) throw new UsageError(`user ${action} takes exactly one <name>`);
+  const name = positional[0]!;
+  if (action === "add") return { action, name, role: flags.includes("--admin") ? "admin" : "member", adopt: flags.includes("--adopt") };
+  return { action: action as "reset" | "disable" | "enable", name };
+}
+
+const describeAccount = (a: Account): string =>
+  `${a.name}\t${a.role}\t${a.disabled ? "disabled" : "enabled"}\t${a.hasPassword ? "password set" : "no password yet"}`;
+
+function runUser(db: Database, origin: string, cmd: UserCommand, io: Io): void {
+  if (cmd.action === "list") {
+    for (const a of listAccounts(db)) io.out(describeAccount(a));
+  } else if (cmd.action === "add") {
+    const { account, link } = invite(db, { name: cmd.name, role: cmd.role, adopt: cmd.adopt }, origin, new Date());
+    io.out(link);
+    io.err(`Account "${account.name}" created. Give them the link: it sets their password, works once and expires in 7 days.`);
+  } else if (cmd.action === "reset") {
+    io.out(welcomeLink(origin, issueLink(db, "reset", cmd.name, new Date())));
+    io.err("Give them the link: it sets a new password, works once and expires in 7 days. Older invite and reset links no longer work.");
+  } else if (cmd.action === "role") {
+    io.out(describeAccount(updateAccount(db, cmd.name, { role: cmd.role })));
+  } else {
+    io.out(describeAccount(updateAccount(db, cmd.name, { disabled: cmd.action === "disable" })));
+  }
+}
+
+export function run(argv: string[], env: Record<string, string | undefined>, io: Io): number {
+  try {
+    const [group, action, ...rest] = argv;
+    const isToken = group === "token";
+    const isUser = group === "user";
+    const isTransfer = group === "artifacts" && action === "transfer";
+    if (!isUser && !isTransfer && !(isToken && (action === "create" || action === "list" || action === "revoke")) && !(group === "purge" && action === undefined)) {
+      throw new UsageError(argv.length === 0 ? "missing command" : `unknown command: ${argv.join(" ")}`);
+    }
+    // Parse arguments before opening the database so a usage error touches nothing.
+    const create = isToken && action === "create" ? parseCreate(rest) : null;
+    const user = isUser ? parseUser(action, rest) : null;
+    if (isToken && action === "revoke" && rest.length !== 1) throw new UsageError("token revoke takes exactly one <name>");
+    if (isToken && action === "list" && rest.length !== 0) throw new UsageError("token list takes no arguments");
+    if (isTransfer && (rest.length !== 2 || rest.some((a) => a.startsWith("--")))) throw new UsageError("artifacts transfer takes <from> and <to>");
+
+    // loadConfig is the one home for FOLIO_DATA's default. The real config: the instance's secret files live in its data folder, so admin may be the first to make them.
+    const cfg = loadConfig(env);
+    // Before acting, so an operator who ran it without the server's settings sees the wrong folder or
+    // mode at once, rather than a "success" on a fresh empty instance. On stderr: stdout is for scripts.
+    io.err(`data: ${cfg.dataDir}  auth: ${cfg.auth}`);
+    const db = openDb(cfg.dataDir);
+    try {
+      if (user) {
+        runUser(db, cfg.publicAppOrigin, user, io);
+      } else if (isTransfer) {
+        const [from, to] = rest as [string, string];
+        const n = transferArtifacts(db, from, to, personExists(db, cfg.auth));
+        io.out(`Moved ${n} artifact${n === 1 ? "" : "s"} from ${from} to ${to}.`);
+      } else if (create) {
+        const token = createAgentToken(db, create.name, create.actsFor);
+        io.out(token);
+        // Only the token goes to stdout, so a script can capture it; the notice is for the person.
+        io.err(`Token "${create.name}" acts for ${create.actsFor}. This is the only time it will be shown; it will not be shown again.`);
+      } else if (action === "list") {
+        for (const t of listAgentTokens(db)) io.out(`${t.name}\tacts for ${t.actsFor}\tcreated ${t.createdAt}\tlast used ${t.lastUsedAt ?? "never"}`);
+      } else if (action === "revoke") {
+        if (!revokeAgentToken(db, rest[0]!)) {
+          io.err(`no token named "${rest[0]}"`);
+          return 1;
+        }
+        io.out(`Revoked "${rest[0]}".`);
+      } else {
+        const { artifacts, blobs } = purgeTrash(db, cfg, new Date());
+        io.out(`Purged ${artifacts} artifacts and ${blobs} blobs.`);
+      }
+    } finally {
+      db.close();
+    }
+    return 0;
+  } catch (err) {
+    if (err instanceof UsageError) {
+      io.err(`${err.message}\n${USAGE}`);
+      return 2;
+    }
+    if (err instanceof SettingError) {
+      io.err(`folio: ${err.message}`); // the same words the server stops with
+      return 1;
+    }
+    io.err(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+}
+
+if (import.meta.main) {
+  process.exit(run(process.argv.slice(2), process.env, { out: (l) => console.log(l), err: (l) => console.error(l) }));
+}

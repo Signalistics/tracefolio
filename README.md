@@ -1,0 +1,114 @@
+# TraceFolio
+
+TraceFolio hosts HTML pages, documents and small web apps on a server you run. You publish a page
+from the browser or the command line. TraceFolio keeps every version, lets you share the page with
+other people on the same server, and exports it as PDF, PNG, Markdown, a single HTML file or a zip.
+
+Each page runs in a sandbox on a second address, so a page cannot act as the person viewing it.
+A page can ask for a few abilities, such as shared records, uploaded files and the viewer's name,
+and gets only what that viewer is allowed. People sign in with a name and password kept by
+TraceFolio, or through a login proxy you already run.
+
+TraceFolio is an independent project. It is not affiliated with, endorsed by or sponsored by
+Anthropic. Claude and claude.ai are trademarks of Anthropic, PBC.
+
+Pages written for claude.ai's artifact runtime (`window.claude.use()`) run on TraceFolio for the
+abilities listed here. TraceFolio implements that interface independently.
+
+## Quickstart
+
+You need [Bun](https://bun.sh) (tested with 1.3.14). Chrome or Chromium is needed for PDF, PNG and
+Markdown exports, and ffmpeg for video posters; without them the rest works.
+
+```
+git clone https://github.com/Signalistics/tracefolio.git
+cd tracefolio
+bun install
+bun run start
+```
+
+The server prints its addresses and a one-time setup link:
+
+```
+folio data directory: /home/<user>/.local/share/folio
+folio auth: builtin
+folio app: http://localhost:8796
+folio content: http://127.0.0.1:8797
+folio chrome: /usr/bin/google-chrome
+folio video conversion: /usr/bin/ffmpeg
+Set up TraceFolio: http://localhost:8796/welcome#<token>
+```
+
+Open the setup link in a browser on the same machine. Choose a name (lowercase letters, digits, `.`,
+`_` and `-`, starting with a letter or digit, at most 64 characters) and a password of 10 characters
+or more, click **Continue**, and you land in the gallery as the admin.
+
+To publish from the command line, click **Account**, type a name under **Agent tokens**, click
+**Make token** and copy the token. Then, in a second terminal in the same folder:
+
+```
+export FOLIO_SERVER=http://localhost:8796
+export FOLIO_TOKEN=<the token>
+echo '<title>Hello</title><h1>Hello</h1>' > hello.html
+bun src/cli/folio.ts publish hello.html
+```
+
+It prints the new artifact's link. Open it to see the page.
+
+TraceFolio listens on this machine only. To run it as a service, reach it from other machines over
+HTTPS, or add people, read [Installing TraceFolio](docs/install.md).
+
+## What pages can do
+
+A page asks for an ability with `window.claude.use("<name>")` and gets `null` when it isn't available.
+Every call is described in [The page API](docs/page-api.md).
+
+| Ability | What it does |
+|---|---|
+| `user` | who is viewing: whether they own or may edit the page, a stable id on this page, their name and email |
+| `db` | small shared records the page reads, writes and watches live, with rules for who may write what |
+| `artifact` (also `self`) | the page's own title and id, other pages' titles, and saving itself as a new version |
+| `assets` | upload, list and delete the page's own files |
+| `downloads` | offer the viewer a file to save |
+| `permissions` | which of these the view serves |
+| `localStorage`, `sessionStorage` | the browser's storage, kept on the server per person |
+
+`comments`, `room`, `sample`, `tts`, `dictation`, `files` and `mcp` are not available on TraceFolio:
+they always give `null`.
+
+## Support
+
+Supported: Linux, with Chrome or Chromium as the browser. Tested with Google Chrome 157. macOS
+should work; Chrome is not on the `PATH` there, so set
+`FOLIO_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` for exports. Other
+browsers are untested.
+
+The command, its settings and its files are named `folio` (`folio`, `folio-admin`, `FOLIO_*`).
+
+## Documentation
+
+- [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, backups, upgrades
+- [Signing in through a proxy](docs/proxy-sign-in.md): gateway mode
+- [Using TraceFolio](docs/README.md): the gallery, sharing, exports, the `folio` command, limits
+- [The page API](docs/page-api.md), with TypeScript declarations in `runtime/types/`
+- [Importing artifacts from claude.ai](docs/import-from-claude.md)
+- [Security](SECURITY.md): what the sandbox does and does not protect, and how to report a problem
+
+## Running the tests
+
+```
+bun run typecheck
+bun test
+```
+
+A full run also needs Google Chrome or Chromium, ffmpeg with the x264, x265, VP9 and Opus encoders,
+`pdftotext` (poppler-utils), sqlite3, rsync and bash.
+
+## Contributing
+
+Contributions are welcome under the MIT licence. There is no contributor agreement.
+
+## Licence
+
+MIT, copyright Signalistics. See [LICENSE](LICENSE). The licences of the packages TraceFolio uses are
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

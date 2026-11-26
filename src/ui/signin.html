@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script type="module" src="/ui/signin.js"></script>
+</head>
+<body>
+<main class="signin">
+  <h1 class="wordmark">TraceFolio</h1>
+  <!-- method=post keeps a password out of the address bar should the script not run. -->
+  <form id="folio-signin" class="signin-form" method="post" action="/api/signin" data-next="{{FOLIO_NEXT}}">
+    <label class="signin-label" for="folio-name">Name</label>
+    <input id="folio-name" class="field" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label class="signin-label" for="folio-password">Password</label>
+    <input id="folio-password" class="field" name="password" type="password" autocomplete="current-password" required>
+    <p id="folio-signin-error" class="error" role="alert" hidden></p>
+    <button class="button primary signin-submit" type="submit">Sign in</button>
+  </form>
+</main>
+</body>
+</html>

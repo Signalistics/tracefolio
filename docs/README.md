@@ -1,0 +1,235 @@
+# Using TraceFolio
+
+TraceFolio hosts HTML pages, documents and small apps on a server you run, so you can open, version,
+share and export them from any device that can reach it. To set up a server, see
+[Installing TraceFolio](install.md).
+
+## Open it
+
+Go to the app address your TraceFolio was set up with (`http://localhost:8796` unless it was
+changed). Use that exact address: another address that reaches the same server refuses changes and
+answers "open TraceFolio at" followed by the right one.
+
+How you sign in depends on how the server was set up:
+
+- **Built-in sign-in** (the default). Sign in with your name and password. The admin gives you a
+  link that sets your password the first time; it works once and lasts 7 days. If you forget your
+  password, ask the admin for a reset link. The gallery's **Account** link lets you change your
+  password, see where you are signed in and sign other browsers out. **Sign out** is in the gallery.
+- **Through a proxy** (gateway mode). The login page in front of TraceFolio signs you in, and
+  TraceFolio has no password of its own for you.
+
+The gallery has your artifacts and the ones shared with you. Search it by title or description.
+Click an artifact to open it in the viewer, where the top bar has its version picker, **Share** and
+**Export**.
+
+## Share
+
+Open the artifact and click **Share**. Pick a person, a group or everyone signed in, and a level:
+
+| Level | Also called | They can |
+|---|---|---|
+| `view` | Viewer | open and read it, and read its saved page data |
+| `comment` | Commenter | the same as `view`: TraceFolio has no comments |
+| `interact` | Contributor | all of that, and write the page's shared data where the page allows it (votes, ticks, notes) |
+| `admin` | Editor | all of that, publish new versions and manage its uploaded files |
+
+The owner can do everything an editor can, and also change who it is shared with or delete it.
+A new artifact is private until you share it.
+
+Groups come from the admin with built-in sign-in (set on the **People** page), or from the proxy in
+gateway mode. Agents (tools signed in with a token) have no groups: a share to a group never reaches
+an agent, even one made by a member of that group. Share with the person instead.
+
+## What pages can do
+
+A page can ask TraceFolio for extra abilities with `window.claude.use("<name>")`, the same call a page
+on claude.ai makes. It returns `null` when the ability isn't available to that viewer, so a page
+should work without it. The page declares what it uses when it is published:
+`folio publish page.html --capabilities '{"db":{}}'` (a page imported from claude.ai keeps its own).
+Every call and what it answers is in [The page API](page-api.md).
+
+| Ability | What it does on TraceFolio | Declare it? | Who can use it |
+|---|---|---|---|
+| `user` | who is looking at the page: whether they own it or may edit it; an id that stays the same for that person on this page (a page needs it to find each person's private `db` part); their name and email. There are no pictures: `avatarUrl` is always empty | no for owning and editing; `{"user": {}}` for the id; `{"user": {"scopes": ["profile"]}}` adds names, `"email"` adds email | everyone who can open it |
+| `db` | small shared records the page reads, writes and watches live (polls, checklists, trackers); each person's own `data/users/<id>/` part is private to them | yes: `{"db": {}}`, plus `rules` to say who may read and write which paths | read: `view` and up; write: `interact` and up, or whatever the page's `rules` say |
+| `artifact` (also `self`) | the page's own title and id, the titles of other pages it names, and saving itself as a new version | no for titles; declare `artifact` to let it save itself, `{"artifact": {"publish": false}}` to stop that | titles: everyone; saving: `admin` and up |
+| `assets` | upload, list and delete the page's own uploaded files | yes: `{"assets": {}}`; add `"upload": "interact"` to let Contributors upload too | `admin` and up reach every file; with `upload: "interact"`, `interact` reaches only the files they uploaded |
+| `downloads` | offer the viewer a file to save; they confirm the name and size first | yes: `{"downloads": {}}` | everyone who can open it |
+| `localStorage`, `sessionStorage` | the browser's own storage, kept by TraceFolio per person (see Limits) | no | everyone who can open it |
+
+Access follows the share level at the moment of the call. If a share is removed while a page is
+open, the page is told and closes. If an admin takes someone out of the group a share was for, their
+open pages are told at once and every call is refused, but a page already on screen stays there
+until its link expires (12 hours by default) or they reload. A page's `db` rules and `user` scopes are always the current
+version's, even when someone opens an older version: `db` follows the current version, and if the
+current version doesn't declare `db`, `db` calls from older versions are refused. A page saving
+itself, or a person publishing a new version, reloads every open view that shows the current version
+to the new one; a view pinned to an older version stays where it is. Data changes appear in other open views as they happen, and a
+view that lost its connection for a while (TraceFolio restarting, say) catches up when it reconnects.
+
+Exports show live data: a page that reads its `db` or its `user` during a PDF, PNG or Markdown
+export sees the data as it is now, as the person who exports it. An export only reads.
+
+### Seeding and checking a page's data
+
+`folio data` reads and writes a page's `db` from a terminal or an agent, as you:
+
+```
+folio data <id> get|list|set|update|delete <path> [json] [--as-level view|interact|admin]
+```
+
+```
+folio data abc123 set polls/lunch '{"question":"Where to?","open":true}'
+folio data abc123 list polls --as-level view      # what a Viewer would see
+```
+
+It acts under the current version's access rules. `get` and `list` print JSON. `--as-level` can
+only lower your level, never raise it, so you can check what a Viewer or a Contributor would see
+or be allowed to write. The page must declare `db`.
+
+### Not available on TraceFolio
+
+These always resolve `null`: `comments`, `room`, `sample`, `tts`, `dictation`, `files` and `mcp`. A
+page may declare them, and the declaration is saved with the page, but they do nothing.
+
+`desktop` (installing a page as an app) can't be declared: declaring it refuses the publish, and
+`folio import-claude` leaves it out of an imported page, as it does `flags` and `paste`.
+
+## Export
+
+In the viewer, open **Export** and choose a format. You get the version you are looking at.
+
+| Format | What you get |
+|---|---|
+| PDF | the page as it renders, ready to print |
+| PNG image | a full-page screenshot |
+| Markdown | the page's text and tables; a zip if it has images (`-o notes.md` then writes `notes.zip`) |
+| Single HTML file | one file with the scripts, styles, images and fonts its markup names |
+| Zip bundle | the version's files, which `folio import` can bring back in |
+
+PDF, PNG and Markdown run the page, so a page that reads its saved data shows that data as it is when you export, and your own saved browser storage for it. An export only reads: whatever the page tries to change is refused and nothing is saved.
+
+## The `folio` command
+
+`folio` does the same work from a terminal. `folio --help` lists everything. To set it up, see
+[The folio command](install.md#the-folio-command) in the install guide.
+
+```
+folio publish page.html --title "Quarterly numbers"     # a new artifact; prints its link
+folio publish page.html --url <id> --label "fixed typo" # a new version of it
+folio publish page.html --file data/rows.json=rows.json # with a supporting file
+folio publish page.html --capabilities '{"db":{}}'      # a page that uses shared data
+folio list --q numbers
+folio read <id> -o copy.html
+folio share <id> --user carol --level view
+folio share <id> --everyone --level none                # take a share back
+folio export <id> --format pdf -o numbers.pdf
+folio asset <id> clip.mp4                               # upload an image or video for the page
+folio delete <id>                                       # to the trash for 30 days; folio restore <id> undoes it
+folio pin <id>
+folio data <id> set tasks/t1 '{"done":false}'           # seed a page's db (it must declare db)
+folio data <id> list tasks --as-level interact          # what a Contributor would see
+```
+
+`folio data` is explained under [What pages can do](#what-pages-can-do).
+
+`<id>` can be the artifact's id or its full link. Exit codes: 0 ok, 1 failure, 2 usage, 3 conflict.
+A conflict means someone published a newer version first: the command saves the live files for you
+to merge, then you publish again with the `--base <n>` it names.
+
+Settings are in `~/.config/folio/cli.json`, or in `FOLIO_SERVER` and `FOLIO_TOKEN`. To make a token
+for `folio`, another tool or an agent, use the Account page (the gallery's **Account** link), or on
+the server:
+
+```
+folio-admin token create <name> --for <user>   # prints the token once
+folio-admin token list
+folio-admin token revoke <name>                 # a token name is never used again, even after a revoke
+```
+
+To hand everything one person owns to someone else (when they leave, say):
+`folio-admin artifacts transfer <from> <to>`. Being an admin opens no one else's artifacts.
+
+## Import
+
+- A TraceFolio zip bundle: `folio import bundle.zip`
+- Artifacts downloaded from claude.ai: `folio import-claude <dir>`; see
+  [Importing artifacts from claude.ai](import-from-claude.md).
+
+## Limits
+
+- **WebRTC can't be fully blocked in the viewer.** TraceFolio removes it from pages, but a deliberately
+  hostile page can still get around that in your browser. Only open pages you trust. Exports are
+  not affected.
+- **Ordinary links out of TraceFolio ask first, but the bar is not a data wall.** Clicking a normal link
+  to somewhere outside TraceFolio shows a bar with the site name and the full address, and it opens when
+  you press **Open**. Read the address first: it can carry data from the page. A page's own script
+  can skip the bar after you click inside the page (a popup or a form), and that can also carry data
+  out. Links to another TraceFolio page (`/a/<id>`) open directly.
+- **The app must be opened at its own address** (`FOLIO_PUBLIC_APP_ORIGIN`). Any other address that reaches the same server refuses writes.
+- **Group names must be lowercase.** A capitalised group name from a sign-in proxy isn't matched, so a share to
+  that group won't reach its members.
+- **Some CDN references aren't made local.** TraceFolio copies CDN scripts, stylesheets and import maps
+  when you publish, but not references in `<img>` or `srcset`. Those won't load in the viewer;
+  publish the file with the page instead.
+- **An import map's folder entries need files TraceFolio can see.** An entry ending in `/` is turned into
+  one entry per file the page's inline scripts import. If the page loads its own module files or
+  computes an import path, the publish is refused and asks you to list each file.
+- **What pages can use is limited.**
+  - An ability that isn't served, isn't declared where it must be, or isn't allowed for the viewer
+    is `null`. `use()` also gives `null` if TraceFolio doesn't answer within 10 seconds.
+  - `db`: a document is at most 256 KiB and 32 levels deep, and a page's database holds at most
+    25,000 documents. A path has at most 16 segments and 1000 bytes; each segment is at most 200
+    bytes of letters, digits and `_ - . ~ : @ +` (never `.` or `..` alone). A query has at most 10
+    filters, `in` and `not-in` lists of at most 30 values, and a `limit` of 1 to 1000. A view
+    watches at most 64 things at once, and a page declares at most 64 `rules`.
+  - `assets`: 1000 files and 20 GiB per page. A file is at most 15 MiB, except a text file (16 MiB),
+    an SVG (2 MiB, cleaned of anything that runs) and a video (4 GiB).
+  - `downloads`: the file name needs one of these endings: `gif png jpg jpeg webp mp4 webm mov txt
+    json md docx pptx epub csv ttf html svg pdf xlsx zip fig`. Others are refused. A save has no
+    size limit.
+  - Declaring `permissions`, or a name TraceFolio doesn't know, refuses the publish. `permissions` is
+    built in.
+- **A page's `localStorage` and `sessionStorage` are kept by TraceFolio, per person.** Each holds up to
+  5 MiB, is saved a moment after a change, and nobody else who opens the page sees yours. Changes are
+  saved by key, so two views of the same page don't erase each other's keys. Other views don't see a
+  change until they reload: there are no live `storage` events. `sessionStorage` belongs to the
+  browser tab you opened the page in, is dropped a day after its last change, and a duplicated tab
+  shares the original's. If the page moves to another of its own files, that file starts with an
+  empty `sessionStorage` that isn't saved.
+  - TraceFolio has the page save before it reloads it, but waits only one second. A slower save still
+    lands, but the reloaded page starts without it. A change made in the same instant the page
+    navigates or reloads itself can be lost too.
+  - If a save is refused because another view filled the space, this view keeps the change until it
+    reloads, and then it is gone.
+  - A save of more than 10,000 changed keys at once goes in parts, and each part is all or nothing.
+- **Module workers don't run.** `new Worker(url, {type: "module"})` is refused by the browser inside
+  the sandbox. Ordinary workers work.
+- **Removing a share ends the page link, not asset links.** An open page closes within seconds, but
+  anyone who kept the direct address of an uploaded file (`/_blob/...`) can still load it until the
+  file or the artifact is deleted.
+- **PDF, PNG and Markdown capture the page as first shown.** Lazy images are loaded first, and a
+  page that shows "Loading" until its own short timer runs is captured after it, within the export's
+  time and size limits. A tab that isn't on screen, or anything the page only builds after a click,
+  is not in the export.
+- **Single HTML files carry images, not everything a script asks for.** Images a script adds through
+  `src`, `setAttribute` or inserted markup work from the file, and so do modules from an import
+  map. Files a script fetches, workers, a module that imports other files by relative path, and CSS
+  background images set by script don't. A script that reads an
+  image's address back gets the embedded data instead of the file name. The zip bundle is the
+  complete copy.
+- **Exports hold at most 64 MiB of files.** Past that, Markdown and single HTML keep the remaining
+  files as links to TraceFolio and say how many, PDF and PNG show them as not loaded, and a zip of the
+  version is refused. In a single HTML file the count is a comment at the end of the source.
+  Two exports run at a time and up to 16 wait their turn. Past that, or when finished exports hold
+  2 GiB of temporary disk space (each is kept for 5 minutes), TraceFolio answers "busy": try again shortly.
+- **The export browser runs outside the service's memory limit.** PDF, PNG and Markdown exports use a
+  headless Chrome that a memory limit on the service (systemd's `MemoryMax`) doesn't cover. It exits after a minute with no
+  exports, and the next export starts it again.
+- **PDFs use standard 1-inch margins** on Letter or A4. A page that sets its own CSS `@page` margin keeps it.
+  The page is laid out in a window the size of the paper inside the margins, so an app that fits
+  itself to its window fits the page instead of being cut off.
+- **Imported artifacts show the import date.** The original order from claude.ai isn't kept.
+- File sizes: a page or text file up to 16 MiB, other files 15 MiB, video 4 GiB, and 511 files per
+  version.

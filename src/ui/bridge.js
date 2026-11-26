@@ -1,0 +1,440 @@
+// The shell's half of the page bridge (runtime/src/bridge.ts). A document in the frame says hello;
+// the shell answers only the frame's own window, and only a document served under the view link the
+// shell put in the frame, with that view's Init and a MessagePort for that one document. Calls on the
+// port are relayed to the API as the viewer, and each answer goes back down the port its call came
+// up. Pushes from the view's event stream go down the same port, to a document of the version the
+// stream was opened for. Relay only: the server decides what a call may do and what a view serves.
+// The calls made here rather than relayed are the artifact capability's publish and the assets
+// capability's upload (below), which make their own requests as the viewer, and the downloads
+// capability's save, which asks the viewer in a dialog, and the runtime's `storage.flushed`, the page's answer to the shell's flush().
+// Everything else is the server's to decide.
+import { ApiError, api } from "./api.js";
+import { fileSize } from "./format.js";
+import { capabilityNotGranted, notGranted } from "./refusals.js";
+
+// The directory every file of a view link shares: <content origin>/v/<token>/.
+function underLink(href, src) {
+  return typeof href === "string" && href.startsWith(src.slice(0, src.lastIndexOf("/") + 1));
+}
+
+// How long the shell waits for the page in the frame to save its storage before it moves the frame on.
+export const FLUSH_WAIT_MS = 1000;
+
+// ---- what a refused call tells the page (runtime/types/claude.d.ts) ----
+// A capability's own refusal comes back from the runtime route as a 400 with the capability's code, and
+// reaches the page as it is. Anything else is the route's (or the network's), never a capability's own
+// code: a 404 means this view's access is gone, so the page hears `revoked`; any other (a lapsed sign-in,
+// a gateway error, a body too large, the server failing, no connection) is `unavailable`, which a page
+// may retry. The publish and upload tables below are their capabilities' own, and take precedence.
+const ROUTE_CODES = { 404: "revoked" };
+
+function relayError(err) {
+  if (err instanceof ApiError && err.status === 400 && err.code !== "bad_request") return err.detail;
+  const status = err instanceof ApiError ? err.status : null;
+  const code = Object.hasOwn(ROUTE_CODES, status) ? ROUTE_CODES[status] : "unavailable";
+  return { code, message: String(err?.message ?? err) };
+}
+
+// ---- the artifact capability's publish (runtime/types/artifact.d.ts) ----
+// The page's argument is untrusted: its shape is checked here, and the server decides the rest
+// (the viewer's level, paths, types, sizes, the file count, whether the page is a whole document).
+
+// The code the page gets for each server refusal; any other is upstream_error.
+const INVALID_CONTENT = new Set(["bad_path", "bad_type", "not_a_document", "not_utf8"]);
+const TOO_LARGE = new Set(["page_too_large", "file_too_large", "too_large"]);
+
+function publishError(err) {
+  const detail = err instanceof ApiError ? err.detail : { code: "upstream_error", message: String(err?.message ?? err) };
+  const { code, message } = detail;
+  if (code === "conflict") {
+    return {
+      code, message, live: String(detail.live),
+      ...(detail.paths ? { paths: detail.paths } : {}), ...(detail.changed ? { changed: detail.changed } : {}),
+    };
+  }
+  if (code === "not_writer") return { code, message };
+  if (TOO_LARGE.has(code)) return { code: "too_large", message };
+  if (code === "too_many_files") return { code: "invalid_content", message, limit: { kind: "files", max: detail.max } };
+  if (INVALID_CONTENT.has(code)) return { code: "invalid_content", message };
+  return { code: "upstream_error", message };
+}
+
+class Malformed extends Error {}
+
+const isPlainObject = (v) => typeof v === "object" && v !== null && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const onlyKeys = (v, keys) => Object.keys(v).every((k) => keys.includes(k));
+const isContent = (v) => typeof v === "string" || v instanceof Blob;
+// A Blob's own type stands in for a contentType it was not given; its parameters (";charset=...") are
+// not part of the media type.
+const typeOf = (content) => (content instanceof Blob && content.type ? content.type.split(";")[0].trim() : undefined);
+
+// One files-form entry as {remove, content, type, ifMatch} (ifMatch undefined: none given).
+function fileEntry(path, entry) {
+  if (entry === null) return { remove: true };
+  if (isContent(entry)) return { content: entry, type: typeOf(entry) };
+  if (isPlainObject(entry) && entry.delete === true && onlyKeys(entry, ["delete", "ifMatch"])) {
+    if (entry.ifMatch !== undefined && typeof entry.ifMatch !== "string") throw new Malformed(`${path}: a delete's ifMatch is a sha256`);
+    return { remove: true, ifMatch: entry.ifMatch };
+  }
+  if (isPlainObject(entry) && isContent(entry.content) && onlyKeys(entry, ["content", "contentType", "ifMatch"])) {
+    const { content, contentType, ifMatch } = entry;
+    if (contentType !== undefined && typeof contentType !== "string") throw new Malformed(`${path}: contentType is a media type`);
+    if (ifMatch !== undefined && ifMatch !== null && typeof ifMatch !== "string") throw new Malformed(`${path}: ifMatch is a sha256 or null`);
+    return { content, type: contentType ?? typeOf(content), ifMatch };
+  }
+  throw new Malformed(`${path}: a file is a string, a Blob, {content, contentType?, ifMatch?}, null or {delete: true, ifMatch?}`);
+}
+
+// A browser escapes these in a multipart field name (as %22, %0D, %0A) and the server reads the escape
+// as it stands, so a file part named with one would be stored under a path the page never named.
+const UNSENDABLE_IN_NAME = /["\r\n]/;
+
+// The versions route's form for the page's argument: a whole page (the html form) or an object of
+// files. `strict`: the server refuses a page that is not a whole document and a file with no type.
+// `text` lists the files the page gave as strings, which the server stores only as text types.
+function publishForm(arg, baseVersion) {
+  const form = new FormData();
+  form.set("base_version", String(baseVersion));
+  form.set("strict", "true");
+  if (typeof arg === "string") {
+    form.set("page", new Blob([arg])); // a string field would have its line breaks sent as CRLF
+    return { form, html: true };
+  }
+  if (!isPlainObject(arg)) throw new Malformed("publish takes a whole HTML page, or an object of files");
+  const remove = [];
+  const types = {};
+  const text = [];
+  const ifMatch = {};
+  let checked = false;
+  for (const [path, entry] of Object.entries(arg)) {
+    const file = fileEntry(path, entry);
+    if (file.ifMatch !== undefined) {
+      ifMatch[path] = file.ifMatch;
+      checked = true;
+    }
+    if (file.remove) {
+      remove.push(path);
+      continue;
+    }
+    const blob = typeof file.content === "string" ? new Blob([file.content]) : file.content;
+    if (path === "index.html") {
+      form.set("page", blob); // the page always travels as `page`
+      continue;
+    }
+    if (UNSENDABLE_IN_NAME.test(path)) throw new Malformed(`${JSON.stringify(path)}: a file's path cannot hold a quote, a carriage return or a line feed`);
+    form.append(`file:${path}`, blob);
+    if (file.type !== undefined) types[path] = file.type;
+    if (typeof file.content === "string") text.push(path);
+  }
+  if (remove.length > 0) form.set("remove", JSON.stringify(remove));
+  if (Object.keys(types).length > 0) form.set("types", JSON.stringify(types));
+  if (text.length > 0) form.set("text", JSON.stringify(text));
+  if (checked) form.set("if_match", JSON.stringify(ifMatch));
+  return { form, html: false };
+}
+
+// ---- the assets capability's upload (runtime/types/assets.d.ts) ----
+// The Blob is streamed to the assets route as the viewer; the server decides the type, the size, the
+// quota and whether this viewer may upload. This checks only the call's shape.
+
+// The code the page gets for each server refusal; any other is upstream_error.
+const ASSET_CODES = {
+  asset_too_large: "too_large", bad_content_type: "unsupported_type", bad_request: "invalid_request",
+  bad_svg: "unsupported_type", // a body declared as SVG that is not an SVG document
+  quota_exceeded: "quota_or_state", not_found: "quota_or_state", // the artifact is gone
+  not_writer: "not_granted", session_expired: "upstream_auth",
+};
+
+function assetError(err) {
+  const { code, message } = err instanceof ApiError ? err.detail : { code: "upstream_error", message: String(err?.message ?? err) };
+  return { code: Object.hasOwn(ASSET_CODES, code) ? ASSET_CODES[code] : "upstream_error", message };
+}
+
+const invalidRequest = (message) => ({ ok: false, error: { code: "invalid_request", message } });
+
+// A File's own name goes as it is, for the server to make a stored one (a lone surrogate, which a header
+// cannot carry, is the one thing fixed here); a bare Blob has none.
+const assetName = (blob) => (blob instanceof File ? blob.name.toWellFormed() : "");
+
+async function uploadAsset(mine, base, args) {
+  if (!mine.init.serve.includes("assets")) return { ok: false, error: capabilityNotGranted("assets") };
+  const [blob, options] = args;
+  if (args.length < 1 || args.length > 2 || !(blob instanceof Blob)) return invalidRequest("upload takes a Blob or File, and optionally {type}");
+  if (options !== undefined && !(isPlainObject(options) && onlyKeys(options, ["type"]) && (options.type === undefined || typeof options.type === "string"))) {
+    return invalidRequest("upload's options are {type?: string}");
+  }
+  if (blob.size === 0) return invalidRequest("the blob is empty");
+  const type = options?.type ?? blob.type;
+  if (type === "") return invalidRequest("the blob has no type: pass options.type");
+  if (type.includes(";")) return { ok: false, error: { code: "unsupported_type", message: "the type is a bare media type, with no parameters" } };
+  try {
+    const res = await api(`${base}/assets`, {
+      method: "POST", body: blob,
+      headers: { "Content-Type": type, "X-Filename": encodeURIComponent(assetName(blob)), "X-Filename-Untrusted": "1" },
+    });
+    return { ok: true, value: { id: res.id, url: res.url, sizeBytes: res.size, contentType: res.contentType } };
+  } catch (err) {
+    return { ok: false, error: assetError(err) };
+  }
+}
+
+// ---- the downloads capability's save (runtime/types/downloads.d.ts) ----
+// The server checks the name and size (POST downloads/check); the viewer then confirms the final name
+// in the page's <dialog>. Frame code never downloads directly: the file goes out from here, from the
+// viewer's own click on Save.
+
+const DOWNLOAD_CODES = new Set(["rejected_extension", "bad_request"]);
+const REVOKE_AFTER_MS = 1000;
+// After the viewer declines, the page may not ask again for this long: a page cannot keep the viewer under
+// a dialog by asking in a loop. The shell passes it to startBridge as `declineCooldownMs`.
+export const DECLINE_COOLDOWN_MS = 2000;
+
+const refusal = (code, message) => ({ ok: false, error: { code, message } });
+
+function dataBlob(data) {
+  if (typeof data === "string" || ArrayBuffer.isView(data) || data instanceof ArrayBuffer) return new Blob([data]);
+  return data instanceof Blob ? data : null;
+}
+
+// The browser's download of a blob URL, which is let go once the download has had time to start. The
+// file's type is the one its extension gives, not the page Blob's own.
+function startDownload(filename, type, blob) {
+  const url = URL.createObjectURL(blob.slice(0, blob.size, type));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
+}
+
+// `linkInFrame()` names the view link {src, version} the frame was last pointed at, or null.
+// `onPublished(n)`: the page in the frame made version n by a files publish and keeps running.
+// `onMoveToLive(n)`: the frame should show version n, the live one (after an html publish, or a
+// conflict). `declineCooldownMs`: how long a page the viewer declined a save to must wait before it
+// asks again. Returns {push(kind, data, version), settled(), flush()}.
+export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLive, declineCooldownMs }) {
+  let session = null; // {port, version, ready, init, base, publishes, revoked}: the channel of the document now in the frame
+  let loadsSinceHello = 0;
+  const publishing = new Set(); // publishes on their way, from any document
+  let saving = false; // a save is being checked or asked about: the dialog serves one at a time
+  let closeDialog = null; // closes the save dialog while it is open
+  let askAgainAt = 0; // when a page that was declined may ask again (Date.now())
+  let lastFlush = 0;
+  const flushing = new Map(); // id of a flush request -> the function that settles it
+
+  // An answer still on its way to the closed port goes nowhere: that document is gone, and so is its question.
+  function end() {
+    session?.port.close();
+    session = null;
+    closeDialog?.();
+  }
+
+  // Resolves true when the viewer presses Save. Cancel, Escape and the document going away all leave
+  // the dialog's return value empty, which is no.
+  function askToSave(filename, size) {
+    const dialog = document.getElementById("folio-save-dialog");
+    document.getElementById("folio-save-name").textContent = filename;
+    document.getElementById("folio-save-size").textContent = `(${fileSize(size)})`;
+    dialog.returnValue = "";
+    return new Promise((resolve, reject) => {
+      const closed = () => {
+        dialog.removeEventListener("close", closed);
+        closeDialog = null;
+        resolve(dialog.returnValue === "save");
+      };
+      dialog.addEventListener("close", closed);
+      closeDialog = () => dialog.close("");
+      try {
+        dialog.showModal();
+      } catch (err) {
+        // The dialog never opened: leave no listener to fire for a later one, and no close to call.
+        dialog.removeEventListener("close", closed);
+        closeDialog = null;
+        reject(err);
+      }
+    });
+  }
+
+  async function save(mine, args) {
+    if (!mine.init.serve.includes("downloads")) return { ok: false, error: capabilityNotGranted("downloads") };
+    const [req] = args;
+    const blob = args.length === 1 && isPlainObject(req) && onlyKeys(req, ["filename", "data", "request"]) && typeof req.filename === "string"
+      ? dataBlob(req.data) : null;
+    if (blob === null || blob.size === 0 || (req.request !== undefined && typeof req.request !== "string")) {
+      return refusal("bad_request", "save takes {filename: string, data: non-empty string, Blob, ArrayBuffer or view}");
+    }
+    // Folio asks the page for no export, so any token it names is one it was never given.
+    if (req.request !== undefined) return refusal("request_unknown", "no export request is open for this page");
+    if (saving) return refusal("rate_limited", "a save is already waiting for the viewer");
+    if (Date.now() < askAgainAt) return refusal("rate_limited", "the viewer just declined a save: wait before asking again");
+    saving = true; // taken before anything is awaited, so a second save cannot slip in beside this one
+    try {
+      let filename, type;
+      try {
+        ({ filename, type } = await api(`${base}/downloads/check?v=${mine.version}`, { method: "POST", body: { filename: req.filename, size: blob.size } }));
+      } catch (err) {
+        const detail = err instanceof ApiError ? err.detail : { code: "", message: String(err?.message ?? err) };
+        return refusal(DOWNLOAD_CODES.has(detail.code) ? detail.code : "unavailable", detail.message);
+      }
+      if (session !== mine) return refusal("unavailable", "the page that asked is gone");
+      let accepted;
+      try {
+        accepted = await askToSave(filename, blob.size);
+      } catch {
+        return refusal("unavailable", "the viewer could not be asked");
+      }
+      if (!accepted) {
+        if (session === mine) askAgainAt = Date.now() + declineCooldownMs; // not when the document left
+        return refusal("declined", "the viewer declined the save");
+      }
+      startDownload(filename, type, blob);
+      return { ok: true, value: { status: "saved" } };
+    } finally {
+      saving = false;
+    }
+  }
+
+  // The version a files publish from this document builds on starts as the one it was served, then
+  // moves to each version it makes; only the document that published hears of it. A document's
+  // publishes go one at a time, in the order it made them, each built when its turn comes, so a save
+  // builds on the one before it rather than conflicting with it. One still queued when its document
+  // goes is dropped unsent: nobody is there to hear its answer, and the page that asked never saw it land.
+  async function publish(mine, args) {
+    if (session !== mine) return refusal("unavailable", "the page that asked is gone");
+    if (!mine.init.publish) return { ok: false, error: notGranted() };
+    let built;
+    try {
+      if (args.length !== 1) throw new Malformed("publish takes one argument");
+      built = publishForm(args[0], mine.base);
+    } catch (err) {
+      if (err instanceof Malformed) return { ok: false, error: { code: "invalid_content", message: err.message } };
+      throw err;
+    }
+    try {
+      const res = await api(`${base}/versions`, { method: "POST", body: built.form });
+      const value = { version: String(res.version), ...(res.shas ? { shas: res.shas } : {}), ...(res.changed ? { changed: res.changed } : {}) };
+      if (session === mine) {
+        // Other publishes changed files after the version this save was built on (`changed` names
+        // them), so the frame goes to the new version to show them, as after an html publish.
+        if (built.html || res.changed?.length > 0) {
+          onMoveToLive(res.version);
+        } else {
+          mine.base = res.version;
+          onPublished(res.version);
+        }
+      }
+      return { ok: true, value };
+    } catch (err) {
+      const error = publishError(err);
+      if (error.code === "conflict" && session === mine) onMoveToLive(Number(error.live));
+      return { ok: false, error };
+    }
+  }
+
+  async function relay(mine, version, msg) {
+    if (!Number.isSafeInteger(msg?.id)) return;
+    let reply;
+    try {
+      if (msg.cap === "storage" && msg.method === "flushed") {
+        // The page's answer to flush(): its storage is saved. Nothing for the server.
+        if (Array.isArray(msg.args)) flushing.get(msg.args[0])?.();
+        reply = { id: msg.id, ok: true, value: null };
+      } else if (msg.cap === "artifact" && msg.method === "publish" && Array.isArray(msg.args)) {
+        const job = mine.publishes.then(() => publish(mine, msg.args));
+        mine.publishes = job.catch(() => {});
+        publishing.add(job);
+        try {
+          reply = { id: msg.id, ...(await job) };
+        } finally {
+          publishing.delete(job);
+        }
+      } else if (msg.cap === "assets" && msg.method === "upload" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await uploadAsset(mine, base, msg.args)) };
+      } else if (msg.cap === "downloads" && msg.method === "save" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await save(mine, msg.args)) };
+      } else {
+        const { value } = await api(`${base}/runtime`, { method: "POST", body: { v: version, cap: msg.cap, method: msg.method, args: msg.args } });
+        reply = { id: msg.id, ok: true, value };
+      }
+    } catch (err) {
+      reply = { id: msg.id, ok: false, error: relayError(err) };
+    }
+    if (session !== mine) return;
+    // The stream's own revoke may never have come (a dropped connection): the page hears it now, once.
+    if (reply.error?.code === "revoked") revoke(mine);
+    mine.port.postMessage(reply);
+  }
+
+  function revoke(mine) {
+    if (mine.revoked) return;
+    mine.revoked = true;
+    mine.port.postMessage({ push: "revoked", data: null });
+  }
+
+  window.addEventListener("message", (event) => {
+    const hello = event.data;
+    // The frame's sandbox gives every document in it an opaque origin.
+    if (event.source !== frame.contentWindow || event.origin !== "null" || hello?.type !== "folio:hello" || typeof hello.nonce !== "string") return;
+    // A document says hello once, as it starts: whatever held the old port has been replaced.
+    end();
+    loadsSinceHello = 0;
+    const link = linkInFrame();
+    if (link === null || !underLink(hello.href, link.src)) return;
+    const channel = new MessageChannel();
+    const mine = { port: channel.port1, version: link.version, ready: false, init: null, base: link.version, publishes: Promise.resolve(), revoked: false };
+    session = mine;
+    const target = event.source;
+    api(`${base}/runtime?v=${link.version}`).then((init) => {
+      if (session !== mine) return; // another document came meanwhile
+      mine.init = init;
+      mine.port.onmessage = (e) => relay(mine, link.version, e.data);
+      // "*" because an opaque origin cannot be named; the nonce keeps it from a later document.
+      target.postMessage({ type: "folio:init", nonce: hello.nonce, init }, "*", [channel.port2]);
+      mine.ready = true;
+    }, () => {}); // no answer: the page's use() resolves null when its wait runs out
+  });
+
+  // A document says hello before its own load event, so a second load since the last hello means the
+  // frame now holds another document: one without the runtime, or about:blank when the view closed.
+  frame.addEventListener("load", () => {
+    if (++loadsSinceHello > 1) end();
+  });
+
+  // Only a document that finished its handshake and shows the stream's version hears it; any other
+  // (one still starting, one of another version) misses it and reads afresh when it asks.
+  function push(kind, data, version) {
+    if (!session?.ready || session.version !== version) return;
+    if (kind === "revoked") revoke(session);
+    else session.port.postMessage({ push: kind, data });
+  }
+
+  // Resolves once every publish now on its way has its answer, so news of a version can be told
+  // apart from one this view just made itself.
+  function settled() {
+    return Promise.allSettled([...publishing]);
+  }
+
+  // Asks the page in the frame to save its storage now, and resolves when it says it has, when
+  // FLUSH_WAIT_MS has passed, or at once when no page is there to ask. Never rejects. Called before the
+  // frame is moved, so the next document's snapshot has what this one wrote.
+  function flush() {
+    const mine = session;
+    if (!mine?.ready) return Promise.resolve();
+    const id = ++lastFlush;
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        flushing.delete(id);
+        resolve();
+      };
+      const timer = setTimeout(done, FLUSH_WAIT_MS);
+      flushing.set(id, done);
+      mine.port.postMessage({ push: "flush", data: { id } });
+    });
+  }
+
+  return { push, settled, flush };
+}

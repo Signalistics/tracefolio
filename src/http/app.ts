@@ -1,0 +1,808 @@
+// HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account and
+// people routes, plus the gallery, viewer, account, people, sign-in and welcome pages (http/ui.ts). Each
+// route parses the request, asks the domain modules, and writes the answer; the rules (levels,
+// limits, conflicts, scopes) live in the domain.
+import type { Database } from "bun:sqlite";
+import { dispatch, initFor, parseCall, serveList } from "../bridge/dispatch";
+import type { Config } from "../config";
+import {
+  ACTION_LEVELS, GRANT_LEVELS, actingUser, atLeast, levelFor, listGrants, ownerOf, setGrants, type Grant, type Level,
+} from "../domain/access";
+import {
+  ROLES, WELCOME_PATH, accountView, canManagePeople, changePassword, completeLink, inspectLink, invite, issueLink, listAccounts, personExists, requirePerson, signIn,
+  updateAccount, welcomeLink, type Role,
+} from "../domain/accounts";
+import {
+  accessEpoch, createArtifact, getArtifact, getVersion, listArtifacts, listVersions, publishVersion, restoreArtifact,
+  trashArtifact, type FileIn,
+} from "../domain/artifacts";
+import {
+  assetScopeFor, assetUrl, deleteAsset, filenameFromPage, listAssets, onlyUploader, uploadAsset, uploaderOf, type AssetRow, type AssetScope,
+} from "../domain/assets";
+import { checkDownload } from "../domain/downloads";
+import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
+import { recordPerson } from "../domain/people";
+import { isPinned, pin, unpin } from "../domain/pins";
+import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
+import { endSession, endSessionOf, listSessions } from "../domain/signins";
+import { createThrottle } from "../domain/throttle";
+import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
+import { isObject } from "../domain/values";
+import { issueViewToken } from "../domain/viewtoken";
+import { FORMATS, PAPERS, exportArtifact, type Format, type Paper } from "../export";
+import { importBundle } from "../export/bundle";
+import { blobPath, hasBlob } from "../store/blobs";
+import { HttpError, NOT_FOUND_MESSAGE, toResponse } from "./errors";
+import { eventStream } from "./events";
+import { serveBlob } from "./ranges";
+import { uiPages } from "./ui";
+
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 200;
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const POSITIVE_INT = /^[1-9]\d{0,15}$/;
+// The multipart publish routes and the zip import read a whole body into memory, so a body of
+// unknown or excessive length is refused before it is read (assets stream and have their own limits).
+const MAX_BUFFERED_BYTES = 256 * 2 ** 20;
+// The JSON bodies (a page's capability call relayed by the shell, a downloads check, a grant set). A page
+// can push anything it likes through the shell, and nothing a call may carry comes near this (a db
+// document is at most 256 KiB; a storage write, the largest, holds at most two 5 MiB areas' worth).
+const MAX_JSON_BYTES = 32 * 2 ** 20;
+// A sign-in or welcome body is a few short strings; anyone may send one, so it is held far smaller.
+// So are the account and people pages' bodies.
+const SIGNIN_JSON_BYTES = 64 * 1024;
+const SESSION_ID = /^[0-9a-f]{64}$/;
+const WRONG_CREDENTIALS = "wrong name or password";
+const SCALAR_FIELDS = ["title", "description", "icon", "label"] as const;
+// An Artifact type name: also safe as a column value and a label.
+const TYPE_NAME = /^[a-z0-9-]{1,32}$/;
+
+type Handler = () => Response | Promise<Response>;
+// The one thing the app needs from Bun's server: where a request came from.
+export type AddressSource = { requestIP(req: Request): { address: string } | null };
+
+const notFound = () => new HttpError(404, "not_found", NOT_FOUND_MESSAGE);
+const badRequest = (message: string, code = "bad_request") => new HttpError(400, code, message);
+
+function json(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function byMethod(req: Request, handlers: Record<string, Handler>): Promise<Response> | Response {
+  const handler = handlers[req.method];
+  if (handler) return handler();
+  throw new HttpError(405, "method_not_allowed", `use ${Object.keys(handlers).join(", ")}`, { Allow: Object.keys(handlers).join(", ") });
+}
+
+// A page the viewer opened must never act as the viewer: the browser sends the viewer's sign-in (the
+// gateway's, or a session cookie) with a cross-site form or fetch. So every request that can change
+// something is checked before anyone is signed in, sign-in itself included. Agents send a bearer
+// token a page cannot obtain (a cross-site page cannot set Authorization without a preflight this
+// server never grants), so a request carrying one is exempt, unless it also carries a gateway key
+// (then it is a gateway user's request, whatever else it says).
+function checkSameSite(req: Request, cfg: Config): void {
+  if (SAFE_METHODS.has(req.method) || isBearerRequest(req.headers)) return;
+  const site = req.headers.get("sec-fetch-site");
+  const origin = req.headers.get("origin");
+  if ((site !== null && site !== "same-origin") || (origin !== null && origin !== cfg.publicAppOrigin)) {
+    const message = openedElsewhere(req, origin) ? `open TraceFolio at ${cfg.publicAppOrigin}` : "this request did not come from the TraceFolio app";
+    throw new HttpError(403, "cross_site", message);
+  }
+}
+
+// The request was refused, but its page came from this same server under another address (opened at
+// 127.0.0.1 while the app origin says localhost, say): the Origin names the very host the request was
+// sent to. That only picks the message; the refusal above stands either way.
+function openedElsewhere(req: Request, origin: string | null): boolean {
+  return origin !== null && URL.canParse(origin) && new URL(origin).host === req.headers.get("host");
+}
+
+// The viewer's level on the artifact, or the refusal: 404 when they may not know it exists
+// (no access, trashed, absent: one body for all three), 403 naming what is missing otherwise.
+function requireLevel(db: Database, viewer: Viewer, id: string, need: Level): Level {
+  const have = levelFor(db, viewer, id);
+  if (have === null) throw notFound();
+  if (!atLeast(have, need)) {
+    throw need === "owner"
+      ? new HttpError(403, "not_owner", "only the owner can do this")
+      : new HttpError(403, "not_writer", `this needs ${need} access; you have ${have}`);
+  }
+  return have;
+}
+
+// ---- request parsing ----
+
+const jsonTooLarge = (max: number) => new HttpError(413, "too_large", `a JSON body here is at most ${max} bytes`);
+
+// The body as JSON, refused with 413 past `max` bytes: from its Content-Length before any of it is
+// read, else (a chunked body) as soon as the bytes read pass it.
+async function readJson(req: Request, max = MAX_JSON_BYTES): Promise<unknown> {
+  const length = req.headers.get("content-length");
+  if (length !== null && /^\d+$/.test(length) && Number(length) > max) throw jsonTooLarge(max);
+  const chunks: Uint8Array[] = [];
+  let seen = 0;
+  if (req.body !== null) {
+    const reader = req.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      seen += value.length;
+      if (seen > max) {
+        await reader.cancel();
+        throw jsonTooLarge(max);
+      }
+      chunks.push(value);
+    }
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+  } catch {
+    throw badRequest("the body must be JSON");
+  }
+}
+
+function integerParam(value: string | null, name: string): number | undefined {
+  if (value === null) return undefined;
+  if (!POSITIVE_INT.test(value)) throw badRequest(`${name} must be a positive integer, got ${JSON.stringify(value)}`);
+  return Number(value);
+}
+
+function parseJsonField(raw: string, name: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw badRequest(`${name} must be JSON`);
+  }
+}
+
+function requireBoundedBody(req: Request): void {
+  const length = req.headers.get("content-length");
+  if (length === null || !/^\d+$/.test(length) || Number(length) > MAX_BUFFERED_BYTES) {
+    throw new HttpError(413, "too_large", `send a Content-Length of at most ${MAX_BUFFERED_BYTES} bytes; use the asset upload for large files`);
+  }
+}
+
+type Upload = {
+  page?: Uint8Array;
+  files: FileIn[];
+  details: { title?: string; description?: string; icon?: string; label?: string; capabilities?: unknown };
+  type?: string;
+  baseVersion?: number;
+  remove?: string[];
+  ifMatch?: Record<string, string | null>;
+  strict?: boolean;
+};
+
+// Reads the multipart body. Every part is accounted for: an unknown part name is refused rather
+// than ignored, so a misspelled field never silently does nothing. A file's media type comes from
+// the `types` part (path -> type), else from its published path (domain/mediatype): Bun's
+// formData() discards a part's own Content-Type header (the type it reports is a guess from the
+// filename), so a type the sender states has to travel on its own. The `text` part lists the files
+// the sender gave as text (a string), which may only be stored as a text type.
+async function readUpload(req: Request, republish: boolean): Promise<Upload> {
+  if (!(req.headers.get("content-type") ?? "").toLowerCase().startsWith("multipart/form-data")) {
+    throw badRequest("send multipart/form-data");
+  }
+  requireBoundedBody(req);
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    throw badRequest("the multipart body could not be read");
+  }
+
+  const upload: Upload = { files: [], details: {} };
+  const seen = new Set<string>();
+  let types: Record<string, unknown> = {};
+  let text: string[] = [];
+  for (const [name, part] of form.entries() as IterableIterator<[string, string | Blob]>) {
+    if (name.startsWith("file:")) {
+      if (typeof part === "string") throw badRequest(`${name} must be a file`);
+      upload.files.push({ path: name.slice("file:".length), data: part.stream() });
+      continue;
+    }
+    if (seen.has(name)) throw badRequest(`${name} was sent twice`);
+    seen.add(name);
+    if (name === "page") {
+      upload.page = typeof part === "string" ? new TextEncoder().encode(part) : await part.bytes();
+      continue;
+    }
+    if (typeof part !== "string") throw badRequest(`${name} must be text, not a file`);
+    if ((SCALAR_FIELDS as readonly string[]).includes(name)) {
+      upload.details[name as (typeof SCALAR_FIELDS)[number]] = part;
+    } else if (name === "capabilities") {
+      upload.details.capabilities = parseJsonField(part, name); // the domain checks it (a CapabilityError is a 400)
+    } else if (!republish && name === "type") {
+      if (!TYPE_NAME.test(part)) throw badRequest("type must be 1-32 characters of a-z, 0-9 and -");
+      upload.type = part;
+    } else if (republish && name === "base_version") {
+      upload.baseVersion = integerParam(part, name);
+    } else if (republish && name === "remove") {
+      const value = parseJsonField(part, name);
+      if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw badRequest("remove must be a JSON array of paths");
+      upload.remove = value as string[];
+    } else if (republish && name === "if_match") {
+      const value = parseJsonField(part, name);
+      if (!isObject(value) || !Object.values(value).every((v) => v === null || typeof v === "string")) {
+        throw badRequest("if_match must be a JSON object of path to sha256 (or null for a file that must not exist)");
+      }
+      upload.ifMatch = value as Record<string, string | null>;
+    } else if (republish && name === "strict") {
+      if (part !== "true") throw badRequest('strict is "true" or not sent');
+      upload.strict = true;
+    } else if (name === "types") {
+      const value = parseJsonField(part, name);
+      if (!isObject(value) || !Object.values(value).every((v) => typeof v === "string")) throw badRequest("types must be a JSON object of path to media type");
+      types = value;
+    } else if (name === "text") {
+      const value = parseJsonField(part, name);
+      if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw badRequest("text must be a JSON array of paths");
+      text = value as string[];
+    } else {
+      throw badRequest(`unknown field ${JSON.stringify(name)}`);
+    }
+  }
+  for (const file of upload.files) {
+    if (Object.hasOwn(types, file.path)) file.contentType = types[file.path] as string;
+    if (text.includes(file.path)) file.text = true;
+  }
+  const notAFile = (path: string) => !upload.files.some((file) => file.path === path);
+  for (const [part, paths] of [["types", Object.keys(types)], ["text", text]] as const) {
+    const stray = paths.find(notAFile);
+    if (stray !== undefined) throw badRequest(`${part} names ${JSON.stringify(stray)}, which is not a file part`);
+  }
+  return upload;
+}
+
+// ---- sign-in ----
+
+// The client's address for the throttle: the socket's, or with a trusted proxy in front, the last
+// X-Forwarded-For entry (the one that proxy added; earlier entries are whatever the client sent).
+export function clientAddress(req: Request, server: AddressSource, cfg: Pick<Config, "trustProxy">): string {
+  if (cfg.trustProxy) {
+    const last = (req.headers.get("x-forwarded-for") ?? "").split(",").at(-1)!.trim();
+    if (last !== "") return last;
+  }
+  const socket = server.requestIP(req);
+  if (socket === null) throw new Error("the request has no client address");
+  return socket.address;
+}
+
+// Characters a browser drops from a URL or treats as a separator, which could turn "/\t/x" into "//x".
+const URL_CONTROL = /[\u0000-\u0020\u007f\\]/;
+
+// Where to return after signing in: a path on this origin, or "/" for anything else ("//host" and
+// "/\host" name another host; so would a path the browser rewrites into one).
+export function safeNext(raw: string | null, cfg: Pick<Config, "publicAppOrigin">): string {
+  if (raw === null || !raw.startsWith("/") || raw.startsWith("//") || URL_CONTROL.test(raw)) return "/";
+  const app = new URL(cfg.publicAppOrigin);
+  return new URL(raw, app).origin === app.origin ? raw : "/";
+}
+
+// A small JSON object of the named fields only: an unknown field is refused rather than ignored, so a
+// misspelled one never silently does nothing.
+async function readFields(req: Request, allowed: readonly string[], usage: string): Promise<Record<string, unknown>> {
+  const body = await readJson(req, SIGNIN_JSON_BYTES);
+  if (!isObject(body)) throw badRequest(usage);
+  const unknown = Object.keys(body).find((k) => !allowed.includes(k));
+  if (unknown !== undefined) throw badRequest(`unknown field ${JSON.stringify(unknown)}; ${usage}`);
+  return body;
+}
+
+// A body field that may be left out, but is text when sent.
+const optionalString = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+const isRole = (v: unknown): v is Role => (ROLES as readonly unknown[]).includes(v);
+
+function noContent(headers: Record<string, string> = {}): Response {
+  return new Response(null, { status: 204, headers: { ...headers, "Cache-Control": "no-store" } });
+}
+
+// ---- routes ----
+
+export function appHandler(db: Database, cfg: Config): (req: Request, server: AddressSource) => Promise<Response> {
+  const ui = uiPages(cfg);
+  const builtin = cfg.auth === "builtin";
+  const throttle = createThrottle(); // this server's own sign-in limits
+
+  // Hands the browser its new session; the one it had (if any) ends.
+  const startedSession = (req: Request, cookie: string): Response => {
+    const old = sessionCookie(req.headers, cfg);
+    if (old !== null) endSession(db, old);
+    return noContent({ "Set-Cookie": sessionSetCookie(cfg, cookie) });
+  };
+
+  // A new session every time.
+  const signin = async (req: Request, server: AddressSource): Promise<Response> => {
+    const body = await readJson(req, SIGNIN_JSON_BYTES);
+    const { name, password } = isObject(body) ? body : ({} as Record<string, unknown>);
+    if (typeof name !== "string" || typeof password !== "string") throw badRequest('send {"name": ..., "password": ...}');
+    const result = await signIn(db, throttle, { name, password, address: clientAddress(req, server, cfg), agent: req.headers.get("user-agent") ?? "" }, new Date());
+    if ("refused" in result) {
+      throw result.refused === "throttled" ? new HttpError(429, "throttled", WRONG_CREDENTIALS) : new HttpError(401, "bad_credentials", WRONG_CREDENTIALS);
+    }
+    return startedSession(req, result.cookie);
+  };
+
+  // A link's token is a 256-bit secret, so guessing one is not worth throttling; what matters is that every
+  // bad one answers alike (accounts.ts), and that the token travels in a body, never in a URL.
+  const welcomeBody = async (req: Request): Promise<{ token: string; body: Record<string, unknown> }> => {
+    const body = await readJson(req, SIGNIN_JSON_BYTES);
+    if (!isObject(body) || typeof body.token !== "string") throw badRequest('send {"token": ...}');
+    return { token: body.token, body };
+  };
+
+  // The link makes the first admin, or sets the password of the account it was made for, and signs them in.
+  const welcome = async (req: Request, server: AddressSource): Promise<Response> => {
+    const { token, body } = await welcomeBody(req);
+    const { name, displayName, password } = body;
+    if (typeof password !== "string" || !optionalString(name) || !optionalString(displayName)) {
+      throw badRequest('send {"token": ..., "password": ..., and for the setup link "name": ..., "displayName": ...}');
+    }
+    const { cookie } = await completeLink(
+      db, token, { name, displayName, password },
+      { address: clientAddress(req, server, cfg), agent: req.headers.get("user-agent") ?? "" }, new Date(),
+    );
+    return startedSession(req, cookie);
+  };
+
+  // What the link is for, so the page knows which fields to show; nothing is used up.
+  const welcomeCheck = async (req: Request): Promise<Response> => {
+    const { kind, name } = inspectLink(db, (await welcomeBody(req)).token, new Date());
+    return json(name === null ? { kind } : { kind, name });
+  };
+
+  const signout = (req: Request): Response => {
+    const cookie = sessionCookie(req.headers, cfg);
+    if (cookie !== null) endSession(db, cookie);
+    return noContent({ "Set-Cookie": sessionSetCookie(cfg, null) });
+  };
+
+  // ---- the account page: the viewer's own account, sessions and agent tokens ----
+
+  // Passwords, sessions and people belong to the built-in sign-in; behind a gateway these routes do not exist.
+  const requireBuiltin = (): void => {
+    if (!builtin) throw new HttpError(404, "not_in_gateway_mode", "the gateway signs people in here, so this is not available");
+  };
+
+  // The sign-in session the viewer came in by; an agent has none.
+  const sessionOf = (viewer: Viewer): string | undefined => (viewer.kind === "user" ? viewer.session : undefined);
+
+  const password = async (req: Request, server: AddressSource, viewer: Viewer): Promise<Response> => {
+    const usage = 'send {"current": ..., "password": ...}';
+    const { current, password } = await readFields(req, ["current", "password"], usage);
+    if (typeof current !== "string" || typeof password !== "string") throw badRequest(usage);
+    const address = clientAddress(req, server, cfg);
+    await changePassword(db, throttle, { name: actingUser(viewer), current, password, address, keep: sessionOf(viewer) }, new Date());
+    return noContent();
+  };
+
+  const sessions = (viewer: Viewer): Response =>
+    json({ sessions: listSessions(db, actingUser(viewer), sessionOf(viewer)) });
+
+  const endOwnSession = (id: string, viewer: Viewer): Response => {
+    if (!SESSION_ID.test(id) || !endSessionOf(db, actingUser(viewer), id)) throw notFound();
+    return noContent();
+  };
+
+  // A token acts for whoever made it here: the viewer, or the user an agent acts for.
+  const makeToken = async (req: Request, viewer: Viewer): Promise<Response> => {
+    const usage = 'send {"name": ...}';
+    const { name } = await readFields(req, ["name"], usage);
+    if (typeof name !== "string") throw badRequest(usage);
+    return json({ token: createAgentToken(db, name, actingUser(viewer)) }, 201);
+  };
+
+  const tokens = (viewer: Viewer): Response =>
+    json({ tokens: listAgentTokensFor(db, actingUser(viewer)).map(({ name, createdAt, lastUsedAt }) => ({ name, createdAt, lastUsedAt })) });
+
+  // Someone else's token answers as a missing one would, so whether it exists is not told.
+  const revokeOwnToken = (name: string, viewer: Viewer): Response => {
+    if (!revokeAgentToken(db, name, actingUser(viewer))) throw notFound();
+    return noContent();
+  };
+
+  // Who I am answers an agent too (a read); the rest needs the person (requirePerson).
+  const account = (req: Request, server: AddressSource, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    if (rest === "") return byMethod(req, { GET: () => json(accountView(db, viewer, cfg.auth)) });
+    if (rest !== "/tokens" && !rest.startsWith("/tokens/")) requireBuiltin();
+    requirePerson(viewer);
+    if (rest === "/tokens") return byMethod(req, { GET: () => tokens(viewer), POST: () => makeToken(req, viewer) });
+    const token = /^\/tokens\/([^/]+)$/.exec(rest)?.[1];
+    if (token !== undefined) return byMethod(req, { DELETE: () => revokeOwnToken(token, viewer) });
+    if (rest === "/password") return byMethod(req, { POST: () => password(req, server, viewer) });
+    if (rest === "/sessions") return byMethod(req, { GET: () => sessions(viewer) });
+    const session = /^\/sessions\/([^/]+)$/.exec(rest)?.[1];
+    if (session !== undefined) return byMethod(req, { DELETE: () => endOwnSession(session, viewer) });
+    throw notFound();
+  };
+
+  // ---- the people page: admins add and change accounts ----
+
+  const addPerson = async (req: Request): Promise<Response> => {
+    const usage = 'send {"name": ..., "role": "admin" | "member", and optionally "displayName": ..., "email": ...}';
+    const { name, displayName, email, role } = await readFields(req, ["name", "displayName", "email", "role"], usage);
+    if (typeof name !== "string" || !isRole(role) || !optionalString(displayName) || !optionalString(email)) throw badRequest(usage);
+    const { link } = invite(db, { name, displayName, email, role }, cfg.publicAppOrigin, new Date());
+    return json({ link }, 201);
+  };
+
+  const changePerson = async (req: Request, name: string): Promise<Response> => {
+    const usage = 'send any of {"role": "admin" | "member", "disabled": true | false, "groups": [...]}';
+    const { role, disabled, groups } = await readFields(req, ["role", "disabled", "groups"], usage);
+    const groupsOk = groups === undefined || (Array.isArray(groups) && groups.every((g) => typeof g === "string"));
+    if ((role !== undefined && !isRole(role)) || (disabled !== undefined && typeof disabled !== "boolean") || !groupsOk) throw badRequest(usage);
+    return json(updateAccount(db, name, { role, disabled, groups: groups as string[] | undefined }));
+  };
+
+  const people = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    requireBuiltin();
+    requirePerson(viewer);
+    if (!canManagePeople(db, viewer, cfg.auth)) throw new HttpError(403, "not_admin", "only an admin can manage people");
+    if (rest === "") return byMethod(req, { GET: () => json({ people: listAccounts(db) }), POST: () => addPerson(req) });
+    const m = /^\/([^/]+)(\/reset)?$/.exec(rest);
+    if (!m) throw notFound();
+    const name = m[1]!;
+    if (m[2] !== undefined) {
+      return byMethod(req, { POST: () => json({ link: welcomeLink(cfg.publicAppOrigin, issueLink(db, "reset", name, new Date())) }) });
+    }
+    return byMethod(req, { PATCH: () => changePerson(req, name) });
+  };
+
+  const create = async (req: Request, viewer: Viewer): Promise<Response> => {
+    const upload = await readUpload(req, false);
+    if (upload.page === undefined) throw badRequest("a new artifact needs a `page` part");
+    const { id, version } = await createArtifact(db, cfg, {
+      owner: actingUser(viewer), author: actor(viewer), page: upload.page, files: upload.files, type: upload.type, ...upload.details,
+    });
+    return json({ id, version, url: `${cfg.publicAppOrigin}/a/${id}` }, 201);
+  };
+
+  const importZip = async (req: Request, viewer: Viewer): Promise<Response> => {
+    if (!(req.headers.get("content-type") ?? "").toLowerCase().startsWith("application/zip")) {
+      throw badRequest("send the zip as application/zip");
+    }
+    requireBoundedBody(req);
+    const { id } = await importBundle(db, cfg, actingUser(viewer), actor(viewer), await req.bytes());
+    return json({ id, version: 1, url: `${cfg.publicAppOrigin}/a/${id}` }, 201);
+  };
+
+  const list = (url: URL, viewer: Viewer): Response => {
+    const scope = url.searchParams.get("scope") ?? "mine";
+    if (!(SCOPES as readonly string[]).includes(scope)) throw badRequest(`scope must be one of ${SCOPES.join(", ")}`);
+    const limit = integerParam(url.searchParams.get("limit"), "limit") ?? DEFAULT_LIMIT;
+    if (limit > MAX_LIMIT) throw badRequest(`limit is at most ${MAX_LIMIT}`);
+    const { items, next } = listArtifacts(db, idsInScope(db, viewer, scope as Scope), {
+      q: url.searchParams.get("q") ?? undefined,
+      limit,
+      cursor: url.searchParams.get("cursor") ?? undefined,
+    });
+    return json({ items: items.map((a) => ({ ...a, url: `${cfg.publicAppOrigin}/a/${a.id}` })), next });
+  };
+
+  const show = (url: URL, id: string, viewer: Viewer): Response => {
+    const level = requireLevel(db, viewer, id, "view");
+    const version = getVersion(db, id, integerParam(url.searchParams.get("v"), "v"));
+    if (!version) throw notFound();
+    return json({
+      artifact: getArtifact(db, id),
+      versions: listVersions(db, id),
+      manifestVersion: version.n,
+      manifest: version.manifest,
+      capabilities: version.capabilities,
+      level,
+      pinned: isPinned(db, actingUser(viewer), id),
+      ...(level === "owner" ? { grants: listGrants(db, id), grantLevels: GRANT_LEVELS } : {}),
+    });
+  };
+
+  const publish = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    requireLevel(db, viewer, id, ACTION_LEVELS["files.write"]);
+    const upload = await readUpload(req, true);
+    if (upload.baseVersion === undefined) throw badRequest("base_version is required");
+    const result = await publishVersion(db, cfg, id, {
+      author: actor(viewer), baseVersion: upload.baseVersion, page: upload.page, files: upload.files,
+      remove: upload.remove, ifMatch: upload.ifMatch, strict: upload.strict, ...upload.details,
+    });
+    return json({ ...result, url: `${cfg.publicAppOrigin}/a/${id}` });
+  };
+
+  const restore = (id: string, viewer: Viewer): Response => {
+    const owner = ownerOf(db, id);
+    if (owner === null) throw notFound();
+    if (owner !== actingUser(viewer)) {
+      // Someone who can see it is told why; anyone else must not learn it exists.
+      requireLevel(db, viewer, id, "owner");
+    }
+    restoreArtifact(db, id);
+    return json({ restored: true });
+  };
+
+  const putGrants = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    requireLevel(db, viewer, id, ACTION_LEVELS["people.add"]);
+    const body = await readJson(req);
+    const grants = (body as { grants?: unknown } | null)?.grants;
+    if (!Array.isArray(grants) || !grants.every((g) => typeof g === "object" && g !== null)) {
+      throw badRequest("send {\"grants\": [{\"principal\": ..., \"level\": ...}]}");
+    }
+    setGrants(db, id, grants as Grant[], personExists(db, cfg.auth));
+    return json({ grants: listGrants(db, id) });
+  };
+
+  // The page bridge, relayed by the viewer shell. Both ask for an existing version: the shell names the
+  // one it loaded in the frame.
+  const runtimeVersion = (id: string, v: number | undefined): number => {
+    if (v === undefined) throw badRequest("v is required");
+    if (!getVersion(db, id, v)) throw notFound();
+    return v;
+  };
+
+  const runtimeInit = (url: URL, id: string, viewer: Viewer): Response => {
+    requireLevel(db, viewer, id, "view");
+    const v = runtimeVersion(id, integerParam(url.searchParams.get("v"), "v"));
+    return json(initFor(db, viewer, id, v, { exported: false }));
+  };
+
+  const runtimeCall = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    requireLevel(db, viewer, id, "view");
+    const body = await readJson(req);
+    const rawV = (body as { v?: unknown } | null)?.v;
+    const v = runtimeVersion(id, typeof rawV === "number" && Number.isSafeInteger(rawV) && rawV > 0 ? rawV : undefined);
+    const value = await dispatch(db, cfg, viewer, id, v, parseCall(body), { readOnly: false });
+    return json({ value });
+  };
+
+  const viewToken = (url: URL, id: string, viewer: Viewer): Response => {
+    requireLevel(db, viewer, id, "view");
+    const requested = integerParam(url.searchParams.get("v"), "v");
+    const version = getVersion(db, id, requested);
+    if (!version) throw notFound();
+    const epoch = accessEpoch(db, id);
+    const { token, expiresAt } = issueViewToken(cfg, { artifactId: id, version: version.n, user: actingUser(viewer), epoch });
+    return json({ src: `${cfg.publicContentOrigin}/v/${token}/index.html`, version: version.n, expiresAt, epoch });
+  };
+
+  // The stream is for the version the view shows (`v`, else the current one); it filters db events with the rules in force.
+  const events = (req: Request, url: URL, id: string, viewer: Viewer): Response => {
+    const level = requireLevel(db, viewer, id, "view");
+    const version = getVersion(db, id, integerParam(url.searchParams.get("v"), "v"));
+    if (!version) throw notFound();
+    return eventStream(db, cfg, { artifactId: id, viewer, level, v: version.n }, req.signal);
+  };
+
+  const exportRoute = async (req: Request, url: URL, id: string, viewer: Viewer): Promise<Response> => {
+    requireLevel(db, viewer, id, "view");
+    const format = url.searchParams.get("format");
+    if (!FORMATS.includes(format as Format)) throw badRequest(`format must be one of ${FORMATS.join(", ")}`);
+    const paper = url.searchParams.get("paper") ?? "letter";
+    if (!PAPERS.includes(paper as Paper)) throw badRequest(`paper must be one of ${PAPERS.join(", ")}`);
+    const current = getArtifact(db, id)!.currentVersion;
+    const out = await exportArtifact(db, cfg, {
+      id, version: integerParam(url.searchParams.get("v"), "v") ?? current, viewer,
+      format: format as Format, paper: paper as Paper, signal: req.signal,
+    });
+    return new Response(out.file, {
+      headers: {
+        "Content-Type": out.contentType,
+        "Content-Disposition": `attachment; filename="${out.filename}"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  };
+
+  // A raw file is untrusted content served from the app origin: it is only ever a download, never
+  // something a browser renders or runs as the app.
+  const file = (req: Request, url: URL, id: string, rawPath: string, viewer: Viewer): Response => {
+    requireLevel(db, viewer, id, "view");
+    const version = getVersion(db, id, integerParam(url.searchParams.get("v"), "v"));
+    let path: string;
+    try {
+      path = decodeURIComponent(rawPath);
+    } catch {
+      throw notFound();
+    }
+    if (!version || !Object.hasOwn(version.manifest, path)) throw notFound();
+    const entry = version.manifest[path]!;
+    if (!hasBlob(cfg.dataDir, entry.sha)) throw notFound();
+    const res = serveBlob(req, blobPath(cfg.dataDir, entry.sha), entry.type);
+    res.headers.set("Content-Disposition", "attachment");
+    res.headers.set("X-Content-Type-Options", "nosniff");
+    res.headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    res.headers.set("Cache-Control", "private, no-cache");
+    return res;
+  };
+
+  const assetJson = (a: AssetRow) => ({
+    id: a.id,
+    url: assetUrl(cfg, a.id),
+    posterUrl: a.posterSha === null ? null : assetUrl(cfg, a.id, true),
+    contentType: a.contentType, size: a.size, filename: a.filename, playable: a.playable,
+    durationSec: a.durationSec, vcodec: a.vcodec, acodec: a.acodec, width: a.width, height: a.height,
+  });
+
+  // What the viewer may do with the artifact's assets now (the current version's declaration, never one a
+  // request names): the domain's scope, or the refusal. A viewer who cannot open it is told it is not there.
+  const assetScopeOf = (id: string, viewer: Viewer): AssetScope => {
+    requireLevel(db, viewer, id, "view");
+    const scope = assetScopeFor(db, viewer, id);
+    if (scope === null) {
+      throw new HttpError(403, "not_writer", `assets need ${ACTION_LEVELS["assets.write"]} access, or interact where the page declares upload: "interact"`);
+    }
+    return scope;
+  };
+
+  // The body goes straight from the socket to disk; the domain counts bytes and cuts off at the limit.
+  const uploadAssetRoute = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    assetScopeOf(id, viewer);
+    let filename: string;
+    try {
+      filename = decodeURIComponent(req.headers.get("x-filename") ?? "");
+    } catch {
+      throw badRequest("X-Filename must be percent-encoded UTF-8");
+    }
+    // The shell sends the name of a File the page made as it is; the CLI's names are held to the rule instead.
+    const asset = await uploadAsset(db, cfg, id, uploaderOf(viewer), {
+      stream: req.body ?? new Blob([]).stream(),
+      contentType: req.headers.get("content-type") ?? "",
+      filename: req.headers.get("x-filename-untrusted") === "1" ? filenameFromPage(filename) : filename,
+    });
+    return json(assetJson(asset), 201);
+  };
+
+  const listAssetsRoute = (id: string, viewer: Viewer): Response => {
+    const scope = assetScopeOf(id, viewer);
+    return json({ assets: listAssets(db, id, onlyUploader(scope, viewer)).map(assetJson) });
+  };
+
+  const deleteAssetRoute = (id: string, assetId: string, viewer: Viewer): Response => {
+    const scope = assetScopeOf(id, viewer);
+    if (!deleteAsset(db, id, assetId, onlyUploader(scope, viewer))) throw notFound();
+    return json({ deleted: true });
+  };
+
+  // Whether a save of this name and size may be offered to the viewer: the shell asks before it shows
+  // its dialog. The rules are the downloads domain's.
+  const downloadCheck = async (req: Request, url: URL, id: string, viewer: Viewer): Promise<Response> => {
+    requireLevel(db, viewer, id, "view");
+    const version = getVersion(db, id, integerParam(url.searchParams.get("v"), "v"));
+    if (!version) throw notFound();
+    if (!serveList(db, viewer, id, version.n).includes("downloads")) throw badRequest("this version does not declare downloads", "not_granted");
+    const body = await readJson(req);
+    const { filename, size } = isObject(body) ? body : ({} as Record<string, unknown>);
+    const checked = checkDownload(filename as string, size as number);
+    if ("code" in checked) throw new HttpError(400, checked.code, checked.message);
+    return json(checked);
+  };
+
+  const route = async (req: Request, server: AddressSource): Promise<Response> => {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    checkSameSite(req, cfg);
+    if (path === "/healthz") return byMethod(req, { GET: () => json({ ok: true }) });
+    if (path.startsWith("/ui/")) {
+      const name = path.slice("/ui/".length);
+      return byMethod(req, {
+        GET: async () => {
+          const res = await ui.file(name);
+          if (!res) throw notFound();
+          return res;
+        },
+      });
+    }
+    // The pages are the same for every artifact id: the shell asks the API, so whether an id exists
+    // is never told here.
+    if (path === "/people") requireBuiltin();
+    const page = path === "/" ? ui.gallery
+      : /^\/a\/[^/]+$/.test(path) ? ui.viewer
+      : path === "/account" ? ui.account
+      : path === "/people" ? ui.people
+      : null;
+    if (page) {
+      return byMethod(req, {
+        GET: () => {
+          if (resolveViewer(req.headers, cfg, db)) return page();
+          if (!builtin) return ui.unauthorized();
+          return new Response(null, {
+            status: 303, headers: { Location: `/signin?next=${encodeURIComponent(path + url.search)}`, "Cache-Control": "no-store" },
+          });
+        },
+      });
+    }
+    // The sign-in routes exist only in builtin mode; behind a gateway, it does the signing in.
+    if (path === "/signin" || path === "/api/signin" || path === "/api/signout") {
+      if (!builtin) throw notFound();
+      if (path === "/signin") return byMethod(req, { GET: () => ui.signin(safeNext(url.searchParams.get("next"), cfg)) });
+      return byMethod(req, path === "/api/signin" ? { POST: () => signin(req, server) } : { POST: () => signout(req) });
+    }
+    // The welcome routes exist only in builtin mode, and need no sign-in: the link is the credential.
+    if (path === WELCOME_PATH || path === "/api/welcome" || path === "/api/welcome/check") {
+      if (!builtin) throw notFound();
+      if (path === WELCOME_PATH) return byMethod(req, { GET: () => ui.welcome() });
+      return byMethod(req, path === "/api/welcome" ? { POST: () => welcome(req, server) } : { POST: () => welcomeCheck(req) });
+    }
+    if (!path.startsWith("/api/")) throw notFound();
+
+    const viewer = resolveViewer(req.headers, cfg, db);
+    if (!viewer) throw new HttpError(401, "unauthorized", "sign in, or send a valid Bearer token");
+    // Only the gateway vouches for a name and an email, and the groups it put them in. In builtin mode
+    // they come from the accounts, and these headers mean nothing.
+    if (viewer.kind === "user" && !builtin) recordPerson(db, viewer.name, req.headers.get("remote-name"), req.headers.get("remote-email"), viewer.groups);
+
+    if (path === "/api/account" || path.startsWith("/api/account/")) return account(req, server, path.slice("/api/account".length), viewer);
+    if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
+    if (path === "/api/artifacts") {
+      return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
+    }
+    if (path === "/api/default-scope") return byMethod(req, { GET: () => json({ scope: defaultScope(db, viewer) }) });
+    if (path === "/api/artifacts/import") return byMethod(req, { POST: () => importZip(req, viewer) });
+    const m = /^\/api\/artifacts\/([^/]+)(?:\/(.*))?$/.exec(path);
+    if (!m) throw notFound();
+    const id = m[1]!;
+    const rest = m[2];
+    if (rest === undefined) {
+      return byMethod(req, {
+        GET: () => show(url, id, viewer),
+        DELETE: () => {
+          requireLevel(db, viewer, id, "owner");
+          trashArtifact(db, id);
+          return json({ trashed: true });
+        },
+      });
+    }
+    if (rest.startsWith("files/")) {
+      const filePath = rest.slice("files/".length);
+      return byMethod(req, { GET: () => file(req, url, id, filePath, viewer) });
+    }
+    const assetId = /^assets\/([0-9a-f]{32})$/.exec(rest)?.[1];
+    if (assetId !== undefined) {
+      return byMethod(req, {
+        DELETE: () => deleteAssetRoute(id, assetId, viewer),
+      });
+    }
+    switch (rest) {
+      case "versions":
+        return byMethod(req, { POST: () => publish(req, id, viewer) });
+      case "restore":
+        return byMethod(req, { POST: () => restore(id, viewer) });
+      case "grants":
+        return byMethod(req, { PUT: () => putGrants(req, id, viewer) });
+      case "pin":
+        return byMethod(req, {
+          POST: () => {
+            requireLevel(db, viewer, id, "view");
+            pin(db, actingUser(viewer), id);
+            return json({ pinned: true });
+          },
+          DELETE: () => {
+            requireLevel(db, viewer, id, "view");
+            unpin(db, actingUser(viewer), id);
+            return json({ pinned: false });
+          },
+        });
+      case "assets":
+        return byMethod(req, {
+          GET: () => listAssetsRoute(id, viewer),
+          POST: () => uploadAssetRoute(req, id, viewer),
+        });
+      case "downloads/check":
+        return byMethod(req, { POST: () => downloadCheck(req, url, id, viewer) });
+      case "export":
+        return byMethod(req, { GET: () => exportRoute(req, url, id, viewer) });
+      case "runtime":
+        return byMethod(req, { GET: () => runtimeInit(url, id, viewer), POST: () => runtimeCall(req, id, viewer) });
+      case "view-token":
+        return byMethod(req, { POST: () => viewToken(url, id, viewer) });
+      case "events":
+        return byMethod(req, { GET: () => events(req, url, id, viewer) });
+      default:
+        throw notFound();
+    }
+  };
+
+  return async (req, server) => {
+    try {
+      return await route(req, server);
+    } catch (err) {
+      return toResponse(err);
+    }
+  };
+}

@@ -1,0 +1,56 @@
+# Caddy in front of Folio. Folio listens on loopback only (127.0.0.1:8796 for the app,
+# 127.0.0.1:8797 for page content); Caddy adds TLS and the public names.
+#
+# Folio serves pages from a second origin on purpose: a page is untrusted code, and it must not
+# share cookies or storage with the app. So the two hostnames below must differ, and both must be
+# told to Folio in its settings (/etc/folio/folio.env, or the environment):
+#
+#   FOLIO_PUBLIC_APP_ORIGIN=https://folio.example.com
+#   FOLIO_PUBLIC_CONTENT_ORIGIN=https://content.example.com
+#   FOLIO_TRUST_PROXY=1        # Caddy sets X-Forwarded-For; Folio throttles sign-ins per client
+#
+# Replace example.com with your own names. Caddy gets the certificates by itself when the names
+# point at this machine and ports 80 and 443 are reachable.
+
+# The app: the sign-in page, the gallery, the API.
+folio.example.com {
+	reverse_proxy 127.0.0.1:8796
+}
+
+# Page content. People's pages run here, so the browser must not hand this site the cookies it
+# holds for any other site on the same parent domain: the Cookie header is dropped on the way in.
+content.example.com {
+	reverse_proxy 127.0.0.1:8797 {
+		header_up -Cookie
+	}
+}
+
+# ---------------------------------------------------------------------------------------------
+# Gateway mode (FOLIO_AUTH=gateway): you already run a login gateway (Authelia, oauth2-proxy,
+# and so on) and want people signed in by it instead of by Folio's own sign-in. Set
+# FOLIO_GATEWAY_KEY to a long random string in Folio's settings, and keep the same string in a
+# file only Caddy can read. Folio then trusts the Remote-User and Remote-Groups headers, but only
+# on requests that carry the key. Replace the two blocks above with these:
+#
+# folio.example.com {
+#	# Your gateway's own login check goes here, and must set Remote-User (and Remote-Groups,
+#	# Remote-Name, Remote-Email when it knows them), for example:
+#	#   forward_auth authelia:9091 { uri /api/authz/forward-auth; copy_headers Remote-User Remote-Groups Remote-Name Remote-Email }
+#	reverse_proxy 127.0.0.1:8796 {
+#		header_up Folio-Gateway-Key {file./etc/caddy/folio-gateway-key}
+#		header_up -Cookie
+#	}
+# }
+#
+# content.example.com {
+#	# No login on this site: each page URL carries its own signed token. It must never see the
+#	# key or the identity headers, so they are removed.
+#	reverse_proxy 127.0.0.1:8797 {
+#		header_up -Cookie
+#		header_up -Folio-Gateway-Key
+#		header_up -Remote-User
+#		header_up -Remote-Groups
+#		header_up -Remote-Name
+#		header_up -Remote-Email
+#	}
+# }

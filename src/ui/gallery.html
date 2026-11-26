@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script type="module" src="/ui/gallery.js"></script>
+</head>
+<body>
+<header class="gallery-head">
+  <h1 class="wordmark">TraceFolio</h1>
+  <input id="folio-search" class="field" type="search" placeholder="Search titles and descriptions" aria-label="Search" autocomplete="off">
+  <nav class="head-links" aria-label="Your account">
+    <a id="folio-nav-account" class="button" href="/account">Account</a>
+    <a id="folio-nav-people" class="button" href="/people" hidden>People</a>
+    <button id="folio-signout" class="button" type="button" hidden>Sign out</button>
+  </nav>
+</header>
+<nav class="tabs" role="tablist" aria-label="Library">
+  <button class="tab" role="tab" data-scope="mine" aria-selected="true">Mine</button>
+  <button class="tab" role="tab" data-scope="shared" aria-selected="false">Shared</button>
+  <button class="tab" role="tab" data-scope="all" aria-selected="false">All</button>
+  <button class="tab" role="tab" data-scope="pinned" aria-selected="false">Pinned</button>
+</nav>
+<main class="gallery">
+  <p id="folio-status" class="muted" role="status"></p>
+  <div id="folio-cards" class="cards"></div>
+  <div class="more"><button id="folio-more" class="button" hidden>Load more</button></div>
+</main>
+</body>
+</html>

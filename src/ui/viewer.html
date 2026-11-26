@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script type="module" src="/ui/shell.js"></script>
+</head>
+<body class="viewer">
+<header id="folio-bar" class="bar">
+  <div class="bar-title">
+    <a href="/" title="Back to the gallery">&larr; TraceFolio</a>
+    <h1 id="folio-title">Loading&hellip;</h1>
+  </div>
+  <div class="bar-controls">
+    <select id="folio-version" class="field" aria-label="Version" disabled></select>
+    <button id="folio-pin" class="button" type="button" aria-pressed="false" disabled>Pin</button>
+    <button id="folio-reload" class="button" type="button" title="Reload the page" disabled>Reload</button>
+    <button id="folio-share" class="button" type="button" hidden>Share</button>
+    <details id="folio-export" class="menu" hidden>
+      <summary class="button" title="Download this version">Export</summary>
+      <div class="menu-list">
+        <a data-format="pdf" download>PDF</a>
+        <a data-format="png" download>PNG image</a>
+        <a data-format="md" download>Markdown</a>
+        <a data-format="html" download>Single HTML file</a>
+        <a data-format="zip" download>Zip bundle</a>
+      </div>
+    </details>
+  </div>
+  <p id="folio-status" class="bar-status error" role="status" hidden></p>
+</header>
+<main class="stage">
+  <div id="folio-link-bar" class="link-bar" role="alertdialog" aria-labelledby="folio-link-label" aria-describedby="folio-link-host folio-link-url" tabindex="-1" hidden>
+    <div class="link-text">
+      <p id="folio-link-label" class="link-label">This page wants to open a link outside TraceFolio:</p>
+      <p id="folio-link-host" class="link-host"></p>
+      <p id="folio-link-url" class="link-url"></p>
+    </div>
+    <div class="link-actions">
+      <button id="folio-link-open" class="button primary" type="button">Open</button>
+      <button id="folio-link-dismiss" class="button" type="button">Dismiss</button>
+    </div>
+  </div>
+  <div id="folio-message" class="message" hidden>
+    <h1 id="folio-message-title"></h1>
+    <p id="folio-message-text" class="muted"></p>
+    <p id="folio-message-action"></p>
+  </div>
+  <iframe id="folio-frame" title="Artifact" sandbox="{{FOLIO_SANDBOX}}" referrerpolicy="no-referrer"></iframe>
+</main>
+<dialog id="folio-share-dialog" class="dialog" aria-labelledby="folio-share-heading">
+  <h2 id="folio-share-heading">Share</h2>
+  <p id="folio-share-empty" class="muted">Only you can see this.</p>
+  <ul id="folio-grants" class="grants"></ul>
+  <div class="grant-add">
+    <select id="folio-grant-kind" class="field" aria-label="Who">
+      <option value="user">Person</option>
+      <option value="group">Group</option>
+      <option value="everyone">Everyone</option>
+    </select>
+    <input id="folio-grant-name" class="field" type="text" placeholder="Name" aria-label="Name" autocomplete="off">
+    <select id="folio-grant-level" class="field" aria-label="Access"></select>
+    <button id="folio-grant-add" class="button primary" type="button">Add</button>
+  </div>
+  <div class="dialog-foot">
+    <p id="folio-share-status" class="muted" role="status"></p>
+    <button id="folio-share-close" class="button" type="button">Done</button>
+  </div>
+</dialog>
+<dialog id="folio-save-dialog" class="dialog" aria-labelledby="folio-save-heading">
+  <form method="dialog">
+    <h2 id="folio-save-heading">Save this file?</h2>
+    <p class="muted">The page wants to save a file to your computer.</p>
+    <p><strong id="folio-save-name"></strong> <span id="folio-save-size" class="muted"></span></p>
+    <div class="dialog-foot">
+      <button class="button" type="submit" value="cancel">Cancel</button>
+      <button class="button primary" type="submit" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

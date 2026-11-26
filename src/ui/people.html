@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People · TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script type="module" src="/ui/people.js"></script>
+</head>
+<body>
+<header class="gallery-head">
+  <a class="wordmark" href="/">TraceFolio</a>
+  <a class="button" href="/account">Account</a>
+</header>
+<main class="panes">
+  <section class="pane" aria-labelledby="folio-people-heading">
+    <h1 id="folio-people-heading" class="pane-title">People</h1>
+    <p id="folio-people-status" class="muted" role="status">Loading…</p>
+    <ul id="folio-people-list" class="rows"></ul>
+  </section>
+
+  <section class="pane" aria-labelledby="folio-people-add-heading">
+    <h2 id="folio-people-add-heading" class="pane-title">Add a person</h2>
+    <form id="folio-people-add" class="stack" method="post" action="/api/people">
+      <label class="signin-label" for="folio-people-name">Name (for signing in)</label>
+      <input id="folio-people-name" class="field" autocapitalize="none" spellcheck="false" required>
+      <label class="signin-label" for="folio-people-display">Display name (optional)</label>
+      <input id="folio-people-display" class="field" autocomplete="off">
+      <label class="signin-label" for="folio-people-email">Email (optional)</label>
+      <input id="folio-people-email" class="field" type="email" autocomplete="off">
+      <label class="signin-label" for="folio-people-role">Role</label>
+      <select id="folio-people-role" class="field">
+        <option value="member" selected>Member</option>
+        <option value="admin">Admin</option>
+      </select>
+      <p id="folio-people-error" class="error" role="alert" hidden></p>
+      <div><button class="button primary" type="submit">Add</button></div>
+    </form>
+  </section>
+
+  <div id="folio-people-link" class="pane handout" role="status" hidden>
+    <p id="folio-people-link-note"></p>
+    <input id="folio-people-link-url" class="field" readonly aria-label="The link to give them">
+  </div>
+</main>
+</body>
+</html>
