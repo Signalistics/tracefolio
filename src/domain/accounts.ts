@@ -4,7 +4,7 @@
 // groups stay in `people`, written through people.ts. Accounts are disabled, never deleted, so a name
 // is never reused; creating one for a name that already owns data needs an explicit adopt.
 import type { Database } from "bun:sqlite";
-import type { AuthMode } from "../config";
+import type { AuthMode, Config } from "../config";
 import { actingUser, countGrantsToUser } from "./access";
 import { countOwnedBy } from "./artifacts";
 import { emitPersonChange } from "./changes";
@@ -99,18 +99,19 @@ export function requirePerson(viewer: Viewer): void {
   if (viewer.kind !== "user") throw new AccountError("needs_person", "this needs you signed in yourself, not an agent token");
 }
 
-// Whether the viewer's account is an enabled admin. An agent counts as the user it acts for (its user's
-// role is shown on the account page), but the people routes take a person first (requirePerson). A
-// person with no account (a gateway-mode person) is never an admin.
-export function isAdmin(db: Database, viewer: Viewer): boolean {
+// Whether the viewer is an admin: with built-in accounts, an enabled account with the admin role. An
+// agent counts as the user it acts for (its user's role is shown on the account page), but the people
+// routes take a person first (requirePerson). Behind a gateway nobody has a role, so nobody is one.
+export function isAdmin(db: Database, viewer: Viewer, cfg: Pick<Config, "auth">): boolean {
+  if (cfg.auth !== "builtin") return false;
   const row = rowOf(db, actingUser(viewer));
   return row !== null && row.role === "admin" && row.disabled === 0;
 }
 
 // Whether the viewer may manage people (the People page and its routes): only with built-in accounts,
 // only the person themself (never an agent, see requirePerson), and only an enabled admin.
-export function canManagePeople(db: Database, viewer: Viewer, auth: AuthMode): boolean {
-  return auth === "builtin" && viewer.kind === "user" && isAdmin(db, viewer);
+export function canManagePeople(db: Database, viewer: Viewer, cfg: Pick<Config, "auth">): boolean {
+  return cfg.auth === "builtin" && viewer.kind === "user" && isAdmin(db, viewer, cfg);
 }
 
 export type AccountView = {
@@ -120,13 +121,13 @@ export type AccountView = {
 // Who the viewer is, for the account page and the gallery's header: an agent is shown as the user it
 // acts for. Behind a gateway nobody has a role (no one manages people there), so role is null.
 // canManagePeople is decided here, so a page shows the People link from it and decides nothing.
-export function accountView(db: Database, viewer: Viewer, auth: AuthMode): AccountView {
+export function accountView(db: Database, viewer: Viewer, cfg: Pick<Config, "auth">): AccountView {
   const name = actingUser(viewer);
   const person = getPerson(db, name);
-  const role = auth === "builtin" ? (isAdmin(db, viewer) ? "admin" : "member") : null;
+  const role = cfg.auth === "builtin" ? (isAdmin(db, viewer, cfg) ? "admin" : "member") : null;
   return {
-    name, displayName: person?.displayName ?? name, email: person?.email ?? null, role, mode: auth,
-    canManagePeople: canManagePeople(db, viewer, auth),
+    name, displayName: person?.displayName ?? name, email: person?.email ?? null, role, mode: cfg.auth,
+    canManagePeople: canManagePeople(db, viewer, cfg),
   };
 }
 

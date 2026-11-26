@@ -403,7 +403,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
 
   // Who I am answers an agent too (a read); the rest needs the person (requirePerson).
   const account = (req: Request, server: AddressSource, rest: string, viewer: Viewer): Promise<Response> | Response => {
-    if (rest === "") return byMethod(req, { GET: () => json(accountView(db, viewer, cfg.auth)) });
+    if (rest === "") return byMethod(req, { GET: () => json(accountView(db, viewer, cfg)) });
     if (rest !== "/tokens" && !rest.startsWith("/tokens/")) requireBuiltin();
     requirePerson(viewer);
     if (rest === "/tokens") return byMethod(req, { GET: () => tokens(viewer), POST: () => makeToken(req, viewer) });
@@ -437,7 +437,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
   const people = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
     requireBuiltin();
     requirePerson(viewer);
-    if (!canManagePeople(db, viewer, cfg.auth)) throw new HttpError(403, "not_admin", "only an admin can manage people");
+    if (!canManagePeople(db, viewer, cfg)) throw new HttpError(403, "not_admin", "only an admin can manage people");
     if (rest === "") return byMethod(req, { GET: () => json({ people: listAccounts(db) }), POST: () => addPerson(req) });
     const m = /^\/([^/]+)(\/reset)?$/.exec(rest);
     if (!m) throw notFound();

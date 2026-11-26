@@ -97,7 +97,7 @@ function runUser(db: Database, origin: string, cmd: UserCommand, io: Io): void {
   }
 }
 
-export function run(argv: string[], env: Record<string, string | undefined>, io: Io): number {
+export async function run(argv: string[], env: Record<string, string | undefined>, io: Io): Promise<number> {
   try {
     const [group, action, ...rest] = argv;
     const isToken = group === "token";
@@ -162,5 +162,5 @@ export function run(argv: string[], env: Record<string, string | undefined>, io:
 }
 
 if (import.meta.main) {
-  process.exit(run(process.argv.slice(2), process.env, { out: (l) => console.log(l), err: (l) => console.error(l) }));
+  process.exit(await run(process.argv.slice(2), process.env, { out: (l) => console.log(l), err: (l) => console.error(l) }));
 }

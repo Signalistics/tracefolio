@@ -14,17 +14,17 @@ beforeEach(async () => {
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
-function adminWith(env: Record<string, string>, argv: string[]) {
+async function adminWith(env: Record<string, string>, argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = run(argv, { FOLIO_DATA: dir, FOLIO_PUBLIC_APP_ORIGIN: "https://folio.example.org", FOLIO_PUBLIC_CONTENT_ORIGIN: "https://content.example.org", FOLIO_TRUST_PROXY: "1", ...env }, { out: (l) => out.push(l), err: (l) => err.push(l) });
+  const code = await run(argv, { FOLIO_DATA: dir, FOLIO_PUBLIC_APP_ORIGIN: "https://folio.example.org", FOLIO_PUBLIC_CONTENT_ORIGIN: "https://content.example.org", FOLIO_TRUST_PROXY: "1", ...env }, { out: (l) => out.push(l), err: (l) => err.push(l) });
   return { code, out, err };
 }
 const admin = (...argv: string[]) => adminWith({}, argv);
 
 describe("folio-admin", () => {
-  test("token create prints the raw token once, list never does, revoke removes it", () => {
-    const created = admin("token", "create", "bot", "--for", "frank");
+  test("token create prints the raw token once, list never does, revoke removes it", async () => {
+    const created = await admin("token", "create", "bot", "--for", "frank");
     expect(created.code).toBe(0);
     const token = created.out[0]!;
     expect(token).toMatch(/^folio_/);
@@ -32,7 +32,7 @@ describe("folio-admin", () => {
     expect(created.err.join("\n")).toContain("will not be shown again");
     expect(created.err.join("\n")).not.toContain(token);
 
-    const listed = admin("token", "list");
+    const listed = await admin("token", "list");
     expect(listed.code).toBe(0);
     expect(listed.out.join("\n")).toContain("bot");
     expect(listed.out.join("\n")).not.toContain(token);
@@ -41,32 +41,32 @@ describe("folio-admin", () => {
     expect(checkToken(db, token)).toEqual({ name: "bot", actsFor: "frank" });
     db.close();
 
-    expect(admin("token", "revoke", "bot").code).toBe(0);
-    expect(admin("token", "revoke", "bot").code).toBe(1);
+    expect((await admin("token", "revoke", "bot")).code).toBe(0);
+    expect((await admin("token", "revoke", "bot")).code).toBe(1);
   });
 
-  test("create names its user; duplicate and bad names fail with 1", () => {
-    expect(admin("token", "create", "a", "--for", "erin").code).toBe(0);
-    expect(admin("token", "list").out[0]).toContain("acts for erin");
-    expect(admin("token", "create", "a", "--for", "erin").code).toBe(1);
-    expect(admin("token", "create", "Bad Name", "--for", "erin").code).toBe(1);
+  test("create names its user; duplicate and bad names fail with 1", async () => {
+    expect((await admin("token", "create", "a", "--for", "erin")).code).toBe(0);
+    expect((await admin("token", "list")).out[0]).toContain("acts for erin");
+    expect((await admin("token", "create", "a", "--for", "erin")).code).toBe(1);
+    expect((await admin("token", "create", "Bad Name", "--for", "erin")).code).toBe(1);
   });
 
-  test("create without --for is a usage error that touches nothing", () => {
-    const r = admin("token", "create", "a");
+  test("create without --for is a usage error that touches nothing", async () => {
+    const r = await admin("token", "create", "a");
     expect(r.code).toBe(2);
     expect(r.err.join("\n")).toContain("--for");
-    expect(admin("token", "list").out).toEqual([]);
+    expect((await admin("token", "list")).out).toEqual([]);
   });
 
-  test("admin keeps the instance's own secrets in its data folder", () => {
-    expect(admin("token", "list").code).toBe(0);
+  test("admin keeps the instance's own secrets in its data folder", async () => {
+    expect((await admin("token", "list")).code).toBe(0);
     expect(existsSync(join(dir, "token-secret"))).toBe(true);
     expect(existsSync(join(dir, "id-secret"))).toBe(true);
   });
 
-  test("user add prints an invite link that redeems once; user list shows the role", () => {
-    const added = admin("user", "add", "bob", "--admin");
+  test("user add prints an invite link that redeems once; user list shows the role", async () => {
+    const added = await admin("user", "add", "bob", "--admin");
     expect(added.code).toBe(0);
     expect(added.out).toHaveLength(1);
     const link = added.out[0]!;
@@ -74,7 +74,7 @@ describe("folio-admin", () => {
     const token = link.split("#")[1]!;
     expect(added.err.join("\n")).not.toContain(token);
 
-    const listed = admin("user", "list");
+    const listed = await admin("user", "list");
     expect(listed.code).toBe(0);
     expect(listed.out).toHaveLength(1);
     expect(listed.out[0]).toContain("bob");
@@ -86,47 +86,47 @@ describe("folio-admin", () => {
     db.close();
   });
 
-  test("user reset prints a fresh link that voids the invite", () => {
-    const first = admin("user", "add", "bob").out[0]!.split("#")[1]!;
-    const reset = admin("user", "reset", "bob");
+  test("user reset prints a fresh link that voids the invite", async () => {
+    const first = (await admin("user", "add", "bob")).out[0]!.split("#")[1]!;
+    const reset = await admin("user", "reset", "bob");
     expect(reset.code).toBe(0);
     const second = reset.out[0]!.split("#")[1]!;
     const db = openDb(dir);
     expect(redeemLink(db, first, "invite", new Date())).toBeNull();
     expect(redeemLink(db, second, "reset", new Date())).toEqual({ name: "bob" });
     db.close();
-    expect(admin("user", "reset", "nobody").code).toBe(1);
+    expect((await admin("user", "reset", "nobody")).code).toBe(1);
   });
 
-  test("user disable, enable and role; the last admin is protected", () => {
-    admin("user", "add", "bob", "--admin");
-    admin("user", "add", "carol");
-    expect(admin("user", "disable", "bob").code).toBe(1);
-    expect(admin("user", "role", "bob", "member").code).toBe(1);
-    expect(admin("user", "disable", "carol").code).toBe(0);
-    expect(admin("user", "list").out.find((l) => l.startsWith("carol"))).toContain("disabled");
-    expect(admin("user", "enable", "carol").code).toBe(0);
-    expect(admin("user", "role", "carol", "admin").code).toBe(0);
-    expect(admin("user", "role", "bob", "member").code).toBe(0);
-    expect(admin("user", "list").out.find((l) => l.startsWith("bob"))).toContain("member");
+  test("user disable, enable and role; the last admin is protected", async () => {
+    await admin("user", "add", "bob", "--admin");
+    await admin("user", "add", "carol");
+    expect((await admin("user", "disable", "bob")).code).toBe(1);
+    expect((await admin("user", "role", "bob", "member")).code).toBe(1);
+    expect((await admin("user", "disable", "carol")).code).toBe(0);
+    expect((await admin("user", "list")).out.find((l) => l.startsWith("carol"))).toContain("disabled");
+    expect((await admin("user", "enable", "carol")).code).toBe(0);
+    expect((await admin("user", "role", "carol", "admin")).code).toBe(0);
+    expect((await admin("user", "role", "bob", "member")).code).toBe(0);
+    expect((await admin("user", "list")).out.find((l) => l.startsWith("bob"))).toContain("member");
   });
 
-  test("user add refuses a name that owns data unless --adopt", () => {
-    expect(admin("token", "create", "bot", "--for", "dave").code).toBe(0);
-    const refused = admin("user", "add", "dave");
+  test("user add refuses a name that owns data unless --adopt", async () => {
+    expect((await admin("token", "create", "bot", "--for", "dave")).code).toBe(0);
+    const refused = await admin("user", "add", "dave");
     expect(refused.code).toBe(1);
     expect(refused.err.join("\n")).toContain("agent token");
-    expect(admin("user", "add", "dave", "--adopt").code).toBe(0);
-    expect(admin("user", "add", "dave", "--adopt").code).toBe(1); // taken
+    expect((await admin("user", "add", "dave", "--adopt")).code).toBe(0);
+    expect((await admin("user", "add", "dave", "--adopt")).code).toBe(1); // taken
   });
 
-  test("user usage errors exit 2", () => {
+  test("user usage errors exit 2", async () => {
     for (const argv of [["user"], ["user", "nope"], ["user", "add"], ["user", "add", "a", "b"], ["user", "add", "a", "--x"], ["user", "list", "x"], ["user", "disable"], ["user", "role", "a"], ["user", "role", "a", "boss"], ["user", "reset"]]) {
-      expect(admin(...argv).code).toBe(2);
+      expect((await admin(...argv)).code).toBe(2);
     }
   });
 
-  test("a database at version 6 upgrades to accounts without touching its grants", () => {
+  test("a database at version 6 upgrades to accounts without touching its grants", async () => {
     const old = openDb(dir);
     old.run("ALTER TABLE agent_tokens DROP COLUMN revoked_at");
     old.run("DROP TABLE signins");
@@ -145,15 +145,15 @@ describe("folio-admin", () => {
     upgraded.close();
   });
 
-  test("usage errors exit 2", () => {
+  test("usage errors exit 2", async () => {
     for (const argv of [[], ["nope"], ["token"], ["token", "create"], ["token", "create", "a", "--for"], ["token", "create", "a", "--x"], ["token", "revoke"], ["purge", "now"]]) {
-      expect(admin(...argv).code).toBe(2);
+      expect((await admin(...argv)).code).toBe(2);
     }
   });
 
-  test("artifacts transfer moves everything a person owns, trash included, and prints the count", () => {
-    admin("user", "add", "alice", "--admin");
-    admin("user", "add", "bob");
+  test("artifacts transfer moves everything a person owns, trash included, and prints the count", async () => {
+    await admin("user", "add", "alice", "--admin");
+    await admin("user", "add", "bob");
     const db = openDb(dir);
     try {
       const insert = db.query("INSERT INTO artifacts (id, owner, title, current_version, created_at, updated_at, deleted_at) VALUES (?, ?, 't', 1, 'x', 'x', ?)");
@@ -162,7 +162,7 @@ describe("folio-admin", () => {
       insert.run("hers", "carol", null);
       db.run("INSERT INTO grants (artifact_id, principal, level) VALUES ('one', 'user:bob', 'view'), ('one', 'group:team', 'view')");
 
-      const moved = admin("artifacts", "transfer", "alice", "bob");
+      const moved = await admin("artifacts", "transfer", "alice", "bob");
       expect(moved.code).toBe(0);
       expect(moved.out).toEqual(["Moved 2 artifacts from alice to bob."]);
       const owners = db.query("SELECT id, owner, access_epoch FROM artifacts ORDER BY id").all();
@@ -171,36 +171,36 @@ describe("folio-admin", () => {
       ]);
       // bob owns it now, so his own grant on it goes; the rest stay.
       expect(db.query("SELECT principal FROM grants WHERE artifact_id = 'one'").all()).toEqual([{ principal: "group:team" }]);
-      expect(admin("artifacts", "transfer", "alice", "bob").out).toEqual(["Moved 0 artifacts from alice to bob."]);
+      expect((await admin("artifacts", "transfer", "alice", "bob")).out).toEqual(["Moved 0 artifacts from alice to bob."]);
     } finally {
       db.close();
     }
   });
 
-  test("artifacts transfer needs an account to receive them in builtin mode, but not behind a gateway", () => {
-    admin("user", "add", "alice", "--admin");
+  test("artifacts transfer needs an account to receive them in builtin mode, but not behind a gateway", async () => {
+    await admin("user", "add", "alice", "--admin");
     const db = openDb(dir);
     db.run("INSERT INTO artifacts (id, owner, title, current_version, created_at, updated_at) VALUES ('one', 'alice', 't', 1, 'x', 'x')");
     db.close();
-    const refused = admin("artifacts", "transfer", "alice", "bobb");
+    const refused = await admin("artifacts", "transfer", "alice", "bobb");
     expect(refused.code).toBe(1);
     expect(refused.err.join("\n")).toContain("bobb");
-    expect(admin("artifacts", "transfer", "alice", "alice").code).toBe(1);
-    expect(admin("artifacts", "transfer", "alice", "Not A Name").code).toBe(1);
+    expect((await admin("artifacts", "transfer", "alice", "alice")).code).toBe(1);
+    expect((await admin("artifacts", "transfer", "alice", "Not A Name")).code).toBe(1);
     const gateway = { FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key" };
-    expect(adminWith(gateway, ["artifacts", "transfer", "alice", "dave"]).out).toEqual(["Moved 1 artifact from alice to dave."]);
+    expect((await adminWith(gateway, ["artifacts", "transfer", "alice", "dave"])).out).toEqual(["Moved 1 artifact from alice to dave."]);
   });
 
-  test("artifacts transfer refuses a recipient that is not a stored name, in either mode: upper case is not someone else", () => {
-    admin("user", "add", "alice", "--admin");
-    admin("user", "add", "bob");
+  test("artifacts transfer refuses a recipient that is not a stored name, in either mode: upper case is not someone else", async () => {
+    await admin("user", "add", "alice", "--admin");
+    await admin("user", "add", "bob");
     const db = openDb(dir);
     try {
       db.run("INSERT INTO artifacts (id, owner, title, current_version, created_at, updated_at) VALUES ('one', 'alice', 't', 1, 'x', 'x')");
       const gateway = { FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key" };
       for (const env of [{}, gateway]) {
         for (const to of ["Bob", "Alice"]) {
-          const refused = adminWith(env, ["artifacts", "transfer", "alice", to]);
+          const refused = await adminWith(env, ["artifacts", "transfer", "alice", to]);
           expect(refused.code).toBe(1);
           expect(refused.out).toEqual([]);
         }
@@ -211,34 +211,34 @@ describe("folio-admin", () => {
     }
   });
 
-  test("artifacts usage errors exit 2", () => {
+  test("artifacts usage errors exit 2", async () => {
     for (const argv of [["artifacts"], ["artifacts", "move"], ["artifacts", "transfer", "a"], ["artifacts", "transfer", "a", "b", "c"], ["artifacts", "transfer", "a", "--x"]]) {
-      expect(admin(...argv).code).toBe(2);
+      expect((await admin(...argv)).code).toBe(2);
     }
   });
 
-  test("token revoke keeps the name: it cannot be made again", () => {
-    expect(admin("token", "create", "cli", "--for", "alice").code).toBe(0);
-    expect(admin("token", "revoke", "cli").code).toBe(0);
-    const again = admin("token", "create", "cli", "--for", "bob");
+  test("token revoke keeps the name: it cannot be made again", async () => {
+    expect((await admin("token", "create", "cli", "--for", "alice")).code).toBe(0);
+    expect((await admin("token", "revoke", "cli")).code).toBe(0);
+    const again = await admin("token", "create", "cli", "--for", "bob");
     expect(again.code).toBe(1);
     expect(again.err.join("\n")).toContain("never reused");
   });
 
-  test("every run first says on stderr which data folder and sign-in mode it works on; stdout stays clean", () => {
-    const listed = admin("token", "list");
+  test("every run first says on stderr which data folder and sign-in mode it works on; stdout stays clean", async () => {
+    const listed = await admin("token", "list");
     expect(listed.code).toBe(0);
     expect(listed.err[0]).toBe(`data: ${dir}  auth: builtin`);
     expect(listed.out).toEqual([]);
-    const created = adminWith({ FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key" }, ["token", "create", "bot", "--for", "alice"]);
+    const created = await adminWith({ FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key" }, ["token", "create", "bot", "--for", "alice"]);
     expect(created.code).toBe(0);
     expect(created.err[0]).toBe(`data: ${dir}  auth: gateway`);
     expect(created.out).toHaveLength(1);
     expect(created.out[0]).toMatch(/^folio_/);
   });
 
-  test("purge reports counts", () => {
-    const r = admin("purge");
+  test("purge reports counts", async () => {
+    const r = await admin("purge");
     expect(r.code).toBe(0);
     expect(r.out[0]).toBe("Purged 0 artifacts and 0 blobs.");
   });
