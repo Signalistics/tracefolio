@@ -54,13 +54,39 @@ function scheduleUpdateChecks(db: Database, cfg: Config): () => Promise<void> {
   };
 }
 
+// What stopping and restarting touch of the process, so a test can stand in for it.
+export type ProcessHooks = {
+  env: Record<string, string | undefined>;
+  log: (line: string) => void;
+  exit: (code: number) => void;
+  later: (run: () => void, ms: number) => void;
+};
+const realProcess: ProcessHooks = {
+  env: process.env,
+  log: (line) => console.log(line),
+  exit: (code) => process.exit(code),
+  later: (run, ms) => void setTimeout(run, ms),
+};
+
 // The normal stop, then exit with `code`; a stop that takes too long exits 1.
-function stopAndExit(server: RunningServer, code: number): void {
-  setTimeout(() => process.exit(1), STOP_GRACE_MS);
-  server.stop().then(() => process.exit(code), (err) => {
+function stopAndExit(server: Pick<RunningServer, "stop">, code: number, hooks: ProcessHooks = realProcess): void {
+  hooks.later(() => hooks.exit(1), STOP_GRACE_MS);
+  server.stop().then(() => hooks.exit(code), (err) => {
     console.error("stop failed:", err);
-    process.exit(1);
+    hooks.exit(1);
   });
+}
+
+// Asked after an install. Under systemd (INVOCATION_ID is set) the process says why, stops as usual
+// once the answer has gone out, and exits 75 so it is started again: true. Otherwise it cannot restart
+// itself: false, and updates.ts's restart_needed (set by the install) stays until the next start.
+export function restartForUpdate(server: Pick<RunningServer, "stop">, hooks: ProcessHooks = realProcess): (to: string) => boolean {
+  return (to) => {
+    if (hooks.env.INVOCATION_ID === undefined) return false;
+    hooks.log(`folio restarting to finish the update to ${to}`);
+    hooks.later(() => stopAndExit(server, RESTART_EXIT_CODE, hooks), RESTART_AFTER_MS);
+    return true;
+  };
 }
 
 export function startServer(cfg: Config): RunningServer {
@@ -93,7 +119,7 @@ export function startServer(cfg: Config): RunningServer {
     port: cfg.appPort,
     idleTimeout: MAX_IDLE_SECONDS,
     maxRequestBodySize: cfg.limits.videoBytes + BODY_SLACK_BYTES,
-    fetch: appHandler(db, cfg, (to) => restartForUpdate(to)),
+    fetch: appHandler(db, cfg, (to) => restart(to)),
   });
   const content = Bun.serve({
     hostname: "127.0.0.1",
@@ -125,16 +151,7 @@ export function startServer(cfg: Config): RunningServer {
       return stopping;
     },
   };
-
-  // After an install. Under systemd (INVOCATION_ID is set) the process says why, stops as usual once
-  // the answer has gone out, and exits 75 so it is started again. Otherwise it cannot restart itself:
-  // false, and updates.ts's restart_needed (set by the install) stays until the next start.
-  const restartForUpdate = (to: string): boolean => {
-    if (process.env.INVOCATION_ID === undefined) return false;
-    console.log(`folio restarting to finish the update to ${to}`);
-    setTimeout(() => stopAndExit(server, RESTART_EXIT_CODE), RESTART_AFTER_MS);
-    return true;
-  };
+  const restart = restartForUpdate(server);
   return server;
 }
 

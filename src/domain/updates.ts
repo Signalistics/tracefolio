@@ -27,7 +27,7 @@ export type UpdateStatus = {
 };
 
 // Why an install was refused before anything moved (selfupdate.ts's preflight).
-export type InstallRefusal = "not_git" | "no_git" | "local_changes" | "not_fast_forward" | "tag_missing" | "fetch_failed";
+export type InstallRefusal = "not_git" | "no_git" | "local_changes" | "already_current" | "not_fast_forward" | "tag_missing" | "fetch_failed";
 
 export type UpdateErrorCode = "bad_release_tag" | "check_failed" | "update_running" | "version_mismatch" | "update_failed" | InstallRefusal;
 
@@ -76,10 +76,15 @@ export function versionIn(dir: string): string {
   return versionOf((JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version: string }).version);
 }
 
+// The folder holding src/server.ts: the checkout this code runs from, which an install moves.
+export function installDir(): string {
+  return join(import.meta.dir, "..", "..");
+}
+
 // The version this process runs: package.json's, read once, so an install that moves the files
 // underneath a running server does not change what it says it runs.
 export function currentVersion(): string {
-  runningVersion ??= versionIn(join(import.meta.dir, "..", ".."));
+  runningVersion ??= versionIn(installDir());
   return runningVersion;
 }
 

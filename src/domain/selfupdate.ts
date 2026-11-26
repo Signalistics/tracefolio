@@ -1,10 +1,11 @@
 // Domain rule: installing an update. Moves the install's git checkout to the release an admin named
 // (only the latest one updates.ts stored, by the tag exactly as the release gave it), after a copy of
 // the database, then installs its dependencies; when that fails it moves back and installs the old
-// ones. One install at a time in this process. Whether the process can restart itself is the
+// ones. One install at a time, across processes (the server and folio-admin): a lock file in the data
+// folder. Whether the process can restart itself is the
 // caller's (the server knows if systemd will start it again); the outcome is recorded in updates.ts.
 import type { Database } from "bun:sqlite";
-import { chmodSync, closeSync, mkdirSync, openSync, realpathSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../config";
 import { UpdateError, parseVersion, recordUpdate, updateStatus, versionIn, type InstallRefusal } from "./updates";
@@ -12,23 +13,29 @@ import { UpdateError, parseVersion, recordUpdate, updateStatus, versionIn, type 
 const GIT_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 300_000;
 const MAX_ERROR_CHARS = 1000; // of a child's stderr, kept in the recorded error
-
-// The folder holding src/server.ts: the checkout this code runs from, which an install moves.
-export function installDir(): string {
-  return join(import.meta.dir, "..", "..");
-}
+// Longer than any install can take: 11 git commands at 60 s and 2 bun installs at 300 s are 21 minutes.
+// A lock older than this was left by a process that died (or whose pid was reused).
+export const LOCK_STALE_MS = 30 * 60_000;
 
 type Ran = { ok: boolean; code: number | null; out: string; err: string };
 
-// One child process, never through a shell, in `dir`. Past `timeoutMs` it is killed, and its output is
-// not waited for (a grandchild, such as git's transport helper, may still hold the pipes).
+// One child process, never through a shell, in `dir`. Past `timeoutMs` it is killed. A child ended by
+// a signal has its output not waited for (a grandchild, such as git's transport helper, may still hold
+// the pipes).
 async function runIn(dir: string, cmd: string[], timeoutMs: number, env: Record<string, string | undefined>): Promise<Ran> {
-  const proc = Bun.spawn(cmd, { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
+  const proc = Bun.spawn(cmd, { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGKILL");
+  }, timeoutMs);
   const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   const code = await proc.exited;
+  clearTimeout(timer);
   if (proc.signalCode !== null) {
     output.catch(() => {});
-    return { ok: false, code: null, out: "", err: `ended by ${proc.signalCode} (the limit is ${timeoutMs / 1000} s)` };
+    const why = timedOut ? `did not finish within ${timeoutMs / 1000} s and was killed` : `was ended by ${proc.signalCode}`;
+    return { ok: false, code: null, out: "", err: `${cmd[0]} ${why}` };
   }
   const [out, err] = await output;
   return { ok: code === 0, code, out: out.trim(), err: err.trim().slice(-MAX_ERROR_CHARS) };
@@ -48,9 +55,10 @@ const install = (dir: string, bun: string) => runIn(dir, [bun, "install", "--fro
 
 export type Preflight = { ok: true; commit: string } | { ok: false; reason: string; code: InstallRefusal };
 
-// Whether `dir` can move to `tag` (fetched from origin into FETCH_HEAD, nothing else): git is on the
-// PATH, `dir` is the top of a git checkout with no changes to tracked files, origin has the tag, and
-// the tag's commit comes after the checked-out one. On success, the commit to move to.
+// Whether `dir` can move to `tag`: git is on the PATH, `dir` is the top of a git checkout with no changes
+// to tracked files, origin has the tag, and the tag's commit comes after the checked-out one (and is
+// not that one). On success, the commit to move to. The checkout is never touched here, but once the
+// tag is fetched (the last three checks) its objects and FETCH_HEAD stay in .git, refused or not.
 export async function preflight(dir: string, tag: string): Promise<Preflight> {
   parseVersion(tag); // the tag goes into a refspec: only vX.Y.Z or X.Y.Z
   const refuse = (code: InstallRefusal, reason: string): Preflight => ({ ok: false, code, reason });
@@ -68,6 +76,8 @@ export async function preflight(dir: string, tag: string): Promise<Preflight> {
   if (!fetched.ok) return refuse("fetch_failed", `could not fetch ${tag} from origin: ${fetched.err}`);
   const commit = await git("rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}");
   if (!commit.ok) return refuse("fetch_failed", `${tag} on origin does not name a commit`);
+  const current = await git("rev-parse", "HEAD");
+  if (current.ok && current.out === commit.out) return refuse("already_current", `${dir} is already at ${tag}`);
   const ahead = await git("merge-base", "--is-ancestor", "HEAD", commit.out);
   if (!ahead.ok) return refuse("not_fast_forward", `${tag} does not come after the checked-out commit (it is not a fast-forward)${ahead.err ? `: ${ahead.err}` : ""}`);
   return { ok: true, commit: commit.out };
@@ -77,8 +87,9 @@ const manualSteps = (dir: string, tag: string): string =>
   `To update by hand, in ${dir}: git fetch origin tag ${tag}, then git merge --ff-only ${tag} (git checkout --detach ${tag} when detached), ` +
   "then bun install --frozen-lockfile, then restart TraceFolio.";
 
-// 2026-11-26T14:39:00.123Z → 20261126T143900Z
-const stamp = (at: Date): string => at.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
+// 2026-11-26T14:39:00.123Z → 20261126T143900.123Z: to the millisecond, so two installs a second apart
+// (a failed one and a retry) each get their own copy.
+const stamp = (at: Date): string => at.toISOString().replace(/[-:]/g, "");
 
 // A copy of the database in <data>/backups (700), the file 600: VACUUM INTO fills the empty file made
 // here with that mode. The way back if the new version's migrations go wrong.
@@ -121,7 +132,61 @@ async function moveTo(dir: string, git: Git, commit: string, bun: string): Promi
 
 export type UpdateResult = { from: string; to: string; backup: string; restarting: boolean };
 
-let installing = false;
+let installing = false; // this process; the lock file covers the others
+
+// Whether the lock file's holder may have died: its pid is not running, it is older than any install
+// takes, or it cannot be read (a holder writes it at once, so only an old unreadable one is stale).
+function staleLock(path: string, now: number): boolean {
+  let held: { pid?: unknown; startedAt?: unknown };
+  try {
+    held = JSON.parse(readFileSync(path, "utf8")) as typeof held;
+  } catch {
+    const file = statSync(path, { throwIfNoEntry: false }); // gone: released meanwhile
+    return file === undefined || now - file.mtimeMs >= LOCK_STALE_MS;
+  }
+  if (typeof held.pid !== "number" || typeof held.startedAt !== "string") return true;
+  if (!(now - Date.parse(held.startedAt) < LOCK_STALE_MS)) return true;
+  try {
+    process.kill(held.pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH"; // EPERM: running, as another user
+  }
+}
+
+// Takes <data>/update.lock, made with wx so only one process gets it; a stale one is removed and taken.
+// The answer releases it, only if it is still this one.
+function takeLock(dataDir: string): () => void {
+  const path = join(dataDir, "update.lock");
+  const mine = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(path, "wx", 0o600);
+      try {
+        writeSync(fd, mine);
+      } catch (err) {
+        rmSync(path, { force: true }); // an empty lock would hold off installs until it went stale
+        throw err;
+      } finally {
+        closeSync(fd);
+      }
+      return () => {
+        let held: string | null = null;
+        try {
+          held = readFileSync(path, "utf8");
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; // ENOENT: already gone
+        }
+        if (held === mine) rmSync(path, { force: true });
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    if (!staleLock(path, Date.now())) break;
+    rmSync(path, { force: true });
+  }
+  throw new UpdateError("update_running", "an update is already being installed (by the server or folio-admin)");
+}
 
 // Installs `version`, which must be the latest release stored. Refusals (another install running, a
 // version that is not the latest, a failed preflight) change nothing and record nothing. After the
@@ -133,7 +198,12 @@ export async function applyUpdate(
   if (installing) throw new UpdateError("update_running", "an update is already being installed");
   installing = true;
   try {
-    return await installLatest(db, cfg, opts);
+    const release = takeLock(cfg.dataDir);
+    try {
+      return await installLatest(db, cfg, opts);
+    } finally {
+      release();
+    }
   } finally {
     installing = false;
   }

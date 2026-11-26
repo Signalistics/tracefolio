@@ -27,8 +27,8 @@ import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
-import { applyUpdate, installDir } from "../domain/selfupdate";
-import { checkNow, dismiss, setChecksEnabled, updateStatus } from "../domain/updates";
+import { applyUpdate } from "../domain/selfupdate";
+import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
 import { FORMATS, PAPERS, exportArtifact, type Format, type Paper } from "../export";
@@ -61,7 +61,9 @@ const TYPE_NAME = /^[a-z0-9-]{1,32}$/;
 
 type Handler = () => Response | Promise<Response>;
 // The one thing the app needs from Bun's server: where a request came from.
-export type AddressSource = { requestIP(req: Request): { address: string } | null };
+// The parts of Bun's server a handler uses: the client's address, and lifting the idle timeout for one
+// long request (absent in tests that call the handler directly).
+export type AddressSource = { requestIP(req: Request): { address: string } | null; timeout?(req: Request, seconds: number): void };
 
 const notFound = () => new HttpError(404, "not_found", NOT_FOUND_MESSAGE);
 const badRequest = (message: string, code = "bad_request") => new HttpError(400, code, message);
@@ -473,15 +475,16 @@ export function appHandler(
   };
 
   // Installs the latest release, named so an admin installs only the version they saw.
-  const applyLatest = async (req: Request): Promise<Response> => {
+  const applyLatest = async (req: Request, server: AddressSource): Promise<Response> => {
     const usage = 'send {"version": "X.Y.Z"}, the latest version';
     const { version } = await readFields(req, ["version"], usage);
     if (typeof version !== "string") throw badRequest(usage);
+    server.timeout?.(req, 0); // an install may run longer than the idle timeout (bun install alone has 300 s)
     return json(await applyUpdate(db, cfg, { dir: installDir(), version, bun: process.execPath, restart: restartForUpdate }));
   };
 
   // Every answer but an install's is the state as this admin sees it (whether they dismissed the latest version).
-  const updates = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
+  const updates = (req: Request, server: AddressSource, rest: string, viewer: Viewer): Promise<Response> | Response => {
     requirePerson(viewer);
     if (!isAdmin(db, viewer, cfg)) throw new HttpError(403, "not_admin", "only an admin can manage updates");
     const name = actingUser(viewer);
@@ -494,7 +497,7 @@ export function appHandler(
         },
       });
     }
-    if (rest === "/apply") return byMethod(req, { POST: () => applyLatest(req) });
+    if (rest === "/apply") return byMethod(req, { POST: () => applyLatest(req, server) });
     if (rest === "/dismiss") return byMethod(req, { POST: () => dismissUpdate(req, name) });
     if (rest === "/settings") return byMethod(req, { PUT: () => updateSettings(req, name) });
     throw notFound();
@@ -781,7 +784,7 @@ export function appHandler(
 
     if (path === "/api/account" || path.startsWith("/api/account/")) return account(req, server, path.slice("/api/account".length), viewer);
     if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
-    if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, path.slice("/api/updates".length), viewer);
+    if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, server, path.slice("/api/updates".length), viewer);
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
     }

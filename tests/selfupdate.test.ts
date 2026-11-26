@@ -11,10 +11,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { run } from "../src/admin";
+import { appHandler } from "../src/http/app";
 import { createAgentToken } from "../src/domain/tokens";
-import { applyUpdate, installDir, preflight } from "../src/domain/selfupdate";
-import { UpdateError, recordUpdate, updateStatus, type UpdateErrorCode } from "../src/domain/updates";
-import { startServer } from "../src/server";
+import { LOCK_STALE_MS, applyUpdate, preflight } from "../src/domain/selfupdate";
+import { UpdateError, installDir, recordUpdate, updateStatus, type UpdateErrorCode } from "../src/domain/updates";
+import { restartForUpdate, startServer } from "../src/server";
 import { openDb } from "../src/store/db";
 import { GATEWAY, start, stop, type Running } from "./support/servers";
 
@@ -112,6 +113,7 @@ describe("applyUpdate", () => {
   const restart = (to: string) => (restarts.push(to), restartAnswer);
   const apply = (dir: string, version = "0.2.0") => applyUpdate(db, { dataDir: data }, { dir, version, bun: process.execPath, restart });
   const backups = () => join(data, "backups");
+  const lockFile = () => join(data, "update.lock");
 
   beforeEach(async () => {
     data = await mkdtemp(join(root, "data-"));
@@ -137,7 +139,7 @@ describe("applyUpdate", () => {
     expect(restarts).toEqual(["0.2.0"]);
 
     expect(dirname(result.backup)).toBe(backups());
-    expect(basename(result.backup)).toMatch(/^folio-0\.1\.0-\d{8}T\d{6}Z\.db$/);
+    expect(basename(result.backup)).toMatch(/^folio-0\.1\.0-\d{8}T\d{6}\.\d{3}Z\.db$/);
     expect(statSync(backups()).mode & 0o777).toBe(0o700);
     expect(statSync(result.backup).mode & 0o777).toBe(0o600);
     const copy = new Database(result.backup, { readonly: true });
@@ -175,6 +177,7 @@ describe("applyUpdate", () => {
     expect(err.code).toBe(code);
     if (before !== null) expect(head(dir)).toBe(before);
     expect(existsSync(backups())).toBe(false);
+    expect(existsSync(lockFile())).toBe(false);
     expect(updateStatus(db, null).lastUpdate).toBeNull();
     expect(restarts).toEqual([]);
     return err;
@@ -263,6 +266,61 @@ describe("applyUpdate", () => {
     expect((await refusal(apply(clone, "9.9.9"))).code).toBe("version_mismatch");
   });
 
+  test("installing the commit already checked out is refused: already_current, no second copy, no restart", async () => {
+    const clone = cloneAt010(origin, root);
+    const first = await apply(clone);
+    restarts = [];
+    const recorded = updateStatus(db, null).lastUpdate;
+    const err = await refusal(apply(clone));
+    expect(err.code).toBe("already_current");
+    expect(err.message).toContain("v0.2.0");
+    expect(head(clone)).toBe(commitOf(clone, "v0.2.0"));
+    expect((await Array.fromAsync(new Bun.Glob("*").scan(backups())))).toEqual([basename(first.backup)]);
+    expect(restarts).toEqual([]);
+    expect(updateStatus(db, null).lastUpdate).toEqual(recorded); // still the first install's
+  });
+
+  // A process that is still running, and the pid of one that has ended.
+  const sleeper = () => Bun.spawn(["sleep", "30"]);
+  async function deadPid(): Promise<number> {
+    const p = Bun.spawn(["true"]);
+    await p.exited;
+    return p.pid;
+  }
+  const writeLock = (pid: number, startedAt: Date) => writeFile(lockFile(), JSON.stringify({ pid, startedAt: startedAt.toISOString() }));
+
+  test("the lock spans processes: a lock file held by a live process is update_running, and stays", async () => {
+    const other = sleeper();
+    try {
+      await writeLock(other.pid, new Date());
+      const clone = cloneAt010(origin, root);
+      const err = await refusal(apply(clone));
+      expect(err.code).toBe("update_running");
+      expect(head(clone)).toBe(commitOf(clone, "v0.1.0"));
+      expect(existsSync(lockFile())).toBe(true);
+      expect(existsSync(backups())).toBe(false);
+    } finally {
+      other.kill();
+    }
+  });
+
+  test("a lock left by a process that has ended, or one older than any install can take, is taken over and removed after", async () => {
+    await writeLock(await deadPid(), new Date());
+    const clone = cloneAt010(origin, root);
+    await apply(clone);
+    expect(head(clone)).toBe(commitOf(clone, "v0.2.0"));
+    expect(existsSync(lockFile())).toBe(false);
+
+    const other = sleeper();
+    try {
+      await writeLock(other.pid, new Date(Date.now() - LOCK_STALE_MS - 60_000));
+      await apply(cloneAt010(origin, root));
+      expect(existsSync(lockFile())).toBe(false);
+    } finally {
+      other.kill();
+    }
+  });
+
   test("preflight answers ok, or the reason and its code", async () => {
     const clone = cloneAt010(origin, root);
     expect(await preflight(clone, "v0.2.0")).toMatchObject({ ok: true });
@@ -302,6 +360,49 @@ describe("POST /api/updates/apply", () => {
     }
     expect((await fetch(`${r.app}/api/updates/apply`, { headers: as("bob") })).status).toBe(405);
     expect(updateStatus(r.srv.db, null).lastUpdate).toBeNull();
+  });
+
+  test("an install lifts the idle timeout for its own request", async () => {
+    const lifted: number[] = [];
+    const server = { requestIP: () => ({ address: "127.0.0.1" }), timeout: (_req: Request, seconds: number) => void lifted.push(seconds) };
+    const req = new Request(`${r.app}/api/updates/apply`, {
+      method: "POST", headers: { ...as("bob"), "Content-Type": "application/json" }, body: JSON.stringify({ version: "98.0.0" }),
+    });
+    expect(await errorCode(await appHandler(r.srv.db, r.cfg)(req, server), 400)).toBe("version_mismatch");
+    expect(lifted).toEqual([0]);
+  });
+});
+
+describe("the server's restart after an install", () => {
+  function fakeProcess(env: Record<string, string | undefined>) {
+    const fake = {
+      env, logged: [] as string[], exits: [] as number[], timers: [] as { run: () => void; ms: number }[], stops: 0,
+      log: (line: string) => void fake.logged.push(line),
+      exit: (code: number) => void fake.exits.push(code),
+      later: (run: () => void, ms: number) => void fake.timers.push({ run, ms }),
+      server: { stop: async () => void fake.stops++ },
+    };
+    return fake;
+  }
+
+  test("under systemd: says why, and after a second stops as usual and exits 75", async () => {
+    const p = fakeProcess({ INVOCATION_ID: "abc" });
+    const restart = restartForUpdate(p.server, p);
+    expect(restart("0.2.0")).toBe(true);
+    expect(p.logged).toEqual(["folio restarting to finish the update to 0.2.0"]);
+    expect(p.timers.map((t) => t.ms)).toEqual([1000]);
+    expect([p.stops, p.exits]).toEqual([0, []]); // the answer goes out first
+    p.timers[0]!.run();
+    expect(p.stops).toBe(1);
+    await Bun.sleep(0);
+    expect(p.exits).toEqual([75]);
+    expect(p.timers.map((t) => t.ms)).toEqual([1000, 5000]); // a stop that hangs still exits
+  });
+
+  test("not under systemd: false, and nothing stops or exits", () => {
+    const p = fakeProcess({});
+    expect(restartForUpdate(p.server, p)("0.2.0")).toBe(false);
+    expect([p.logged, p.timers, p.stops, p.exits]).toEqual([[], [], 0, []]);
   });
 });
 

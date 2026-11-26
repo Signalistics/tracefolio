@@ -6,8 +6,8 @@ import { invite, issueLink, listAccounts, personExists, updateAccount, welcomeLi
 import { transferArtifacts } from "./domain/access";
 import { purgeTrash } from "./domain/artifacts";
 import { createAgentToken, listAgentTokens, revokeAgentToken } from "./domain/tokens";
-import { applyUpdate, installDir } from "./domain/selfupdate";
-import { checkNow, setChecksEnabled, updateStatus, type UpdateStatus } from "./domain/updates";
+import { applyUpdate } from "./domain/selfupdate";
+import { checkNow, installDir, setChecksEnabled, updateStatus, type UpdateStatus } from "./domain/updates";
 import { openDb } from "./store/db";
 
 const USAGE = `usage:
