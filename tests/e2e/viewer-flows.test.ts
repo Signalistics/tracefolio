@@ -58,7 +58,15 @@ async function openViewer(id: string): Promise<{ page: Page; frame: Frame; lines
   await page.goto(`${main.app}/a/${id}`);
   const handle = await page.waitForSelector("#folio-frame[src]", { timeout: WAIT_MS });
   const frame = (await handle!.contentFrame())!;
-  await frame.waitForSelector("body", { timeout: WAIT_MS });
+  // The frame starts on about:blank and navigates once src is set. Waiting for "body" alone can be
+  // satisfied by the blank document, and a click sent while the page replaces it fails with
+  // "Cannot find context" (seen under load). Wait for the content origin's document instead.
+  const deadline = Date.now() + WAIT_MS;
+  while (!frame.url().startsWith(main.content)) {
+    if (Date.now() > deadline) throw new Error(`frame never left ${frame.url()}`);
+    await Bun.sleep(20);
+  }
+  await frame.waitForFunction(() => document.readyState === "complete", { timeout: WAIT_MS });
   return { page, frame, lines };
 }
 
