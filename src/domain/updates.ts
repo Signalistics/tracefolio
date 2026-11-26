@@ -8,7 +8,9 @@ import { join } from "node:path";
 import type { Config } from "../config";
 import { isObject } from "./values";
 
-export type Release = { version: string; url: string; publishedAt: string | null; notes: string };
+// `version` is X.Y.Z; `tag` is the release's tag exactly as it gave it ("v0.3.0" or "0.3.0"), the one
+// an install fetches, never rebuilt from the version.
+export type Release = { version: string; tag: string; url: string; publishedAt: string | null; notes: string };
 
 export type UpdateStatus = {
   current: string;
@@ -37,7 +39,7 @@ export class UpdateError extends Error {
 const HOUR_MS = 60 * 60 * 1000;
 const CHECK_EVERY_MS = 7 * 24 * HOUR_MS;
 const RETRY_AFTER_MS = 24 * HOUR_MS; // after a failed check
-const CHECK_TIMEOUT_MS = 10_000;
+export const CHECK_TIMEOUT_MS = 10_000;
 const MAX_NOTES = 4000; // characters (code points)
 // The only headers the check sets: nothing about the install, no token.
 const REQUEST_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "TraceFolio" };
@@ -85,6 +87,7 @@ function releaseFrom(body: unknown, url: string): Release {
   if (!URL.canParse(body.html_url) || !["http:", "https:"].includes(new URL(body.html_url).protocol)) throw notRelease();
   return {
     version: versionOf(body.tag_name),
+    tag: body.tag_name,
     url: body.html_url,
     publishedAt: publishedAt ?? null,
     notes: Array.from(notes ?? "").slice(0, MAX_NOTES).join(""),
@@ -93,11 +96,13 @@ function releaseFrom(body: unknown, url: string): Release {
 
 // The latest release the URL names, or null when it answers 404 (no release yet). Any other failure
 // (unreachable, a timeout, another status, an answer that is not a release) is an UpdateError.
-export async function fetchLatest(url: string, fetchImpl: typeof fetch = fetch): Promise<Release | null> {
+// `cancel` ends the request early, as the timeout does.
+export async function fetchLatest(url: string, fetchImpl: typeof fetch = fetch, cancel?: AbortSignal): Promise<Release | null> {
   let res: Response;
   let body: unknown;
+  const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
   try {
-    res = await fetchImpl(url, { method: "GET", headers: REQUEST_HEADERS, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+    res = await fetchImpl(url, { method: "GET", headers: REQUEST_HEADERS, signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout });
     if (res.status === 404) return null;
     if (!res.ok) throw new UpdateError("check_failed", `${url} answered HTTP ${res.status}`, res.status);
     body = await res.json();
@@ -109,7 +114,7 @@ export async function fetchLatest(url: string, fetchImpl: typeof fetch = fetch):
 }
 
 type StateRow = {
-  checks_enabled: number; last_attempt_at: string | null; last_checked_at: string | null; latest_version: string | null;
+  checks_enabled: number; last_attempt_at: string | null; last_checked_at: string | null; latest_version: string | null; latest_tag: string | null;
   latest_url: string | null; latest_published_at: string | null; latest_notes: string | null; last_error: string | null;
   no_releases: number; last_update_from: string | null; last_update_to: string | null; last_update_at: string | null;
   last_update_error: string | null; restart_needed: number;
@@ -127,7 +132,7 @@ export function updateStatus(db: Database, viewerName: string | null): UpdateSta
   const row = stateRow(db);
   const current = currentVersion();
   const latest: Release | null = row.latest_version === null ? null : {
-    version: row.latest_version, url: row.latest_url!, publishedAt: row.latest_published_at, notes: row.latest_notes ?? "",
+    version: row.latest_version, tag: row.latest_tag!, url: row.latest_url!, publishedAt: row.latest_published_at, notes: row.latest_notes ?? "",
   };
   return {
     current,
@@ -146,22 +151,25 @@ export function updateStatus(db: Database, viewerName: string | null): UpdateSta
   };
 }
 
-// One check: the attempt is recorded first, then what it found or why it failed. What was last seen
-// stays when a check fails. Only a failed check is caught; anything else is a bug and is thrown on.
-async function check(db: Database, cfg: Pick<Config, "updateUrl">, now: Date, fetchImpl: typeof fetch): Promise<void> {
+// One check: the attempt is recorded with what it found or why it failed. What was last seen stays
+// when a check fails. A check cut short by `cancel` (the server stopping) records nothing, so it
+// neither counts as a failure nor delays the next try. Only a failed check is caught; anything else
+// is a bug and is thrown on.
+async function check(db: Database, cfg: Pick<Config, "updateUrl">, now: Date, fetchImpl: typeof fetch, cancel?: AbortSignal): Promise<void> {
   const at = now.toISOString();
-  db.query("UPDATE update_state SET last_attempt_at = ? WHERE id = 1").run(at);
   let latest: Release | null;
   try {
-    latest = await fetchLatest(cfg.updateUrl, fetchImpl);
+    latest = await fetchLatest(cfg.updateUrl, fetchImpl, cancel);
   } catch (err) {
     if (!(err instanceof UpdateError)) throw err;
-    db.query("UPDATE update_state SET last_error = ? WHERE id = 1").run(err.message);
+    if (cancel?.aborted) return;
+    db.query("UPDATE update_state SET last_attempt_at = ?, last_error = ? WHERE id = 1").run(at, err.message);
     return;
   }
-  db.query(`UPDATE update_state SET last_checked_at = ?, last_error = NULL, no_releases = ?, latest_version = ?, latest_url = ?,
-    latest_published_at = ?, latest_notes = ? WHERE id = 1`).run(
-    at, latest === null ? 1 : 0, latest?.version ?? null, latest?.url ?? null, latest?.publishedAt ?? null, latest?.notes ?? null,
+  db.query(`UPDATE update_state SET last_attempt_at = ?, last_checked_at = ?, last_error = NULL, no_releases = ?, latest_version = ?,
+    latest_tag = ?, latest_url = ?, latest_published_at = ?, latest_notes = ? WHERE id = 1`).run(
+    at, at, latest === null ? 1 : 0, latest?.version ?? null, latest?.tag ?? null, latest?.url ?? null, latest?.publishedAt ?? null,
+    latest?.notes ?? null,
   );
 }
 
@@ -173,11 +181,14 @@ export async function checkNow(db: Database, cfg: Pick<Config, "updateUrl">, fet
 
 // The scheduler's call: a check when checks are on, the last good one is a week old (or there was
 // none), and the last attempt is a day old (so a failing server is asked at most once a day).
-export async function checkIfDue(db: Database, cfg: Pick<Config, "updateUrl">, now: Date, fetchImpl: typeof fetch = fetch): Promise<void> {
+// `cancel` is the server stopping: it ends a check in flight, which then records nothing.
+export async function checkIfDue(
+  db: Database, cfg: Pick<Config, "updateUrl">, now: Date, fetchImpl: typeof fetch = fetch, cancel?: AbortSignal,
+): Promise<void> {
   const row = stateRow(db);
   const olderThan = (at: string | null, ms: number) => at === null || now.getTime() - Date.parse(at) >= ms;
   if (row.checks_enabled !== 1 || !olderThan(row.last_checked_at, CHECK_EVERY_MS) || !olderThan(row.last_attempt_at, RETRY_AFTER_MS)) return;
-  await check(db, cfg, now, fetchImpl);
+  await check(db, cfg, now, fetchImpl, cancel);
 }
 
 export function setChecksEnabled(db: Database, on: boolean): void {

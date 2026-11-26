@@ -33,15 +33,13 @@ export type RunningServer = {
 
 // The weekly update check: whether one is due is asked once at start and then every hour (updates.ts
 // decides, and records a failed check). Anything else that goes wrong is logged, never thrown out of
-// the timer. Checks run one after another. The returned stop aborts a check in flight and resolves
-// once none is running, so none writes to a closed database.
+// the timer. Checks run one after another. The returned stop cancels a check in flight (which then
+// records nothing) and resolves once none is running, so none writes to a closed database.
 function scheduleUpdateChecks(db: Database, cfg: Config): () => Promise<void> {
   const stopped = new AbortController();
-  const fetchUntilStopped = ((input: string | URL | Request, init?: RequestInit) =>
-    fetch(input, { ...init, signal: AbortSignal.any([stopped.signal, ...(init?.signal ? [init.signal] : [])]) })) as typeof fetch;
   let running: Promise<void> = Promise.resolve();
   const tick = () => {
-    running = running.then(() => checkIfDue(db, cfg, new Date(), fetchUntilStopped)).catch((err) => console.error("update check failed:", err));
+    running = running.then(() => checkIfDue(db, cfg, new Date(), fetch, stopped.signal)).catch((err) => console.error("update check failed:", err));
   };
   tick();
   const timer = setInterval(tick, HOUR_MS);

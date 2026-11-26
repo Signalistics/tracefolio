@@ -11,7 +11,7 @@ import { run } from "../src/admin";
 import { createAccount, setPassword } from "../src/domain/accounts";
 import { createAgentToken } from "../src/domain/tokens";
 import {
-  UpdateError, checkIfDue, checkNow, compareVersions, currentVersion, dismiss, fetchLatest, noticeFor, parseVersion, setChecksEnabled,
+  CHECK_TIMEOUT_MS, UpdateError, checkIfDue, checkNow, compareVersions, currentVersion, dismiss, fetchLatest, noticeFor, parseVersion, setChecksEnabled,
   updateStatus,
 } from "../src/domain/updates";
 import { openDb } from "../src/store/db";
@@ -95,15 +95,16 @@ describe("fetchLatest", () => {
     expect(Object.fromEntries(new Headers(init?.headers).entries())).toEqual({
       accept: "application/vnd.github+json", "user-agent": "TraceFolio",
     });
-    expect(init?.signal).toBeInstanceOf(AbortSignal); // the 10 s timeout
+    expect(init?.signal).toBeInstanceOf(AbortSignal); // the timeout
+    expect(CHECK_TIMEOUT_MS).toBe(10_000);
   });
 
   test("200 gives the release, its notes capped at 4000 characters", async () => {
     const notes = "é".repeat(5000);
     const got = await fetchLatest("u", answering(release("v1.2.3", { body: notes })).fetch);
-    expect(got).toEqual({ version: "1.2.3", url: "https://example.com/releases/v1.2.3", publishedAt: "2026-11-20T00:00:00Z", notes: "é".repeat(4000) });
+    expect(got).toEqual({ version: "1.2.3", tag: "v1.2.3", url: "https://example.com/releases/v1.2.3", publishedAt: "2026-11-20T00:00:00Z", notes: "é".repeat(4000) });
     const bare = await fetchLatest("u", answering(release("2.0.0", { body: null, published_at: null })).fetch);
-    expect(bare).toEqual({ version: "2.0.0", url: "https://example.com/releases/2.0.0", publishedAt: null, notes: "" });
+    expect(bare).toEqual({ version: "2.0.0", tag: "2.0.0", url: "https://example.com/releases/2.0.0", publishedAt: null, notes: "" });
   });
 
   test("404 means no release yet: null", async () => {
@@ -233,6 +234,35 @@ describe("the update state", () => {
     await checkNow(db, URL_CFG, answering(release(`v${currentVersion()}`)).fetch);
     expect(noticeFor(db, "alice")).toBeNull();
     expect(updateStatus(db, "alice").available).toBe(false);
+  });
+
+  test("the tag is kept exactly as the release gave it; the version is X.Y.Z either way", async () => {
+    for (const tag of ["0.3.0", "v0.3.0"]) {
+      const status = await checkNow(db, URL_CFG, answering(release(tag)).fetch);
+      expect(status.latest).toMatchObject({ version: "0.3.0", tag });
+      expect(db.query("SELECT latest_tag, latest_version FROM update_state").get()).toEqual({ latest_tag: tag, latest_version: "0.3.0" });
+    }
+  });
+
+  test("a check cut short by the server stopping records nothing; a real timeout records check_failed", async () => {
+    setState({ last_attempt_at: ago(2 * DAY).toISOString(), last_error: "earlier failure" });
+    const before = updateStatus(db, null);
+    const hanging = fakeFetch(() => new Promise<Response>(() => {}));
+    const waitsForAbort = (async (input: string | URL | Request, init?: RequestInit) => {
+      void hanging.fetch(input, init);
+      return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+    }) as typeof fetch;
+    const stopping = new AbortController();
+    const checking = checkIfDue(db, URL_CFG, NOW, waitsForAbort, stopping.signal);
+    await until(() => hanging.seen.length === 1);
+    stopping.abort();
+    await checking;
+    expect(updateStatus(db, null)).toEqual(before);
+
+    const timedOut = fakeFetch(() => Promise.reject(new DOMException("The operation timed out.", "TimeoutError")));
+    await checkIfDue(db, URL_CFG, NOW, timedOut.fetch, new AbortController().signal);
+    expect(updateStatus(db, null)).toMatchObject({ lastAttemptAt: NOW.toISOString() });
+    expect(updateStatus(db, null).lastError).toContain("timed out");
   });
 
   test("dismiss takes a version, not anything", () => {
@@ -382,7 +412,7 @@ describe("the update routes with built-in accounts", () => {
 });
 
 describe("the server's check", () => {
-  test("stop does not wait out a check that hangs", async () => {
+  test("stop does not wait out a check that hangs, and the cut-short check is not recorded", async () => {
     let asked = 0;
     const hanging = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (asked++, new Promise<Response>(() => {})) });
     const r = await start({ FOLIO_UPDATE_URL: `http://127.0.0.1:${hanging.port}/releases/latest` });
@@ -391,6 +421,13 @@ describe("the server's check", () => {
       const began = Date.now();
       await r.srv.stop();
       expect(Date.now() - began).toBeLessThan(2000);
+      // The check was cut short by the stop, so it left no attempt and no error behind.
+      const db = openDb(r.dir);
+      try {
+        expect(updateStatus(db, null)).toMatchObject({ lastAttemptAt: null, lastError: null, lastCheckedAt: null });
+      } finally {
+        db.close();
+      }
     } finally {
       await stop(r);
       void hanging.stop(true);
