@@ -341,11 +341,14 @@ folio-admin update checks on|off
 ```
 
 Installing works on a git clone, set up as in [First start](#first-start). TraceFolio refuses, and
-says why with the commands to run by hand, unless:
+says why (usually with the commands to run by hand), unless:
 
 - the install folder is a git clone, with no changes to tracked files (`git status`);
 - `git` is on the `PATH` of the user TraceFolio runs as;
 - `origin` has the release's tag, and the tag comes after the commit checked out (a fast-forward).
+
+It also refuses when the clone is already at the release's commit. There is nothing to do by hand
+then; if TraceFolio still shows the old version, restart it.
 
 Then it:
 
@@ -360,9 +363,15 @@ Then it:
    it says "restart TraceFolio to finish": restart it yourself.
 
 Database changes are applied when the new version starts. One install runs at a time. The copy
-from step 1 is the way back: to return to the old version, stop TraceFolio, check out the old tag,
-run `bun install --frozen-lockfile`, put the copy back as `folio.db`, and start it. The copies are
-not removed automatically.
+from step 1 is the way back. To return to the old version:
+
+1. Stop TraceFolio.
+2. In the install folder, check out the old tag and run `bun install --frozen-lockfile`.
+3. In the data folder, remove `folio.db-wal` and `folio.db-shm` if they are there, then put the copy
+   back as `folio.db` (keep its mode 600).
+4. Start TraceFolio.
+
+The copies are not removed automatically.
 
 ### Updating by hand
 

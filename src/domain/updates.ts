@@ -15,7 +15,7 @@ export type Release = { version: string; tag: string; url: string; publishedAt: 
 export type UpdateStatus = {
   current: string;
   latest: Release | null;
-  available: boolean; // latest is newer than current
+  available: boolean; // latest is newer than current, and not already installed waiting for a restart
   dismissed: boolean; // the viewer dismissed the latest version
   checksEnabled: boolean;
   lastCheckedAt: string | null; // the last check that got an answer
@@ -91,6 +91,7 @@ export function currentVersion(): string {
 const describeError = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 // The answer as a release. A page link that is not http(s) is refused, since the pages offer it as a link.
+// A publish date that is not a readable date is dropped: it is optional, and the pages format it.
 function releaseFrom(body: unknown, url: string): Release {
   const notRelease = () => new UpdateError("check_failed", `${url} did not answer with a release`);
   if (!isObject(body) || typeof body.tag_name !== "string" || typeof body.html_url !== "string") throw notRelease();
@@ -102,7 +103,7 @@ function releaseFrom(body: unknown, url: string): Release {
     version: versionOf(body.tag_name),
     tag: body.tag_name,
     url: body.html_url,
-    publishedAt: publishedAt ?? null,
+    publishedAt: typeof publishedAt === "string" && !Number.isNaN(Date.parse(publishedAt)) ? publishedAt : null,
     notes: Array.from(notes ?? "").slice(0, MAX_NOTES).join(""),
   };
 }
@@ -147,10 +148,13 @@ export function updateStatus(db: Database, viewerName: string | null): UpdateSta
   const latest: Release | null = row.latest_version === null ? null : {
     version: row.latest_version, tag: row.latest_tag!, url: row.latest_url!, publishedAt: row.latest_published_at, notes: row.latest_notes ?? "",
   };
+  // Installed and waiting for a restart: the code on disk is already the latest, though this process
+  // still runs (and reports) the older version.
+  const installed = row.restart_needed === 1 && latest !== null && row.last_update_to === latest.version;
   return {
     current,
     latest,
-    available: latest !== null && compareVersions(latest.version, current) > 0,
+    available: latest !== null && compareVersions(latest.version, current) > 0 && !installed,
     dismissed: latest !== null && viewerName !== null && dismissedVersion(db, viewerName) === latest.version,
     checksEnabled: row.checks_enabled === 1,
     lastCheckedAt: row.last_checked_at,

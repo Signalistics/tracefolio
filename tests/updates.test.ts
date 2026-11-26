@@ -11,8 +11,8 @@ import { run } from "../src/admin";
 import { createAccount, setPassword } from "../src/domain/accounts";
 import { createAgentToken } from "../src/domain/tokens";
 import {
-  CHECK_TIMEOUT_MS, UpdateError, checkIfDue, checkNow, compareVersions, currentVersion, dismiss, fetchLatest, noticeFor, parseVersion, setChecksEnabled,
-  updateStatus,
+  CHECK_TIMEOUT_MS, UpdateError, checkIfDue, checkNow, compareVersions, currentVersion, dismiss, fetchLatest, noticeFor, parseVersion, recordUpdate,
+  setChecksEnabled, updateStatus,
 } from "../src/domain/updates";
 import { openDb } from "../src/store/db";
 import { GATEWAY, start, stop, type Running } from "./support/servers";
@@ -105,6 +105,13 @@ describe("fetchLatest", () => {
     expect(got).toEqual({ version: "1.2.3", tag: "v1.2.3", url: "https://example.com/releases/v1.2.3", publishedAt: "2026-11-20T00:00:00Z", notes: "é".repeat(4000) });
     const bare = await fetchLatest("u", answering(release("2.0.0", { body: null, published_at: null })).fetch);
     expect(bare).toEqual({ version: "2.0.0", tag: "2.0.0", url: "https://example.com/releases/2.0.0", publishedAt: null, notes: "" });
+  });
+
+  test("a published_at that is not a readable date is dropped (null), not the release", async () => {
+    for (const published_at of ["yesterday", "", "2026-13-45T99:00:00Z"]) {
+      const got = await fetchLatest("u", answering(release("v1.2.3", { published_at })).fetch);
+      expect(got).toMatchObject({ version: "1.2.3", publishedAt: null });
+    }
   });
 
   test("404 means no release yet: null", async () => {
@@ -234,6 +241,24 @@ describe("the update state", () => {
     await checkNow(db, URL_CFG, answering(release(`v${currentVersion()}`)).fetch);
     expect(noticeFor(db, "alice")).toBeNull();
     expect(updateStatus(db, "alice").available).toBe(false);
+  });
+
+  test("installed but not restarted: the latest is not offered again and there is no notice; a newer release is", async () => {
+    await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
+    recordUpdate(db, { from: currentVersion(), to: NEXT, at: NOW, error: null });
+    expect(updateStatus(db, "bob")).toMatchObject({ current: currentVersion(), available: false, restartNeeded: true, lastUpdate: { to: NEXT } });
+    expect(noticeFor(db, "bob")).toBeNull();
+
+    await checkNow(db, URL_CFG, answering(release(`v${AFTER_NEXT}`)).fetch);
+    expect(updateStatus(db, "bob")).toMatchObject({ available: true, restartNeeded: true });
+    expect(noticeFor(db, "bob")).toMatchObject({ version: AFTER_NEXT });
+  });
+
+  test("a failed install still offers the release", async () => {
+    await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
+    recordUpdate(db, { from: currentVersion(), to: NEXT, at: NOW, error: "bun install failed" });
+    expect(updateStatus(db, "bob")).toMatchObject({ available: true, restartNeeded: false });
+    expect(noticeFor(db, "bob")).toMatchObject({ version: NEXT });
   });
 
   test("the tag is kept exactly as the release gave it; the version is X.Y.Z either way", async () => {

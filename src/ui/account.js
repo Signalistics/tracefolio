@@ -156,7 +156,7 @@ function stateText(s) {
   if (s.lastUpdate && s.lastUpdate.error) parts.push(`The update to ${s.lastUpdate.to} failed: ${s.lastUpdate.error}`);
   if (s.lastError) parts.push(`The last check failed: ${s.lastError}`);
   if (s.available) parts.push(`TraceFolio ${s.latest.version} is available.`);
-  else if (s.latest) parts.push("Up to date.");
+  else if (s.latest && !s.restartNeeded) parts.push("Up to date.");
   else if (s.noReleases) parts.push("No release has been published yet.");
   else if (!s.lastCheckedAt) parts.push("Not checked yet.");
   return parts.join(" ");
@@ -221,7 +221,8 @@ updates.weekly.addEventListener("change", async () => {
 // Update asks once more, here in the page, before anything is sent.
 updates.apply.addEventListener("click", () => {
   clearUpdateMessages();
-  updates.confirmText.textContent = `Install TraceFolio ${offered}? A copy of the database is made first, then TraceFolio restarts.`;
+  updates.confirmText.textContent = `Install TraceFolio ${offered}? A copy of the database is made first, then TraceFolio is updated. ` +
+    "It restarts itself when run by systemd; otherwise restart it to finish.";
   updates.confirmGo.textContent = `Install ${offered}`;
   updates.confirm.hidden = false;
   updates.confirmGo.focus();

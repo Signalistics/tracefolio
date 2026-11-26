@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import puppeteer, { type Browser, type HTTPRequest, type Page } from "puppeteer-core";
 import { createAccount, setPassword } from "../../src/domain/accounts";
-import { checkNow, currentVersion, parseVersion, updateStatus } from "../../src/domain/updates";
+import { checkNow, currentVersion, parseVersion, recordUpdate, updateStatus } from "../../src/domain/updates";
 import { start, stop, type Running } from "../support/servers";
 
 const WAIT_MS = 10_000;
@@ -216,5 +216,22 @@ describe("the account page's Updates section", () => {
     expect(updateStatus(r.srv.db, null).lastUpdate).toBeNull();
     expect(existsSync(join(r.dir, "backups"))).toBe(false);
     expect(existsSync(join(r.dir, "update.lock"))).toBe(false);
+  });
+
+  // Last: it records an install, which the test above checks has not happened.
+  test("installed, waiting for a restart: no notice, no Update button, and it says to restart", async () => {
+    const latest = updateStatus(r.srv.db, null).latest!.version;
+    recordUpdate(r.srv.db, { from: CURRENT, to: latest, at: new Date(), error: null });
+    const page = await signedInAt("alice", "/account");
+    try {
+      await visible(page, "#folio-updates");
+      expect(await textOf(page, "#folio-updates-state")).toBe(`TraceFolio ${latest} is installed. Restart TraceFolio to finish.`);
+      expect(await isHidden(page, "#folio-updates-apply")).toBe(true);
+      await page.goto(`${r.app}/`);
+      await page.waitForFunction(() => document.getElementById("folio-signout")?.hidden === false, { timeout: WAIT_MS });
+      expect(await isHidden(page, "#folio-update-notice")).toBe(true);
+    } finally {
+      await page.browserContext().close();
+    }
   });
 });
