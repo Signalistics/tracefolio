@@ -85,9 +85,18 @@ browsers are untested.
 
 The command, its settings and its files are named `folio` (`folio`, `folio-admin`, `FOLIO_*`).
 
+## What TraceFolio sends out
+
+One request, about once a week: a `GET` to the latest-release address on GitHub
+(`FOLIO_UPDATE_URL`), with the header `User-Agent: TraceFolio`, no token and nothing about your
+install, its pages or its people. If a newer release is out, admins see a notice; nothing is
+installed unless an admin says so. To turn the check off, clear the weekly switch in the Updates
+section of the account page, or run `folio-admin update checks off`. See
+[Updating](docs/install.md#updating).
+
 ## Documentation
 
-- [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, backups, upgrades
+- [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, backups, updates
 - [Signing in through a proxy](docs/proxy-sign-in.md): gateway mode
 - [Using TraceFolio](docs/README.md): the gallery, sharing, exports, the `folio` command, limits
 - [The page API](docs/page-api.md), with TypeScript declarations in `runtime/types/`

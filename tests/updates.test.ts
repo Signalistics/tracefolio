@@ -222,14 +222,14 @@ describe("the update state", () => {
 
   test("noticeFor: an available version not dismissed by this admin; a newer one shows again; none when current", async () => {
     await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
-    expect(noticeFor(db, "bob")).toEqual({ version: NEXT, url: `https://example.com/releases/v${NEXT}` });
+    expect(noticeFor(db, "bob")).toEqual({ version: NEXT, current: currentVersion(), url: `https://example.com/releases/v${NEXT}` });
     dismiss(db, "bob", NEXT);
     expect(noticeFor(db, "bob")).toBeNull();
     expect(updateStatus(db, "bob")).toMatchObject({ available: true, dismissed: true });
     expect(noticeFor(db, "alice")).not.toBeNull(); // per admin
 
     await checkNow(db, URL_CFG, answering(release(`v${AFTER_NEXT}`)).fetch);
-    expect(noticeFor(db, "bob")).toEqual({ version: AFTER_NEXT, url: `https://example.com/releases/v${AFTER_NEXT}` });
+    expect(noticeFor(db, "bob")).toEqual({ version: AFTER_NEXT, current: currentVersion(), url: `https://example.com/releases/v${AFTER_NEXT}` });
 
     await checkNow(db, URL_CFG, answering(release(`v${currentVersion()}`)).fetch);
     expect(noticeFor(db, "alice")).toBeNull();
@@ -374,7 +374,7 @@ describe("the update routes behind a gateway", () => {
     fake.answer = { status: 200, body: release(`v${NEXT}`) };
     await call(r, "POST", "/api/updates/check", as("bob"));
     expect(await (await call(r, "GET", "/api/account", as("bob"))).json()).toMatchObject({
-      role: null, isAdmin: true, updateNotice: { version: NEXT, url: `https://example.com/releases/v${NEXT}` },
+      role: null, isAdmin: true, updateNotice: { version: NEXT, current: currentVersion(), url: `https://example.com/releases/v${NEXT}` },
     });
     expect(await (await call(r, "GET", "/api/account", as("carol"))).json()).toMatchObject({ isAdmin: false, updateNotice: null });
   });

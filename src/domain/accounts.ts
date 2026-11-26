@@ -14,7 +14,7 @@ import { randomToken, sha256Hex } from "./secrets";
 import { endSessionsOf, startSession } from "./signins";
 import { signinKeys, type Throttle } from "./throttle";
 import { NAME, countTokensActingFor } from "./tokens";
-import { noticeFor } from "./updates";
+import { noticeFor, type UpdateNotice } from "./updates";
 
 export type Role = "admin" | "member";
 export const ROLES: readonly Role[] = ["admin", "member"];
@@ -122,7 +122,7 @@ export function canManagePeople(db: Database, viewer: Viewer, cfg: AdminConfig):
 
 export type AccountView = {
   name: string; displayName: string; email: string | null; role: Role | null; mode: AuthMode; canManagePeople: boolean;
-  isAdmin: boolean; updateNotice: { version: string; url: string } | null;
+  isAdmin: boolean; updateNotice: UpdateNotice | null;
 };
 
 // Who the viewer is, for the account page and the gallery's header: an agent is shown as the user it

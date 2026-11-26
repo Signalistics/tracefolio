@@ -20,6 +20,8 @@ User=<user>
 WorkingDirectory=<folio dir>
 EnvironmentFile=-/etc/folio/folio.env
 ExecStart=<bun> <folio dir>/src/server.ts
+# After an admin installs an update, TraceFolio exits with code 75 so that this line starts the new
+# version. Without it, TraceFolio stays stopped after an update until you start it.
 Restart=on-failure
 RestartSec=2
 

@@ -18,6 +18,14 @@
     <button id="folio-signout" class="button" type="button" hidden>Sign out</button>
   </nav>
 </header>
+<aside id="folio-update-notice" class="notice" aria-label="Update available" hidden>
+  <p id="folio-update-text" class="notice-text"></p>
+  <div class="notice-actions">
+    <a id="folio-update-notes" class="button" target="_blank" rel="noopener noreferrer">What’s new</a>
+    <a id="folio-update-go" class="button primary" href="/account#folio-updates">Update</a>
+    <button id="folio-update-dismiss" class="button" type="button">Dismiss</button>
+  </div>
+</aside>
 <nav class="tabs" role="tablist" aria-label="Library">
   <button class="tab" role="tab" data-scope="mine" aria-selected="true">Mine</button>
   <button class="tab" role="tab" data-scope="shared" aria-selected="false">Shared</button>

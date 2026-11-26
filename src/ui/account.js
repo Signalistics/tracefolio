@@ -1,8 +1,9 @@
-// The account page: who I am, my password and sessions (built-in sign-in only), and my agent tokens.
-// Display only: what is shown, and which parts apply, is what /api/account and its routes return.
+// The account page: who I am, my password and sessions (built-in sign-in only), updates (admins only),
+// and my agent tokens. Display only: what is shown, and which parts apply, is what /api/account and
+// its routes return; the Updates section shows /api/updates's state as given.
 // The password-again field is checked here only so a typo never reaches the server.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
-import { fullTime, timeAgo } from "./format.js";
+import { fullTime, shortDate, timeAgo } from "./format.js";
 
 const status = document.getElementById("folio-account-status");
 const passwordForm = document.getElementById("folio-password-form");
@@ -127,6 +128,132 @@ tokenForm.addEventListener("submit", async (event) => {
   }
 });
 
+// ---- updates ----
+
+const updates = {
+  section: document.getElementById("folio-updates"),
+  current: document.getElementById("folio-updates-current"),
+  latest: document.getElementById("folio-updates-latest"),
+  checked: document.getElementById("folio-updates-checked"),
+  state: document.getElementById("folio-updates-state"),
+  notes: document.getElementById("folio-updates-notes"),
+  check: document.getElementById("folio-updates-check"),
+  apply: document.getElementById("folio-updates-apply"),
+  confirm: document.getElementById("folio-updates-confirm"),
+  confirmText: document.getElementById("folio-updates-confirm-text"),
+  confirmGo: document.getElementById("folio-updates-confirm-go"),
+  confirmCancel: document.getElementById("folio-updates-confirm-cancel"),
+  result: document.getElementById("folio-updates-result"),
+  error: document.getElementById("folio-updates-error"),
+  weekly: document.getElementById("folio-updates-weekly"),
+};
+let offered = null; // the version the Update button installs: the latest, as the server last said
+
+// One sentence per thing the state says, in the order an admin needs them.
+function stateText(s) {
+  const parts = [];
+  if (s.restartNeeded && s.lastUpdate) parts.push(`TraceFolio ${s.lastUpdate.to} is installed. Restart TraceFolio to finish.`);
+  if (s.lastUpdate && s.lastUpdate.error) parts.push(`The update to ${s.lastUpdate.to} failed: ${s.lastUpdate.error}`);
+  if (s.lastError) parts.push(`The last check failed: ${s.lastError}`);
+  if (s.available) parts.push(`TraceFolio ${s.latest.version} is available.`);
+  else if (s.latest) parts.push("Up to date.");
+  else if (s.noReleases) parts.push("No release has been published yet.");
+  else if (!s.lastCheckedAt) parts.push("Not checked yet.");
+  return parts.join(" ");
+}
+
+function renderUpdates(s) {
+  updates.current.textContent = s.current;
+  if (s.latest) {
+    const link = document.createElement("a");
+    link.href = s.latest.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "What’s new";
+    updates.latest.replaceChildren(s.latest.version, s.latest.publishedAt ? ` · ${shortDate(s.latest.publishedAt)}` : "", " · ", link);
+  } else {
+    updates.latest.textContent = "—";
+  }
+  updates.checked.replaceChildren(s.lastCheckedAt ? when(s.lastCheckedAt) : "never");
+  updates.state.textContent = stateText(s);
+  updates.notes.textContent = s.latest ? s.latest.notes : "";
+  updates.notes.hidden = updates.notes.textContent === "";
+  offered = s.available ? s.latest.version : null;
+  updates.apply.hidden = offered === null;
+  updates.apply.textContent = offered === null ? "" : `Update to ${offered}`;
+  if (offered === null) updates.confirm.hidden = true;
+  updates.weekly.checked = s.checksEnabled;
+}
+
+async function loadUpdates() {
+  renderUpdates(await api("/api/updates"));
+  updates.section.hidden = false;
+  if (location.hash === "#folio-updates") updates.section.scrollIntoView();
+}
+
+function clearUpdateMessages() {
+  updates.result.hidden = true;
+  updates.error.hidden = true;
+}
+
+// Runs one update request with `button` disabled; its answer, a state, is shown. A failure shows the
+// server's message.
+async function updateRequest(button, request) {
+  button.disabled = true;
+  clearUpdateMessages();
+  try {
+    renderUpdates(await request());
+  } catch (err) {
+    if (err.code !== SESSION_EXPIRED) show(updates.error, err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+updates.check.addEventListener("click", () => updateRequest(updates.check, () => api("/api/updates/check", { method: "POST" })));
+
+updates.weekly.addEventListener("change", async () => {
+  const wanted = updates.weekly.checked;
+  await updateRequest(updates.weekly, () => api("/api/updates/settings", { method: "PUT", body: { checksEnabled: wanted } }));
+  if (!updates.error.hidden) updates.weekly.checked = !wanted; // not saved
+});
+
+// Update asks once more, here in the page, before anything is sent.
+updates.apply.addEventListener("click", () => {
+  clearUpdateMessages();
+  updates.confirmText.textContent = `Install TraceFolio ${offered}? A copy of the database is made first, then TraceFolio restarts.`;
+  updates.confirmGo.textContent = `Install ${offered}`;
+  updates.confirm.hidden = false;
+  updates.confirmGo.focus();
+});
+
+updates.confirmCancel.addEventListener("click", () => {
+  updates.confirm.hidden = true;
+  updates.apply.focus();
+});
+
+updates.confirmGo.addEventListener("click", async () => {
+  const version = offered;
+  updates.confirmGo.disabled = true;
+  updates.apply.disabled = true;
+  try {
+    const done = await api("/api/updates/apply", { method: "POST", body: { version } });
+    updates.confirm.hidden = true;
+    updates.apply.hidden = true;
+    const next = done.restarting ? "TraceFolio is restarting; reload this page in a moment." : "Restart TraceFolio to finish.";
+    show(updates.result, `Updated from ${done.from} to ${done.to}. The database copy is ${done.backup}. ${next}`);
+  } catch (err) {
+    updates.confirm.hidden = true;
+    if (err.code === SESSION_EXPIRED) return;
+    show(updates.error, err.message);
+    // A failed install is recorded: show it. The message above stays either way.
+    await loadUpdates().catch((reload) => console.error("could not reload the update state:", reload));
+  } finally {
+    updates.confirmGo.disabled = false;
+    updates.apply.disabled = false;
+  }
+});
+
 // ---- password ----
 
 passwordForm.addEventListener("submit", async (event) => {
@@ -167,7 +294,7 @@ async function start() {
     const builtin = me.mode === "builtin";
     for (const el of document.querySelectorAll("[data-builtin]")) el.hidden = !builtin;
     status.hidden = true;
-    await Promise.all([loadTokens(), builtin ? loadSessions() : null]);
+    await Promise.all([loadTokens(), builtin ? loadSessions() : null, me.isAdmin ? loadUpdates() : null]);
   } catch (err) {
     if (err.code === SESSION_EXPIRED) return;
     status.classList.add("error");

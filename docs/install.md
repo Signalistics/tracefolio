@@ -1,7 +1,7 @@
 # Installing TraceFolio
 
 This guide covers running TraceFolio for yourself on one machine, running it as a service, putting it
-behind a TLS proxy, backups and upgrades. The commands, settings and files are named `folio`.
+behind a TLS proxy, backups and updates. The commands, settings and files are named `folio`.
 
 ## What you need
 
@@ -105,8 +105,8 @@ settings file (see [Running as a service](#running-as-a-service)), which the ser
 | `FOLIO_LIMIT_FILES_PER_VERSION` | `511` | Files in one version. |
 | `FOLIO_LIMIT_ASSET_FILES` | `1000` | Uploaded files per artifact. |
 | `FOLIO_LIMIT_ASSET_BYTES` | `21474836480` (20 GiB) | Uploaded bytes per artifact. |
-| `FOLIO_UPDATE_URL` | `https://api.github.com/repos/Signalistics/tracefolio/releases/latest` | Where the weekly update check asks for the latest release (a GitHub-shaped "latest release" address). |
-| `FOLIO_ADMINS` | none | Gateway mode only: the names that are admins (they see and manage updates), comma-separated with no spaces. With built-in sign-in, admins are the accounts with the admin role. |
+| `FOLIO_UPDATE_URL` | `https://api.github.com/repos/Signalistics/tracefolio/releases/latest` | Where the weekly update check asks for the latest release (a GitHub-shaped "latest release" address). See [Updating](#updating). |
+| `FOLIO_ADMINS` | none | Gateway mode only: the names that are admins (they see and manage updates), comma-separated with no spaces. With built-in sign-in, admins are the accounts with the admin role. See [Updating](#updating). |
 
 Settings are checked at start. A number, mode, address or secret that is not valid stops the server
 with a one-line message that names the setting (`folio: FOLIO_AUTH must be "builtin" or "gateway", got "ldap"`).
@@ -292,11 +292,87 @@ It copies the database with SQLite's online backup, keeps one dated copy per day
 `blobs/` without deleting anything, and copies both secrets. Run it from cron or a systemd timer as
 the user that owns the data folder. Keep the backup folder as private as the data folder.
 
-## Upgrading
+## Updating
+
+TraceFolio looks for a new release about once a week and tells its admins. It never installs
+anything by itself: an admin chooses to.
+
+### The weekly check
+
+At start, and then every hour, TraceFolio checks whether its last good check is a week old. If it
+is, it asks `FOLIO_UPDATE_URL` for the latest release. That is one `GET` with the header
+`User-Agent: TraceFolio`, no token and nothing about your install. A check that fails is tried
+again a day later. Only published releases count: GitHub leaves out drafts and pre-releases. A fork,
+or a Gitea or Forgejo server that answers in the same shape, can set its own `FOLIO_UPDATE_URL`.
+
+To turn the weekly check off, clear **Check for a new release once a week** in the Updates section
+of the account page, or run `folio-admin update checks off`. **Check now** still works when the
+weekly check is off.
+
+### Who sees updates
+
+Only admins. With built-in sign-in, those are the accounts with the admin role. Behind a gateway,
+nobody has a role, so name them in `FOLIO_ADMINS`, comma-separated with no spaces:
+
+```
+FOLIO_ADMINS=<name>,<other name>
+```
+
+Without `FOLIO_ADMINS`, nobody sees updates in the browser behind a gateway, and `folio-admin`
+still works. Agent tokens never manage updates.
+
+When a newer release is out, an admin's gallery shows **TraceFolio X is available**, with
+**What's new** (the release page), **Update** and **Dismiss**. Dismiss hides the notice for that
+version only: the next release shows it again. Each admin dismisses for themself.
+
+The **Updates** section of the account page shows the version this install runs, the latest
+release and its notes, when the last check got an answer, **Check now**, **Update to X** and the
+weekly switch.
+
+### Installing an update
+
+Click **Update to X**, then confirm. Or, on the server:
+
+```
+folio-admin update status
+folio-admin update check
+folio-admin update apply <version>
+folio-admin update checks on|off
+```
+
+Installing works on a git clone, set up as in [First start](#first-start). TraceFolio refuses, and
+says why with the commands to run by hand, unless:
+
+- the install folder is a git clone, with no changes to tracked files (`git status`);
+- `git` is on the `PATH` of the user TraceFolio runs as;
+- `origin` has the release's tag, and the tag comes after the commit checked out (a fast-forward).
+
+Then it:
+
+1. copies the database to `<data>/backups/folio-<old version>-<UTC time>.db` (readable only by the
+   service user);
+2. fetches the tag from `origin` and moves to it (`git merge --ff-only` on a branch,
+   `git checkout --detach` when no branch is checked out);
+3. runs `bun install --frozen-lockfile`. If that fails, it moves back, installs the old
+   dependencies again and reports what failed; nothing restarts.
+4. restarts. Under systemd it exits with code 75, and the unit's `Restart=on-failure` starts the new
+   version (keep that line in `folio.service`). Otherwise, and after `folio-admin update apply`,
+   it says "restart TraceFolio to finish": restart it yourself.
+
+Database changes are applied when the new version starts. One install runs at a time. The copy
+from step 1 is the way back: to return to the old version, stop TraceFolio, check out the old tag,
+run `bun install --frozen-lockfile`, put the copy back as `folio.db`, and start it. The copies are
+not removed automatically.
+
+### Updating by hand
+
+For an install that is not a git clone, or to do it yourself:
 
 1. Back up the data folder (`examples/backup.sh`).
 2. Stop the server.
-3. `git pull` and `bun install`.
+3. In the install folder: `git fetch origin tag <tag>`, then `git merge --ff-only <tag>`
+   (`git checkout --detach <tag>` when no branch is checked out), then
+   `bun install --frozen-lockfile`.
 4. Start the server. Database changes are applied at start.
 
 To go back to an older version, restore the backup made in step 1.

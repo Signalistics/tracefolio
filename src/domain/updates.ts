@@ -228,9 +228,11 @@ export function dismiss(db: Database, name: string, version: string): void {
     .run(name, versionOf(version));
 }
 
-// The notice an admin sees: the latest version when it is newer than this one and they have not
-// dismissed it. Whether the viewer is an admin is the caller's question (accounts.ts).
-export function noticeFor(db: Database, viewerName: string): { version: string; url: string } | null {
+export type UpdateNotice = { version: string; current: string; url: string };
+
+// The notice an admin sees: the latest version (and the one running) when it is newer than this one
+// and they have not dismissed it. Whether the viewer is an admin is the caller's question (accounts.ts).
+export function noticeFor(db: Database, viewerName: string): UpdateNotice | null {
   const status = updateStatus(db, viewerName);
-  return status.available && !status.dismissed ? { version: status.latest!.version, url: status.latest!.url } : null;
+  return status.available && !status.dismissed ? { version: status.latest!.version, current: status.current, url: status.latest!.url } : null;
 }

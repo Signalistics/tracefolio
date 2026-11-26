@@ -274,6 +274,7 @@ describe("applyUpdate", () => {
     const err = await refusal(apply(clone));
     expect(err.code).toBe("already_current");
     expect(err.message).toContain("v0.2.0");
+    expect(err.message).not.toContain("To update by hand"); // already there: no steps to take
     expect(head(clone)).toBe(commitOf(clone, "v0.2.0"));
     expect((await Array.fromAsync(new Bun.Glob("*").scan(backups())))).toEqual([basename(first.backup)]);
     expect(restarts).toEqual([]);

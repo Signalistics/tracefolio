@@ -156,9 +156,33 @@ signout.addEventListener("click", async () => {
   }
 });
 
+// The update notice: shown when the API gives this viewer one (only admins get it).
+const notice = document.getElementById("folio-update-notice");
+const dismissButton = document.getElementById("folio-update-dismiss");
+
+function showNotice(update) {
+  if (update === null) return;
+  document.getElementById("folio-update-text").textContent = `TraceFolio ${update.version} is available (this install runs ${update.current})`;
+  document.getElementById("folio-update-notes").href = update.url;
+  dismissButton.onclick = async () => {
+    dismissButton.disabled = true;
+    try {
+      await api("/api/updates/dismiss", { method: "POST", body: { version: update.version } });
+      notice.hidden = true;
+    } catch (err) {
+      dismissButton.disabled = false;
+      if (err.code === SESSION_EXPIRED) return;
+      status.textContent = `Could not dismiss the update notice: ${err.message}`;
+      status.classList.add("error");
+    }
+  };
+  notice.hidden = false;
+}
+
 api("/api/account").then((me) => {
   peopleLink.hidden = !me.canManagePeople;
   signout.hidden = me.mode !== "builtin";
+  showNotice(me.updateNotice);
 }, (err) => {
   // The header keeps its Account link, which shows the reason; the library's own load reports the server.
   if (err.code !== SESSION_EXPIRED) console.error("could not load the account for the header:", err);

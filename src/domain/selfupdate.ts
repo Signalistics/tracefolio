@@ -217,7 +217,11 @@ async function installLatest(
     throw new UpdateError("version_mismatch", `${opts.version} is not the latest release seen (${latest?.version ?? "none yet"}); check for updates first`);
   }
   const check = await preflight(opts.dir, latest.tag);
-  if (!check.ok) throw new UpdateError(check.code, `${check.reason}. ${manualSteps(opts.dir, latest.tag)}`);
+  if (!check.ok) {
+    // Already at the tag, there are no steps to take by hand.
+    const advice = check.code === "already_current" ? "" : ` ${manualSteps(opts.dir, latest.tag)}`;
+    throw new UpdateError(check.code, `${check.reason}.${advice}`);
+  }
 
   const [from, to, at] = [versionIn(opts.dir), latest.version, new Date()];
   const fail = (error: string): never => {

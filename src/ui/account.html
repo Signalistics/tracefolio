@@ -47,6 +47,34 @@
     <p id="folio-sessions-error" class="error" role="alert" hidden></p>
   </section>
 
+  <section id="folio-updates" class="pane" aria-labelledby="folio-updates-heading" hidden>
+    <h2 id="folio-updates-heading" class="pane-title">Updates</h2>
+    <dl class="facts">
+      <dt>This install</dt><dd id="folio-updates-current"></dd>
+      <dt>Latest release</dt><dd id="folio-updates-latest"></dd>
+      <dt>Last checked</dt><dd id="folio-updates-checked"></dd>
+    </dl>
+    <p id="folio-updates-state" class="muted" role="status"></p>
+    <pre id="folio-updates-notes" class="release-notes" hidden></pre>
+    <div class="inline-form">
+      <button id="folio-updates-check" class="button" type="button">Check now</button>
+      <button id="folio-updates-apply" class="button primary" type="button" hidden></button>
+    </div>
+    <div id="folio-updates-confirm" class="confirm" hidden>
+      <p id="folio-updates-confirm-text"></p>
+      <div class="inline-form">
+        <button id="folio-updates-confirm-go" class="button primary" type="button"></button>
+        <button id="folio-updates-confirm-cancel" class="button" type="button">Cancel</button>
+      </div>
+    </div>
+    <p id="folio-updates-result" role="status" hidden></p>
+    <p id="folio-updates-error" class="error" role="alert" hidden></p>
+    <label class="switch">
+      <input id="folio-updates-weekly" type="checkbox">
+      Check for a new release once a week
+    </label>
+  </section>
+
   <section class="pane" aria-labelledby="folio-tokens-heading">
     <h2 id="folio-tokens-heading" class="pane-title">Agent tokens</h2>
     <p class="muted">A token lets a tool, such as the folio command line, act as you. Each name can be used once, ever.</p>
