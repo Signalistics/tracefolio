@@ -6,11 +6,10 @@
 import type { Database } from "bun:sqlite";
 import type { Page } from "puppeteer-core";
 import type { Config } from "../config";
-import { accessEpoch, getArtifact, getVersion, NotFoundError } from "../domain/artifacts";
+import { getArtifact, getVersion, NotFoundError } from "../domain/artifacts";
 import { baseType } from "../domain/mediatype";
 import { THUMB_HEIGHT, THUMB_WIDTH, rankImages, type ImageCandidate, type ThumbSource } from "../domain/thumbnails";
-import { issueViewToken } from "../domain/viewtoken";
-import { RENDER_LINK_TTL_SEC } from "./index";
+import { renderLink } from "./renderlink";
 import { renderPage, showVideoPosters } from "./render";
 import { exportReader, type ExportReader } from "./stored";
 
@@ -85,12 +84,7 @@ export async function makeThumbnail(
   if (!artifact || !record) throw new NotFoundError(artifactId);
   const reader = exportReader(db, cfg, artifactId, record);
   // The link names the owner only so that it is a valid link; the render is anonymous.
-  const src = () => {
-    const { token } = issueViewToken(cfg, {
-      artifactId, version, user: artifact.owner, epoch: accessEpoch(db, artifactId), ttlSec: RENDER_LINK_TTL_SEC,
-    });
-    return `${cfg.publicContentOrigin}/v/${token}/index.html`;
-  };
+  const src = renderLink(db, cfg, artifactId, version, artifact.owner);
   return renderPage(db, cfg, src, async (page) => {
     await showVideoPosters(page, db, cfg);
     const picture = await bestPicture(page, reader);
