@@ -1,7 +1,7 @@
-// HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account and
-// people routes, plus the gallery, viewer, account, people, sign-in and welcome pages (http/ui.ts). Each
-// route parses the request, asks the domain modules, and writes the answer; the rules (levels,
-// limits, conflicts, scopes) live in the domain.
+// HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account,
+// people and update routes, plus the gallery, viewer, account, people, sign-in and welcome pages
+// (http/ui.ts). Each route parses the request, asks the domain modules, and writes the answer; the
+// rules (levels, limits, conflicts, scopes) live in the domain.
 import type { Database } from "bun:sqlite";
 import { dispatch, initFor, parseCall, serveList } from "../bridge/dispatch";
 import type { Config } from "../config";
@@ -9,8 +9,8 @@ import {
   ACTION_LEVELS, GRANT_LEVELS, actingUser, atLeast, levelFor, listGrants, ownerOf, setGrants, type Grant, type Level,
 } from "../domain/access";
 import {
-  ROLES, WELCOME_PATH, accountView, canManagePeople, changePassword, completeLink, inspectLink, invite, issueLink, listAccounts, personExists, requirePerson, signIn,
-  updateAccount, welcomeLink, type Role,
+  ROLES, WELCOME_PATH, accountView, canManagePeople, changePassword, completeLink, inspectLink, invite, isAdmin, issueLink, listAccounts, personExists,
+  requirePerson, signIn, updateAccount, welcomeLink, type Role,
 } from "../domain/accounts";
 import {
   accessEpoch, createArtifact, getArtifact, getVersion, listArtifacts, listVersions, publishVersion, restoreArtifact,
@@ -27,6 +27,8 @@ import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
+import { applyUpdate } from "../domain/selfupdate";
+import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
 import { FORMATS, PAPERS, exportArtifact, type Format, type Paper } from "../export";
@@ -59,7 +61,9 @@ const TYPE_NAME = /^[a-z0-9-]{1,32}$/;
 
 type Handler = () => Response | Promise<Response>;
 // The one thing the app needs from Bun's server: where a request came from.
-export type AddressSource = { requestIP(req: Request): { address: string } | null };
+// The parts of Bun's server a handler uses: the client's address, and lifting the idle timeout for one
+// long request (absent in tests that call the handler directly).
+export type AddressSource = { requestIP(req: Request): { address: string } | null; timeout?(req: Request, seconds: number): void };
 
 const notFound = () => new HttpError(404, "not_found", NOT_FOUND_MESSAGE);
 const badRequest = (message: string, code = "bad_request") => new HttpError(400, code, message);
@@ -299,7 +303,11 @@ function noContent(headers: Record<string, string> = {}): Response {
 
 // ---- routes ----
 
-export function appHandler(db: Database, cfg: Config): (req: Request, server: AddressSource) => Promise<Response> {
+// `restartForUpdate` is asked once an update is installed, after which the response still goes out;
+// it says whether the process restarts (the server's, which knows if systemd will start it again).
+export function appHandler(
+  db: Database, cfg: Config, restartForUpdate: (to: string) => boolean = () => false,
+): (req: Request, server: AddressSource) => Promise<Response> {
   const ui = uiPages(cfg);
   const builtin = cfg.auth === "builtin";
   const throttle = createThrottle(); // this server's own sign-in limits
@@ -403,7 +411,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
 
   // Who I am answers an agent too (a read); the rest needs the person (requirePerson).
   const account = (req: Request, server: AddressSource, rest: string, viewer: Viewer): Promise<Response> | Response => {
-    if (rest === "") return byMethod(req, { GET: () => json(accountView(db, viewer, cfg.auth)) });
+    if (rest === "") return byMethod(req, { GET: () => json(accountView(db, viewer, cfg)) });
     if (rest !== "/tokens" && !rest.startsWith("/tokens/")) requireBuiltin();
     requirePerson(viewer);
     if (rest === "/tokens") return byMethod(req, { GET: () => tokens(viewer), POST: () => makeToken(req, viewer) });
@@ -437,7 +445,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
   const people = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
     requireBuiltin();
     requirePerson(viewer);
-    if (!canManagePeople(db, viewer, cfg.auth)) throw new HttpError(403, "not_admin", "only an admin can manage people");
+    if (!canManagePeople(db, viewer, cfg)) throw new HttpError(403, "not_admin", "only an admin can manage people");
     if (rest === "") return byMethod(req, { GET: () => json({ people: listAccounts(db) }), POST: () => addPerson(req) });
     const m = /^\/([^/]+)(\/reset)?$/.exec(rest);
     if (!m) throw notFound();
@@ -446,6 +454,53 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
       return byMethod(req, { POST: () => json({ link: welcomeLink(cfg.publicAppOrigin, issueLink(db, "reset", name, new Date())) }) });
     }
     return byMethod(req, { PATCH: () => changePerson(req, name) });
+  };
+
+  // ---- updates: admins see the install's update state and manage its checks ----
+
+  const dismissUpdate = async (req: Request, name: string): Promise<Response> => {
+    const usage = 'send {"version": "X.Y.Z"}';
+    const { version } = await readFields(req, ["version"], usage);
+    if (typeof version !== "string") throw badRequest(usage);
+    dismiss(db, name, version);
+    return json(updateStatus(db, name));
+  };
+
+  const updateSettings = async (req: Request, name: string): Promise<Response> => {
+    const usage = 'send {"checksEnabled": true | false}';
+    const { checksEnabled } = await readFields(req, ["checksEnabled"], usage);
+    if (typeof checksEnabled !== "boolean") throw badRequest(usage);
+    setChecksEnabled(db, checksEnabled);
+    return json(updateStatus(db, name));
+  };
+
+  // Installs the latest release, named so an admin installs only the version they saw.
+  const applyLatest = async (req: Request, server: AddressSource): Promise<Response> => {
+    const usage = 'send {"version": "X.Y.Z"}, the latest version';
+    const { version } = await readFields(req, ["version"], usage);
+    if (typeof version !== "string") throw badRequest(usage);
+    server.timeout?.(req, 0); // an install may run longer than the idle timeout (bun install alone has 300 s)
+    return json(await applyUpdate(db, cfg, { dir: installDir(), version, bun: process.execPath, restart: restartForUpdate }));
+  };
+
+  // Every answer but an install's is the state as this admin sees it (whether they dismissed the latest version).
+  const updates = (req: Request, server: AddressSource, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    requirePerson(viewer);
+    if (!isAdmin(db, viewer, cfg)) throw new HttpError(403, "not_admin", "only an admin can manage updates");
+    const name = actingUser(viewer);
+    if (rest === "") return byMethod(req, { GET: () => json(updateStatus(db, name)) });
+    if (rest === "/check") {
+      return byMethod(req, {
+        POST: async () => {
+          await checkNow(db, cfg);
+          return json(updateStatus(db, name));
+        },
+      });
+    }
+    if (rest === "/apply") return byMethod(req, { POST: () => applyLatest(req, server) });
+    if (rest === "/dismiss") return byMethod(req, { POST: () => dismissUpdate(req, name) });
+    if (rest === "/settings") return byMethod(req, { PUT: () => updateSettings(req, name) });
+    throw notFound();
   };
 
   const create = async (req: Request, viewer: Viewer): Promise<Response> => {
@@ -729,6 +784,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
 
     if (path === "/api/account" || path.startsWith("/api/account/")) return account(req, server, path.slice("/api/account".length), viewer);
     if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
+    if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, server, path.slice("/api/updates".length), viewer);
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
     }

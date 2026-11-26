@@ -1,11 +1,13 @@
 // folio-admin: run on the machine that holds the data, opens the database directly (no HTTP, no gateway).
 // Exit codes: 0 ok, 2 usage error, 1 failure.
 import type { Database } from "bun:sqlite";
-import { SettingError, loadConfig } from "./config";
+import { SettingError, loadConfig, type Config } from "./config";
 import { invite, issueLink, listAccounts, personExists, updateAccount, welcomeLink, type Account, type Role } from "./domain/accounts";
 import { transferArtifacts } from "./domain/access";
 import { purgeTrash } from "./domain/artifacts";
 import { createAgentToken, listAgentTokens, revokeAgentToken } from "./domain/tokens";
+import { applyUpdate } from "./domain/selfupdate";
+import { checkNow, installDir, setChecksEnabled, updateStatus, type UpdateStatus } from "./domain/updates";
 import { openDb } from "./store/db";
 
 const USAGE = `usage:
@@ -20,6 +22,10 @@ const USAGE = `usage:
   folio-admin user role <name> admin|member
   folio-admin artifacts transfer <from> <to>
   folio-admin purge
+  folio-admin update status
+  folio-admin update check
+  folio-admin update apply <version>
+  folio-admin update checks on|off
 settings: the same FOLIO_* environment as the server (FOLIO_DATA, by default ~/.local/share/folio)`;
 
 class UsageError extends Error {}
@@ -77,6 +83,77 @@ function parseUser(action: string | undefined, args: string[]): UserCommand {
   return { action: action as "reset" | "disable" | "enable", name };
 }
 
+type UpdateCommand = { action: "status" | "check" } | { action: "checks"; on: boolean } | { action: "apply"; version: string };
+
+function parseUpdate(action: string | undefined, args: string[]): UpdateCommand {
+  if (action === "status" || action === "check") {
+    if (args.length !== 0) throw new UsageError(`update ${action} takes no arguments`);
+    return { action };
+  }
+  if (action === "apply") {
+    if (args.length !== 1 || args[0]!.startsWith("--")) throw new UsageError("update apply takes exactly one <version>");
+    return { action, version: args[0]! };
+  }
+  if (action === "checks") {
+    if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) throw new UsageError("update checks takes on or off");
+    return { action, on: args[0] === "on" };
+  }
+  throw new UsageError(`unknown update command: ${action ?? ""}`);
+}
+
+// The state updates.ts decided, in words; the raw name first, for scripts.
+function describeState(s: UpdateStatus): string {
+  const words: Record<UpdateStatus["state"], string> = {
+    restart_needed: `${s.installedVersion} is installed; restart TraceFolio to finish`,
+    install_failed: `the update to ${s.failure?.to} failed`,
+    available: `${s.latest?.version} is available`,
+    up_to_date: "up to date",
+    no_releases: "no releases yet",
+    not_checked: "not checked yet",
+  };
+  return `state: ${s.state} (${words[s.state]})`;
+}
+
+function describeLatest(s: UpdateStatus): string {
+  return s.latest === null ? "latest: none" : `latest: ${s.latest.version} (${s.available ? "offered" : "not offered"}: ${s.latest.url})`;
+}
+
+function describeLastUpdate(s: UpdateStatus): string {
+  const u = s.lastUpdate;
+  if (u === null) return "last update: none";
+  return `last update: ${u.from} to ${u.to} at ${u.at}${u.error === null ? "" : `, failed: ${u.error}`}`;
+}
+
+function printUpdateStatus(s: UpdateStatus, io: Io): void {
+  io.out(`current: ${s.current}`);
+  io.out(describeState(s));
+  io.out(describeLatest(s));
+  io.out(`last check: ${s.lastCheckedAt ?? "never"}`);
+  io.out(`checks: ${s.checksEnabled ? "on" : "off"}`);
+  io.out(describeLastUpdate(s));
+  if (s.lastError !== null) io.out(`last error: ${s.lastError}`);
+}
+
+// A failed check exits 1, after printing why; a refused or failed install throws (exit 1 with the reason).
+async function runUpdate(db: Database, cfg: Config, cmd: UpdateCommand, io: Io): Promise<number> {
+  if (cmd.action === "apply") {
+    // This is not the server, so it cannot restart it.
+    const done = await applyUpdate(db, cfg, { dir: installDir(), version: cmd.version, bun: process.execPath, restart: () => false });
+    io.out(`Updated from ${done.from} to ${done.to}.`);
+    io.out(`Database copy: ${done.backup}`);
+    io.out("restart TraceFolio soon to finish: until then its pages mix the old version with the new one");
+    return 0;
+  }
+  if (cmd.action === "checks") {
+    setChecksEnabled(db, cmd.on);
+    io.out(`Weekly update checks are ${cmd.on ? "on" : "off"}.`);
+    return 0;
+  }
+  const status = cmd.action === "check" ? await checkNow(db, cfg) : updateStatus(db, null);
+  printUpdateStatus(status, io);
+  return cmd.action === "check" && status.lastError !== null ? 1 : 0;
+}
+
 const describeAccount = (a: Account): string =>
   `${a.name}\t${a.role}\t${a.disabled ? "disabled" : "enabled"}\t${a.hasPassword ? "password set" : "no password yet"}`;
 
@@ -97,18 +174,20 @@ function runUser(db: Database, origin: string, cmd: UserCommand, io: Io): void {
   }
 }
 
-export function run(argv: string[], env: Record<string, string | undefined>, io: Io): number {
+export async function run(argv: string[], env: Record<string, string | undefined>, io: Io): Promise<number> {
   try {
     const [group, action, ...rest] = argv;
     const isToken = group === "token";
     const isUser = group === "user";
     const isTransfer = group === "artifacts" && action === "transfer";
-    if (!isUser && !isTransfer && !(isToken && (action === "create" || action === "list" || action === "revoke")) && !(group === "purge" && action === undefined)) {
+    const isUpdate = group === "update";
+    if (!isUser && !isTransfer && !isUpdate && !(isToken && (action === "create" || action === "list" || action === "revoke")) && !(group === "purge" && action === undefined)) {
       throw new UsageError(argv.length === 0 ? "missing command" : `unknown command: ${argv.join(" ")}`);
     }
     // Parse arguments before opening the database so a usage error touches nothing.
     const create = isToken && action === "create" ? parseCreate(rest) : null;
     const user = isUser ? parseUser(action, rest) : null;
+    const update = isUpdate ? parseUpdate(action, rest) : null;
     if (isToken && action === "revoke" && rest.length !== 1) throw new UsageError("token revoke takes exactly one <name>");
     if (isToken && action === "list" && rest.length !== 0) throw new UsageError("token list takes no arguments");
     if (isTransfer && (rest.length !== 2 || rest.some((a) => a.startsWith("--")))) throw new UsageError("artifacts transfer takes <from> and <to>");
@@ -120,7 +199,9 @@ export function run(argv: string[], env: Record<string, string | undefined>, io:
     io.err(`data: ${cfg.dataDir}  auth: ${cfg.auth}`);
     const db = openDb(cfg.dataDir);
     try {
-      if (user) {
+      if (update) {
+        return await runUpdate(db, cfg, update, io);
+      } else if (user) {
         runUser(db, cfg.publicAppOrigin, user, io);
       } else if (isTransfer) {
         const [from, to] = rest as [string, string];
@@ -162,5 +243,5 @@ export function run(argv: string[], env: Record<string, string | undefined>, io:
 }
 
 if (import.meta.main) {
-  process.exit(run(process.argv.slice(2), process.env, { out: (l) => console.log(l), err: (l) => console.error(l) }));
+  process.exit(await run(process.argv.slice(2), process.env, { out: (l) => console.log(l), err: (l) => console.error(l) }));
 }

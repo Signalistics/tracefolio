@@ -34,6 +34,13 @@ const MIGRATIONS: string[] = [
   CREATE INDEX signins_name ON signins (name);`,
   // 9: a revoked agent token keeps its row, so its name is never given out again.
   "ALTER TABLE agent_tokens ADD COLUMN revoked_at TEXT;",
+  // 10: the update checker. One row for the install: whether the weekly check is on, the last attempt and the last good check, the latest release seen (its tag exactly as given, which an install fetches), the last install's outcome, and the version an install put on disk that waits for a restart (cleared at every start). A dismissal is per admin and names the version dismissed, so a newer one shows again.
+  `CREATE TABLE update_state (id INTEGER PRIMARY KEY CHECK (id = 1), checks_enabled INTEGER NOT NULL DEFAULT 1,
+    last_attempt_at TEXT, last_checked_at TEXT, latest_version TEXT, latest_tag TEXT, latest_url TEXT, latest_published_at TEXT, latest_notes TEXT,
+    last_error TEXT, no_releases INTEGER NOT NULL DEFAULT 0, last_update_from TEXT, last_update_to TEXT, last_update_at TEXT,
+    last_update_error TEXT, installed_version TEXT);
+  INSERT INTO update_state (id) VALUES (1);
+  CREATE TABLE update_dismissals (name TEXT PRIMARY KEY, version TEXT NOT NULL);`,
 ];
 
 const BUSY_MS = 5000;

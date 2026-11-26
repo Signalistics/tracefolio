@@ -74,6 +74,26 @@ version.
 - **Sign-in limits slow guessing; they do not stop it.** Limits are per address (per /64 on IPv6), so
   a guesser spread over many addresses is slowed, not stopped. Use strong passwords.
 
+## Update checks and installs
+
+- **The check.** About once a week TraceFolio sends one `GET` to `FOLIO_UPDATE_URL` (by default
+  GitHub's latest-release address for this repo) with `User-Agent: TraceFolio`, no token and
+  nothing about the install. A check that fails is tried again a day later, and an admin can ask at
+  once with **Check now**. Admins can turn the weekly check off. The release notes it gets back are
+  shown as plain text, never as HTML, and the release link is used only if it is `http` or `https`.
+  Publishing a page also fetches the CDN files it uses; the README's "What TraceFolio sends out"
+  lists every request the server makes.
+- **Installing is never automatic.** Only an admin installs, from the account page (after a second
+  confirm) or with `folio-admin update apply <version>`, and only the exact version last seen as
+  the latest. Agent tokens cannot. With built-in sign-in, admins are the accounts with the admin
+  role; behind a gateway, the names in `FOLIO_ADMINS`.
+- **What installing does.** It copies the database first (`<data>/backups/`, readable only by the
+  service user), fetches the release's tag from the clone's `origin` with git, moves to it only as
+  a fast-forward from the commit checked out, and runs `bun install --frozen-lockfile`, so the
+  packages are the ones the release's `bun.lock` names. It refuses a folder with changes to tracked
+  files. There is no signature or checksum check beyond git's own: an install trusts whatever
+  `origin` serves for that tag, so point `origin` at a source you trust, over HTTPS or SSH.
+
 ## What has been tested
 
 Most of the measures above are tested; see `tests/`, in particular `tests/e2e/shell.test.ts` (the

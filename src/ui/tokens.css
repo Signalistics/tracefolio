@@ -252,6 +252,31 @@ a.wordmark {
   max-width: 22rem;
 }
 
+/* An admin's update notice, between the header and the tabs. */
+.notice {
+  /* lined up with the header and the tabs: 72rem wide less their gutters, centred */
+  margin: 0 max(var(--gutter), calc((100% - 72rem) / 2 + var(--gutter))) 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.notice-text {
+  flex: 1 1 16rem;
+  margin: 0;
+}
+
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .tabs {
   max-width: 72rem;
   margin: 0 auto;
@@ -678,4 +703,34 @@ a.wordmark {
 .handout .field {
   width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* The Updates section: release notes kept as the text they are, and the confirm before an install. */
+.release-notes {
+  margin: 12px 0 0;
+  padding: 12px;
+  max-height: 18rem;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.confirm {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+}
+
+.confirm p {
+  margin: 0 0 8px;
 }

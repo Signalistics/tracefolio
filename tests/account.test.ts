@@ -79,7 +79,7 @@ describe("the account API (builtin)", () => {
   test("GET /api/account says who I am, my role, the mode, and whether I may manage people", async () => {
     const asAlice = await signedIn(r, "alice");
     expect(await ok(await call(r, "GET", "/api/account", asAlice))).toEqual({
-      name: "alice", displayName: "alice", email: null, role: "admin", mode: "builtin", canManagePeople: true,
+      name: "alice", displayName: "alice", email: null, role: "admin", mode: "builtin", canManagePeople: true, isAdmin: true, updateNotice: null,
     });
     const asBob = await signedIn(r, "bob");
     expect(await ok(await call(r, "GET", "/api/account", asBob))).toMatchObject({ name: "bob", role: "member", canManagePeople: false });
@@ -406,7 +406,7 @@ describe("gateway mode", () => {
 
   test("the account says who I am in gateway mode, with no role, and agent tokens work", async () => {
     expect(await ok(await gw("GET", "/api/account"))).toEqual({
-      name: "alice", displayName: "alice", email: null, role: null, mode: "gateway", canManagePeople: false,
+      name: "alice", displayName: "alice", email: null, role: null, mode: "gateway", canManagePeople: false, isAdmin: false, updateNotice: null,
     });
     const { token } = await ok<{ token: string }>(await gw("POST", "/api/account/tokens", { name: "gw-cli" }), 201);
     const asAgent = await fetch(`${r.app}/api/account`, { headers: bearer(token) });

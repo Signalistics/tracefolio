@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { NAME } from "./domain/tokens"; // FOLIO_ADMINS names follow the same rule as every other name: one home for it
 
 export type Limits = {
   pageBytes: number;
@@ -33,6 +34,8 @@ export type Config = {
   viewTokenTtlSec: number;
   limits: Limits;
   cdnAllowlist: string[];
+  updateUrl: string; // where the update check asks for the latest release
+  gatewayAdmins: string[]; // gateway mode's admins (FOLIO_ADMINS); built-in mode reads the accounts' roles
 };
 
 export type Env = Record<string, string | undefined>;
@@ -50,6 +53,7 @@ const MiB = 2 ** 20;
 const MIN_SECRET_BYTES = 32;
 const DEFAULT_VIEW_TOKEN_TTL_SEC = 12 * 60 * 60;
 const DEFAULT_EXPORT_BROWSER_IDLE_MS = 60_000;
+const DEFAULT_UPDATE_URL = "https://api.github.com/repos/Signalistics/tracefolio/releases/latest";
 
 const DEFAULT_LIMITS: Limits = {
   pageBytes: 16 * MiB,
@@ -143,8 +147,8 @@ function trustProxy(env: Env, auth: AuthMode, publicAppOrigin: string): boolean 
   return false;
 }
 
-// A public origin setting as a URL: an http or https one, else refused naming the setting.
-function originUrl(name: string, value: string): URL {
+// A URL setting: an http or https one, else refused naming the setting.
+function httpUrl(name: string, value: string): URL {
   let url: URL;
   try {
     url = new URL(value);
@@ -157,7 +161,7 @@ function originUrl(name: string, value: string): URL {
 
 // localhost, 127.0.0.0/8 or ::1.
 function isLoopback(originText: string): boolean {
-  const host = originUrl("FOLIO_PUBLIC_APP_ORIGIN", originText).hostname;
+  const host = httpUrl("FOLIO_PUBLIC_APP_ORIGIN", originText).hostname;
   return host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
@@ -165,8 +169,8 @@ function isLoopback(originText: string): boolean {
 // origins must differ in scheme, host or port; and the app frames the content site, so both must be
 // https or both http (a browser refuses an http frame in an https page as mixed content).
 function checkOrigins(app: string, content: string): void {
-  const a = originUrl("FOLIO_PUBLIC_APP_ORIGIN", app);
-  const c = originUrl("FOLIO_PUBLIC_CONTENT_ORIGIN", content);
+  const a = httpUrl("FOLIO_PUBLIC_APP_ORIGIN", app);
+  const c = httpUrl("FOLIO_PUBLIC_CONTENT_ORIGIN", content);
   if (a.origin === c.origin) {
     throw new SettingError(
       `FOLIO_PUBLIC_APP_ORIGIN and FOLIO_PUBLIC_CONTENT_ORIGIN must differ, but both are ${a.origin}: ` +
@@ -179,6 +183,27 @@ function checkOrigins(app: string, content: string): void {
         "the browser refuses an http page framed in an https one",
     );
   }
+}
+
+// FOLIO_UPDATE_URL: where the update check asks for the latest release, as given (checked, not rewritten).
+function updateUrl(env: Env): string {
+  const value = text(env, "FOLIO_UPDATE_URL", DEFAULT_UPDATE_URL);
+  httpUrl("FOLIO_UPDATE_URL", value);
+  return value;
+}
+
+// FOLIO_ADMINS: the names that are admins behind a gateway, comma-separated, each a name exactly as the
+// gateway sends it. Nothing is trimmed or folded: an entry that is not a valid name is refused, so a
+// typo never leaves someone quietly without the role (or gives it to the wrong name).
+function gatewayAdmins(env: Env): string[] {
+  const raw = text(env, "FOLIO_ADMINS", "");
+  if (raw === "") return [];
+  const names = raw.split(",");
+  const bad = names.find((n) => !NAME.test(n));
+  if (bad !== undefined) {
+    throw new SettingError(`FOLIO_ADMINS is a comma-separated list of names, each matching ${NAME.source}; ${JSON.stringify(bad)} is not one`);
+  }
+  return names;
 }
 
 function chrome(env: Env, which: (cmd: string) => string | null): string | null {
@@ -259,5 +284,7 @@ export function loadConfig(env: Env, opts: { which?: (cmd: string) => string | n
     viewTokenTtlSec: integer(env, "FOLIO_VIEW_TOKEN_TTL", DEFAULT_VIEW_TOKEN_TTL_SEC, { min: 1 }),
     limits,
     cdnAllowlist: [...CDN_ALLOWLIST],
+    updateUrl: updateUrl(env),
+    gatewayAdmins: gatewayAdmins(env),
   };
 }
