@@ -11,8 +11,8 @@ import { run } from "../src/admin";
 import { createAccount, setPassword } from "../src/domain/accounts";
 import { createAgentToken } from "../src/domain/tokens";
 import {
-  CHECK_TIMEOUT_MS, UpdateError, checkIfDue, checkNow, compareVersions, currentVersion, dismiss, fetchLatest, noticeFor, parseVersion, recordUpdate,
-  setChecksEnabled, updateStatus,
+  CHECK_TIMEOUT_MS, UpdateError, checkIfDue, checkNow, clearInstalledVersion, compareVersions, currentVersion, dismiss, fetchLatest, noticeFor,
+  parseVersion, recordUpdate, setChecksEnabled, updateStatus,
 } from "../src/domain/updates";
 import { openDb } from "../src/store/db";
 import { GATEWAY, start, stop, type Running } from "./support/servers";
@@ -161,8 +161,8 @@ describe("the update state", () => {
 
   test("a new install: checks on, never checked, nothing known", () => {
     expect(updateStatus(db, "bob")).toEqual({
-      current: currentVersion(), latest: null, available: false, dismissed: false, checksEnabled: true, lastCheckedAt: null,
-      lastAttemptAt: null, lastError: null, noReleases: false, lastUpdate: null, restartNeeded: false,
+      current: currentVersion(), latest: null, state: "not_checked", available: false, dismissed: false, checksEnabled: true,
+      lastCheckedAt: null, lastAttemptAt: null, lastError: null, installedVersion: null, failure: null, lastUpdate: null,
     });
   });
 
@@ -223,7 +223,7 @@ describe("the update state", () => {
   test("404 is 'no releases yet', not an error", async () => {
     await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
     const status = await checkNow(db, URL_CFG, answering({ message: "Not Found" }, 404).fetch);
-    expect(status).toMatchObject({ noReleases: true, latest: null, available: false, lastError: null });
+    expect(status).toMatchObject({ state: "no_releases", latest: null, available: false, lastError: null });
     expect(status.lastCheckedAt).not.toBeNull();
   });
 
@@ -240,25 +240,56 @@ describe("the update state", () => {
 
     await checkNow(db, URL_CFG, answering(release(`v${currentVersion()}`)).fetch);
     expect(noticeFor(db, "alice")).toBeNull();
-    expect(updateStatus(db, "alice").available).toBe(false);
+    expect(updateStatus(db, "alice")).toMatchObject({ state: "up_to_date", available: false });
   });
 
   test("installed but not restarted: the latest is not offered again and there is no notice; a newer release is", async () => {
     await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
+    expect(updateStatus(db, "bob")).toMatchObject({ state: "available", available: true });
     recordUpdate(db, { from: currentVersion(), to: NEXT, at: NOW, error: null });
-    expect(updateStatus(db, "bob")).toMatchObject({ current: currentVersion(), available: false, restartNeeded: true, lastUpdate: { to: NEXT } });
+    expect(updateStatus(db, "bob")).toMatchObject({
+      current: currentVersion(), state: "restart_needed", installedVersion: NEXT, available: false, failure: null, lastUpdate: { to: NEXT },
+    });
     expect(noticeFor(db, "bob")).toBeNull();
 
     await checkNow(db, URL_CFG, answering(release(`v${AFTER_NEXT}`)).fetch);
-    expect(updateStatus(db, "bob")).toMatchObject({ available: true, restartNeeded: true });
+    expect(updateStatus(db, "bob")).toMatchObject({ state: "restart_needed", installedVersion: NEXT, available: true });
     expect(noticeFor(db, "bob")).toMatchObject({ version: AFTER_NEXT });
   });
 
   test("a failed install still offers the release", async () => {
     await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
     recordUpdate(db, { from: currentVersion(), to: NEXT, at: NOW, error: "bun install failed" });
-    expect(updateStatus(db, "bob")).toMatchObject({ available: true, restartNeeded: false });
+    expect(updateStatus(db, "bob")).toMatchObject({
+      state: "install_failed", available: true, installedVersion: null, failure: { to: NEXT, error: "bun install failed" },
+    });
     expect(noticeFor(db, "bob")).toMatchObject({ version: NEXT });
+  });
+
+  test("A installed, then B failed, no restart between: A still waits for the restart, and B is still offered", async () => {
+    await checkNow(db, URL_CFG, answering(release(`v${NEXT}`)).fetch);
+    recordUpdate(db, { from: currentVersion(), to: NEXT, at: NOW, error: null });
+    await checkNow(db, URL_CFG, answering(release(`v${AFTER_NEXT}`)).fetch);
+    recordUpdate(db, { from: NEXT, to: AFTER_NEXT, at: NOW, error: "bun install failed" });
+    expect(updateStatus(db, "bob")).toMatchObject({
+      state: "restart_needed", installedVersion: NEXT, available: true, failure: { to: AFTER_NEXT, error: "bun install failed" },
+      lastUpdate: { from: NEXT, to: AFTER_NEXT, error: "bun install failed" },
+    });
+    expect(noticeFor(db, "bob")).toMatchObject({ version: AFTER_NEXT });
+
+    clearInstalledVersion(db); // restarted on A: the failure to reach B still matters
+    expect(updateStatus(db, "bob")).toMatchObject({ state: "install_failed", installedVersion: null, available: true });
+  });
+
+  test("a failed install stops mattering once the running version has caught up with it", async () => {
+    // As after updating by hand to the release whose install failed, then restarting: the failure is
+    // recorded for an older version than the one running.
+    await checkNow(db, URL_CFG, answering(release(`v${currentVersion()}`)).fetch);
+    recordUpdate(db, { from: "0.0.1", to: currentVersion(), at: NOW, error: "bun install failed" });
+    expect(updateStatus(db, "bob")).toMatchObject({
+      state: "up_to_date", available: false, failure: null, lastUpdate: { to: currentVersion(), error: "bun install failed" },
+    });
+    expect(noticeFor(db, "bob")).toBeNull();
   });
 
   test("the tag is kept exactly as the release gave it; the version is X.Y.Z either way", async () => {
@@ -488,18 +519,35 @@ describe("folio-admin update", () => {
   test("status before any check, then check, then checks off and on", async () => {
     const before = await admin("update", "status");
     expect(before.code).toBe(0);
-    expect(before.out).toEqual([`current: ${currentVersion()}`, "latest: not checked yet", "last check: never", "checks: on"]);
+    expect(before.out).toEqual([
+      `current: ${currentVersion()}`, "state: not_checked (not checked yet)", "latest: none", "last check: never", "checks: on", "last update: none",
+    ]);
     expect(fake.seen).toHaveLength(0); // status never asks
 
     const checked = await admin("update", "check");
     expect(checked.code).toBe(0);
     expect(fake.seen).toHaveLength(1);
-    expect(checked.out[1]).toBe(`latest: ${NEXT} (available: https://example.com/releases/v${NEXT})`);
-    expect(checked.out[2]).toMatch(/^last check: \d{4}-\d\d-\d\dT/);
+    expect(checked.out[1]).toBe(`state: available (${NEXT} is available)`);
+    expect(checked.out[2]).toBe(`latest: ${NEXT} (offered: https://example.com/releases/v${NEXT})`);
+    expect(checked.out[3]).toMatch(/^last check: \d{4}-\d\d-\d\dT/);
 
     expect(await admin("update", "checks", "off")).toMatchObject({ code: 0, out: ["Weekly update checks are off."] });
-    expect((await admin("update", "status")).out[3]).toBe("checks: off");
+    expect((await admin("update", "status")).out[4]).toBe("checks: off");
     expect(await admin("update", "checks", "on")).toMatchObject({ code: 0, out: ["Weekly update checks are on."] });
+  });
+
+  test("status shows an install waiting for a restart, and the last update with its error", async () => {
+    await admin("update", "check");
+    const db = openDb(dir);
+    try {
+      recordUpdate(db, { from: currentVersion(), to: NEXT, at: NOW, error: null });
+      recordUpdate(db, { from: NEXT, to: AFTER_NEXT, at: NOW, error: "bun install failed" });
+    } finally {
+      db.close();
+    }
+    const status = await admin("update", "status");
+    expect(status.out[1]).toBe(`state: restart_needed (${NEXT} is installed; restart TraceFolio to finish)`);
+    expect(status.out[5]).toBe(`last update: ${NEXT} to ${AFTER_NEXT} at ${NOW.toISOString()}, failed: bun install failed`);
   });
 
   test("a failed check prints the error and exits 1; no releases is said plainly", async () => {
@@ -511,7 +559,7 @@ describe("folio-admin update", () => {
     fake.answer = { status: 404, body: { message: "Not Found" } };
     const none = await admin("update", "check");
     expect(none.code).toBe(0);
-    expect(none.out[1]).toBe("latest: no releases yet");
+    expect(none.out[1]).toBe("state: no_releases (no releases yet)");
   });
 
   test("usage errors exit 2 and touch nothing", async () => {

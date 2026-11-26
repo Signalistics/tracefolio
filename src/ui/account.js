@@ -149,16 +149,17 @@ const updates = {
 };
 let offered = null; // the version the Update button installs: the latest, as the server last said
 
-// One sentence per thing the state says, in the order an admin needs them.
+// The words for the state the server decided (updates.ts's UpdateState), with the versions and errors it
+// gave, in the order an admin needs them. No rule is decided here.
+const QUIET_STATES = { up_to_date: "Up to date.", no_releases: "No release has been published yet.", not_checked: "Not checked yet." };
+
 function stateText(s) {
   const parts = [];
-  if (s.restartNeeded && s.lastUpdate) parts.push(`TraceFolio ${s.lastUpdate.to} is installed. Restart TraceFolio to finish.`);
-  if (s.lastUpdate && s.lastUpdate.error) parts.push(`The update to ${s.lastUpdate.to} failed: ${s.lastUpdate.error}`);
+  if (s.state === "restart_needed") parts.push(`TraceFolio ${s.installedVersion} is installed. Restart TraceFolio to finish.`);
+  if (s.failure) parts.push(`The update to ${s.failure.to} failed: ${s.failure.error}`);
   if (s.lastError) parts.push(`The last check failed: ${s.lastError}`);
   if (s.available) parts.push(`TraceFolio ${s.latest.version} is available.`);
-  else if (s.latest && !s.restartNeeded) parts.push("Up to date.");
-  else if (s.noReleases) parts.push("No release has been published yet.");
-  else if (!s.lastCheckedAt) parts.push("Not checked yet.");
+  else if (QUIET_STATES[s.state]) parts.push(QUIET_STATES[s.state]);
   return parts.join(" ");
 }
 

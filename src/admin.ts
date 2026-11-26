@@ -101,16 +101,36 @@ function parseUpdate(action: string | undefined, args: string[]): UpdateCommand 
   throw new UsageError(`unknown update command: ${action ?? ""}`);
 }
 
+// The state updates.ts decided, in words; the raw name first, for scripts.
+function describeState(s: UpdateStatus): string {
+  const words: Record<UpdateStatus["state"], string> = {
+    restart_needed: `${s.installedVersion} is installed; restart TraceFolio to finish`,
+    install_failed: `the update to ${s.failure?.to} failed`,
+    available: `${s.latest?.version} is available`,
+    up_to_date: "up to date",
+    no_releases: "no releases yet",
+    not_checked: "not checked yet",
+  };
+  return `state: ${s.state} (${words[s.state]})`;
+}
+
 function describeLatest(s: UpdateStatus): string {
-  if (s.latest !== null) return `latest: ${s.latest.version} (${s.available ? "available" : "this one or older"}: ${s.latest.url})`;
-  return s.noReleases ? "latest: no releases yet" : "latest: not checked yet";
+  return s.latest === null ? "latest: none" : `latest: ${s.latest.version} (${s.available ? "offered" : "not offered"}: ${s.latest.url})`;
+}
+
+function describeLastUpdate(s: UpdateStatus): string {
+  const u = s.lastUpdate;
+  if (u === null) return "last update: none";
+  return `last update: ${u.from} to ${u.to} at ${u.at}${u.error === null ? "" : `, failed: ${u.error}`}`;
 }
 
 function printUpdateStatus(s: UpdateStatus, io: Io): void {
   io.out(`current: ${s.current}`);
+  io.out(describeState(s));
   io.out(describeLatest(s));
   io.out(`last check: ${s.lastCheckedAt ?? "never"}`);
   io.out(`checks: ${s.checksEnabled ? "on" : "off"}`);
+  io.out(describeLastUpdate(s));
   if (s.lastError !== null) io.out(`last error: ${s.lastError}`);
 }
 

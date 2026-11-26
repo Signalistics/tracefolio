@@ -7,7 +7,7 @@ import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/ac
 import { purgeTrash } from "./domain/artifacts";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
-import { checkIfDue, clearRestartNeeded } from "./domain/updates";
+import { checkIfDue, clearInstalledVersion } from "./domain/updates";
 import { appHandler } from "./http/app";
 import { closeRenderer } from "./export/render";
 import { ffmpegPath } from "./domain/video";
@@ -79,7 +79,7 @@ function stopAndExit(server: Pick<RunningServer, "stop">, code: number, hooks: P
 
 // Asked after an install. Under systemd (INVOCATION_ID is set) the process says why, stops as usual
 // once the answer has gone out, and exits 75 so it is started again: true. Otherwise it cannot restart
-// itself: false, and updates.ts's restart_needed (set by the install) stays until the next start.
+// itself: false, and updates.ts's installed version (set by the install) stays until the next start.
 export function restartForUpdate(server: Pick<RunningServer, "stop">, hooks: ProcessHooks = realProcess): (to: string) => boolean {
   return (to) => {
     if (hooks.env.INVOCATION_ID === undefined) return false;
@@ -94,7 +94,7 @@ export function startServer(cfg: Config): RunningServer {
   // made, the server does not start.
   warmPasswordCheck();
   const db = openDb(cfg.dataDir);
-  clearRestartNeeded(db); // this process runs the code on disk
+  clearInstalledVersion(db); // this process runs the code on disk
   sweepTmp(cfg.dataDir, new Date(), HOUR_MS, isExportFile); // leftovers from a crash; no export outlives the process
   const purge = () => {
     const purges = [

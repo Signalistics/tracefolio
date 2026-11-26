@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import puppeteer, { type Browser, type HTTPRequest, type Page } from "puppeteer-core";
 import { createAccount, setPassword } from "../../src/domain/accounts";
-import { checkNow, currentVersion, parseVersion, recordUpdate, updateStatus } from "../../src/domain/updates";
+import { checkNow, clearInstalledVersion, currentVersion, parseVersion, recordUpdate, updateStatus } from "../../src/domain/updates";
 import { start, stop, type Running } from "../support/servers";
 
 const WAIT_MS = 10_000;
@@ -20,6 +20,7 @@ const CURRENT = currentVersion();
 const [major] = parseVersion(CURRENT);
 const LATEST = `${major + 1}.0.0`;
 const LATER = `${major + 1}.0.1`;
+const LATEST_YET = `${major + 1}.0.2`;
 const NOTES = "Faster pages.\n<script>window.__notesRan = true</script>";
 
 let tag = `v${LATEST}`;
@@ -218,7 +219,7 @@ describe("the account page's Updates section", () => {
     expect(existsSync(join(r.dir, "update.lock"))).toBe(false);
   });
 
-  // Last: it records an install, which the test above checks has not happened.
+  // Last: these record installs, which the test above checks have not happened.
   test("installed, waiting for a restart: no notice, no Update button, and it says to restart", async () => {
     const latest = updateStatus(r.srv.db, null).latest!.version;
     recordUpdate(r.srv.db, { from: CURRENT, to: latest, at: new Date(), error: null });
@@ -230,6 +231,41 @@ describe("the account page's Updates section", () => {
       await page.goto(`${r.app}/`);
       await page.waitForFunction(() => document.getElementById("folio-signout")?.hidden === false, { timeout: WAIT_MS });
       expect(await isHidden(page, "#folio-update-notice")).toBe(true);
+    } finally {
+      await page.browserContext().close();
+    }
+  });
+
+  test("a later install fails before the restart: the first still waits for it, and the later release is offered", async () => {
+    const installed = updateStatus(r.srv.db, null).installedVersion!;
+    tag = `v${LATEST_YET}`;
+    await checkNow(r.srv.db, r.cfg);
+    recordUpdate(r.srv.db, { from: installed, to: LATEST_YET, at: new Date(), error: "bun install --frozen-lockfile failed" });
+    const page = await signedInAt("alice", "/account");
+    try {
+      await visible(page, "#folio-updates");
+      expect(await textOf(page, "#folio-updates-state")).toBe(
+        `TraceFolio ${installed} is installed. Restart TraceFolio to finish. ` +
+        `The update to ${LATEST_YET} failed: bun install --frozen-lockfile failed TraceFolio ${LATEST_YET} is available.`,
+      );
+      expect(await textOf(page, "#folio-updates-apply")).toBe(`Update to ${LATEST_YET}`);
+    } finally {
+      await page.browserContext().close();
+    }
+  });
+
+  test("a failed install no longer shows once the running version has caught up with it", async () => {
+    // As after updating by hand to the release whose install failed and restarting: the failure names
+    // the version now running.
+    clearInstalledVersion(r.srv.db);
+    tag = `v${CURRENT}`;
+    await checkNow(r.srv.db, r.cfg);
+    recordUpdate(r.srv.db, { from: "0.0.1", to: CURRENT, at: new Date(), error: "bun install --frozen-lockfile failed" });
+    const page = await signedInAt("alice", "/account");
+    try {
+      await visible(page, "#folio-updates");
+      expect(await textOf(page, "#folio-updates-state")).toBe("Up to date.");
+      expect(await isHidden(page, "#folio-updates-apply")).toBe(true);
     } finally {
       await page.browserContext().close();
     }

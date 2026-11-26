@@ -1,6 +1,6 @@
 // Installing an update: the checks before anything moves, the database copy, moving the git checkout
 // to the release tag, `bun install`, moving back when that fails, one install at a time, the route,
-// the server clearing "restart needed" when it starts, and folio-admin's `update apply`. Everything
+// the server clearing the installed version waiting for a restart when it starts, and folio-admin's `update apply`. Everything
 // runs against real git in temp folders: a bare "origin" holding tags v0.1.0 and v0.2.0, and a clone
 // at v0.1.0. Nothing reaches the network: the origin is a local path and the only dependency is a
 // local `file:` package (bun keeps no lockfile for a package with no dependencies at all).
@@ -152,14 +152,14 @@ describe("applyUpdate", () => {
     const status = updateStatus(db, null);
     expect(status.lastUpdate).toMatchObject({ from: "0.1.0", to: "0.2.0", error: null });
     expect(Date.parse(status.lastUpdate!.at)).toBeGreaterThan(Date.now() - 60_000);
-    expect(status.restartNeeded).toBe(true);
+    expect(status).toMatchObject({ state: "restart_needed", installedVersion: "0.2.0" });
   });
 
   test("when the server cannot restart itself, it says so: restarting false, restart needed", async () => {
     restartAnswer = false;
     const clone = cloneAt010(origin, root);
     expect(await apply(clone)).toMatchObject({ restarting: false });
-    expect(updateStatus(db, null).restartNeeded).toBe(true);
+    expect(updateStatus(db, null).installedVersion).toBe("0.2.0");
   });
 
   test("a detached clone moves with checkout --detach and stays detached", async () => {
@@ -254,7 +254,7 @@ describe("applyUpdate", () => {
     const status = updateStatus(db, null);
     expect(status.lastUpdate).toMatchObject({ from: "0.1.0", to: "0.2.0" });
     expect(status.lastUpdate!.error).toContain("bun install");
-    expect(status.restartNeeded).toBe(false);
+    expect(status.installedVersion).toBeNull();
   });
 
   test("one install at a time: a second call while one runs is update_running; once it ends, calls go on", async () => {
@@ -408,16 +408,17 @@ describe("the server's restart after an install", () => {
 });
 
 describe("the server's start", () => {
-  test("a fresh start runs the code on disk, so restart needed is cleared", async () => {
+  test("a fresh start runs the code on disk, so no installed version waits for a restart", async () => {
     const r = await start();
     try {
       await r.srv.stop();
       const db = openDb(r.dir);
       recordUpdate(db, { from: "0.1.0", to: "0.2.0", at: new Date(), error: null });
-      expect(updateStatus(db, null).restartNeeded).toBe(true);
+      expect(updateStatus(db, null)).toMatchObject({ state: "restart_needed", installedVersion: "0.2.0" });
       db.close();
       r.srv = startServer(r.cfg);
-      expect(updateStatus(r.srv.db, null).restartNeeded).toBe(false);
+      expect(updateStatus(r.srv.db, null)).toMatchObject({ installedVersion: null });
+      expect(updateStatus(r.srv.db, null).state).not.toBe("restart_needed");
     } finally {
       await stop(r);
     }
