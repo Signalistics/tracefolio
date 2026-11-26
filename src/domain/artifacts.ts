@@ -587,7 +587,7 @@ export function restoreArtifact(db: Database, id: string): void {
 }
 
 // Deletes artifacts trashed more than 30 days before `now`, then every blob nothing refers to.
-// A blob is kept while any remaining version, asset (or its poster) or CDN cache entry names it,
+// A blob is kept while any remaining version (its files or its thumbnail), asset (or its poster) or CDN cache entry names it,
 // or while a publish in this process is still committing it. Unreferenced blobs younger than a day
 // are kept too, so a publish that died mid-way is collected on a later run, not under its feet.
 export function purgeTrash(db: Database, cfg: Config, now: Date): { artifacts: number; blobs: number } {
@@ -600,6 +600,7 @@ export function purgeTrash(db: Database, cfg: Config, now: Date): { artifacts: n
     for (const row of db.query(sql).all() as { sha: string | null }[]) if (row.sha) referenced.add(row.sha);
   };
   collect("SELECT DISTINCT json_extract(j.value, '$.sha') AS sha FROM versions v, json_each(v.manifest) j");
+  collect("SELECT thumb_sha AS sha FROM versions");
   collect("SELECT sha FROM assets");
   collect("SELECT poster_sha AS sha FROM assets");
   collect("SELECT sha FROM cdn_cache");

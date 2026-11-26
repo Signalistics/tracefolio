@@ -41,6 +41,12 @@ const MIGRATIONS: string[] = [
     last_update_error TEXT, installed_version TEXT);
   INSERT INTO update_state (id) VALUES (1);
   CREATE TABLE update_dismissals (name TEXT PRIMARY KEY, version TEXT NOT NULL);`,
+  // 11: a version's gallery thumbnail: the blob (WebP) and where it came from (image or page). A render that failed records when, under which TraceFolio version (it is retried only under another), and why.
+  `ALTER TABLE versions ADD COLUMN thumb_sha TEXT;
+  ALTER TABLE versions ADD COLUMN thumb_source TEXT;
+  ALTER TABLE versions ADD COLUMN thumb_failed_at TEXT;
+  ALTER TABLE versions ADD COLUMN thumb_failed_by TEXT;
+  ALTER TABLE versions ADD COLUMN thumb_error TEXT;`,
 ];
 
 const BUSY_MS = 5000;
