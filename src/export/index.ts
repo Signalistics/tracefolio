@@ -22,7 +22,7 @@ export type ExportResult = { file: BunFile; contentType: string; filename: strin
 type Built = { body: Uint8Array | string; contentType: string; filename: string };
 
 // A link lives for the render, which is minted once it has its place in the queue and is capped at 20 s.
-const RENDER_LINK_TTL_SEC = 120;
+export const RENDER_LINK_TTL_SEC = 120;
 const MAX_SLUG = 60;
 
 // Lower-case ASCII letters, digits and hyphens: safe in a header and in any file system.
