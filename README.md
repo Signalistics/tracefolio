@@ -23,7 +23,7 @@ Markdown exports, and ffmpeg for video posters; without them the rest works.
 ```
 git clone https://github.com/Signalistics/tracefolio.git
 cd tracefolio
-bun install
+bun install --frozen-lockfile
 bun run start
 ```
 
@@ -87,12 +87,25 @@ The command, its settings and its files are named `folio` (`folio`, `folio-admin
 
 ## What TraceFolio sends out
 
-One request, about once a week: a `GET` to the latest-release address on GitHub
-(`FOLIO_UPDATE_URL`), with the header `User-Agent: TraceFolio`, no token and nothing about your
-install, its pages or its people. If a newer release is out, admins see a notice; nothing is
-installed unless an admin says so. To turn the check off, clear the weekly switch in the Updates
-section of the account page, or run `folio-admin update checks off`. See
-[Updating](docs/install.md#updating).
+The server makes requests of its own in these cases, and no others:
+
+- **When a page is published, the CDN files it uses.** A page must load nothing from the internet
+  when it is viewed, so the scripts, stylesheets, fonts and import maps it references on a few public
+  CDNs (`cdnjs.cloudflare.com`, `cdn.jsdelivr.net/npm/`, `unpkg.com`, `cdn.tailwindcss.com`,
+  `code.jquery.com`, `fonts.googleapis.com`, `fonts.gstatic.com`) are fetched at publish and stored
+  with it. Each is a plain `GET` for that file, with Bun's default `User-Agent` and nothing about the
+  page or who published it. A file already fetched for an earlier page is not fetched again. See
+  [Limits](docs/README.md#limits) for what is and is not copied.
+- **About once a week, the release check.** One `GET` to the latest-release address on GitHub
+  (`FOLIO_UPDATE_URL`), with the header `User-Agent: TraceFolio`, no token and nothing about your
+  install, its pages or its people. A check that fails is tried again a day later. An admin can also
+  ask at once with **Check now** on the account page or `folio-admin update check`. If a newer
+  release is out, admins see a notice. To turn the weekly check off, clear the weekly switch in the
+  Updates section of the account page, or run `folio-admin update checks off`; **Check now** still
+  works.
+- **When an admin installs an update**, and only then: git fetches the release from the clone's
+  `origin`, and `bun install --frozen-lockfile` fetches the packages its `bun.lock` names. Nothing
+  is installed unless an admin says so. See [Updating](docs/install.md#updating).
 
 ## Documentation
 

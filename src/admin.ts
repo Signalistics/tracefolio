@@ -141,7 +141,7 @@ async function runUpdate(db: Database, cfg: Config, cmd: UpdateCommand, io: Io):
     const done = await applyUpdate(db, cfg, { dir: installDir(), version: cmd.version, bun: process.execPath, restart: () => false });
     io.out(`Updated from ${done.from} to ${done.to}.`);
     io.out(`Database copy: ${done.backup}`);
-    io.out("restart TraceFolio to finish");
+    io.out("restart TraceFolio soon to finish: until then its pages mix the old version with the new one");
     return 0;
   }
   if (cmd.action === "checks") {

@@ -223,7 +223,7 @@ updates.weekly.addEventListener("change", async () => {
 updates.apply.addEventListener("click", () => {
   clearUpdateMessages();
   updates.confirmText.textContent = `Install TraceFolio ${offered}? A copy of the database is made first, then TraceFolio is updated. ` +
-    "It restarts itself when run by systemd; otherwise restart it to finish.";
+    "It restarts itself when started by systemd; otherwise restart it soon after.";
   updates.confirmGo.textContent = `Install ${offered}`;
   updates.confirm.hidden = false;
   updates.confirmGo.focus();
@@ -242,7 +242,9 @@ updates.confirmGo.addEventListener("click", async () => {
     const done = await api("/api/updates/apply", { method: "POST", body: { version } });
     updates.confirm.hidden = true;
     updates.apply.hidden = true;
-    const next = done.restarting ? "TraceFolio is restarting; reload this page in a moment." : "Restart TraceFolio to finish.";
+    const next = done.restarting
+      ? "TraceFolio is restarting; reload this page in a moment."
+      : "Restart TraceFolio soon to finish: until then its pages mix the old version with the new one.";
     show(updates.result, `Updated from ${done.from} to ${done.to}. The database copy is ${done.backup}. ${next}`);
   } catch (err) {
     updates.confirm.hidden = true;

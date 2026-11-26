@@ -2,8 +2,8 @@
 // (only the latest one updates.ts stored, by the tag exactly as the release gave it), after a copy of
 // the database, then installs its dependencies; when that fails it moves back and installs the old
 // ones. One install at a time, across processes (the server and folio-admin): a lock file in the data
-// folder. Whether the process can restart itself is the
-// caller's (the server knows if systemd will start it again); the outcome is recorded in updates.ts.
+// folder. Whether the process can restart itself is the caller's (the server knows if systemd will
+// start it again); the outcome is recorded in updates.ts.
 import type { Database } from "bun:sqlite";
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";

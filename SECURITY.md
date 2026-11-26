@@ -78,8 +78,11 @@ version.
 
 - **The check.** About once a week TraceFolio sends one `GET` to `FOLIO_UPDATE_URL` (by default
   GitHub's latest-release address for this repo) with `User-Agent: TraceFolio`, no token and
-  nothing about the install. Admins can turn it off. The release notes it gets back are shown as
-  plain text, never as HTML, and the release link is used only if it is `http` or `https`.
+  nothing about the install. A check that fails is tried again a day later, and an admin can ask at
+  once with **Check now**. Admins can turn the weekly check off. The release notes it gets back are
+  shown as plain text, never as HTML, and the release link is used only if it is `http` or `https`.
+  Publishing a page also fetches the CDN files it uses; the README's "What TraceFolio sends out"
+  lists every request the server makes.
 - **Installing is never automatic.** Only an admin installs, from the account page (after a second
   confirm) or with `folio-admin update apply <version>`, and only the exact version last seen as
   the latest. Agent tokens cannot. With built-in sign-in, admins are the accounts with the admin

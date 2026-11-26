@@ -19,7 +19,7 @@ behind a TLS proxy, backups and updates. The commands, settings and files are na
 ```
 git clone https://github.com/Signalistics/tracefolio.git
 cd tracefolio
-bun install
+bun install --frozen-lockfile
 bun run start
 ```
 
@@ -344,8 +344,18 @@ Installing works on a git clone, set up as in [First start](#first-start). Trace
 says why (usually with the commands to run by hand), unless:
 
 - the install folder is a git clone, with no changes to tracked files (`git status`);
+- the install folder, `.git` included, is owned by the user TraceFolio runs as (the `User=` of
+  `folio.service`). A clone made by root, such as `/srv/folio`, is refused: git answers "detected
+  dubious ownership", and TraceFolio says the folder is not a git checkout and quotes git. Give the
+  folder to that user once: `sudo chown -R <user>: <folio dir>`;
 - `git` is on the `PATH` of the user TraceFolio runs as;
-- `origin` has the release's tag, and the tag comes after the commit checked out (a fast-forward).
+- the clone has an `origin` remote, `origin` has the release's tag, and the tag comes after the
+  commit checked out (a fast-forward). With an `ssh` origin, git must not need a passphrase: it is
+  never asked for one, so the fetch fails instead.
+
+Run `folio-admin update apply` as that same user too, for example with `sudo -u <user>`. Run as
+anyone else, it leaves `<data>/backups/` and `<data>/update.lock` owned by them, and the moved
+clone's files too.
 
 It also refuses when the clone is already at the release's commit. There is nothing to do by hand
 then; if TraceFolio still shows the old version, restart it.
@@ -354,19 +364,24 @@ Then it:
 
 1. copies the database to `<data>/backups/folio-<old version>-<UTC time>.db` (readable only by the
    service user);
-2. fetches the tag from `origin` and moves to it (`git merge --ff-only` on a branch,
-   `git checkout --detach` when no branch is checked out);
+2. fetches the tag from `origin` (git keeps it as a local tag) and moves to it
+   (`git merge --ff-only` on a branch, `git checkout --detach` when no branch is checked out);
 3. runs `bun install --frozen-lockfile`. If that fails, it moves back, installs the old
    dependencies again and reports what failed; nothing restarts.
-4. restarts. Under systemd it exits with code 75, and the unit's `Restart=on-failure` starts the new
-   version (keep that line in `folio.service`). Otherwise, and after `folio-admin update apply`,
-   it says "restart TraceFolio to finish": restart it yourself.
+4. restarts. When systemd started it (the unit's `ExecStart` runs `bun` itself, as in
+   `examples/folio.service`, not through a shell script), it exits with code 75, and the unit's
+   `Restart=on-failure` starts the new version (keep that line in `folio.service`). Otherwise, and
+   after `folio-admin update apply`, it says "restart TraceFolio to finish": restart it yourself,
+   soon. Until then the running server sends each page's HTML as it read it at start, but the
+   scripts and styles it reads from disk are already the new version's, so pages can misbehave.
 
 Database changes are applied when the new version starts. One install runs at a time. The copy
 from step 1 is the way back. To return to the old version:
 
 1. Stop TraceFolio.
-2. In the install folder, check out the old tag and run `bun install --frozen-lockfile`.
+2. In the install folder: `git fetch origin tag <old tag>` (needed when git has no local copy of
+   that tag, as in a clone made before it was tagged; harmless otherwise), then
+   `git checkout --detach <old tag>`, then `bun install --frozen-lockfile`.
 3. In the data folder, remove `folio.db-wal` and `folio.db-shm` if they are there, then put the copy
    back as `folio.db` (keep its mode 600).
 4. Start TraceFolio.
