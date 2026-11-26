@@ -26,6 +26,7 @@ import { isPinned, pin, unpin } from "../domain/pins";
 import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
+import { currentThumbs, thumbOf } from "../domain/thumbnails";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
 import { applyUpdate } from "../domain/selfupdate";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
@@ -33,6 +34,7 @@ import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
 import { FORMATS, PAPERS, exportArtifact, type Format, type Paper } from "../export";
 import { importBundle } from "../export/bundle";
+import type { ThumbnailMaker } from "../export/thumbnail";
 import { blobPath, hasBlob } from "../store/blobs";
 import { HttpError, NOT_FOUND_MESSAGE, toResponse } from "./errors";
 import { eventStream } from "./events";
@@ -305,8 +307,10 @@ function noContent(headers: Record<string, string> = {}): Response {
 
 // `restartForUpdate` is asked once an update is installed, after which the response still goes out;
 // it says whether the process restarts (the server's, which knows if systemd will start it again).
+// `thumbnails` is the server's background maker: woken by each new version, asked whether it can work.
 export function appHandler(
   db: Database, cfg: Config, restartForUpdate: (to: string) => boolean = () => false,
+  thumbnails: Pick<ThumbnailMaker, "wake" | "available"> = { wake() {}, available: () => false },
 ): (req: Request, server: AddressSource) => Promise<Response> {
   const ui = uiPages(cfg);
   const builtin = cfg.auth === "builtin";
@@ -509,6 +513,7 @@ export function appHandler(
     const { id, version } = await createArtifact(db, cfg, {
       owner: actingUser(viewer), author: actor(viewer), page: upload.page, files: upload.files, type: upload.type, ...upload.details,
     });
+    thumbnails.wake();
     return json({ id, version, url: `${cfg.publicAppOrigin}/a/${id}` }, 201);
   };
 
@@ -518,6 +523,7 @@ export function appHandler(
     }
     requireBoundedBody(req);
     const { id } = await importBundle(db, cfg, actingUser(viewer), actor(viewer), await req.bytes());
+    thumbnails.wake();
     return json({ id, version: 1, url: `${cfg.publicAppOrigin}/a/${id}` }, 201);
   };
 
@@ -531,7 +537,16 @@ export function appHandler(
       limit,
       cursor: url.searchParams.get("cursor") ?? undefined,
     });
-    return json({ items: items.map((a) => ({ ...a, url: `${cfg.publicAppOrigin}/a/${a.id}` })), next });
+    const thumbs = currentThumbs(db, items.map((a) => a.id));
+    const thumbnail = (id: string) => {
+      const n = thumbs.get(id);
+      return n === undefined ? null : `/api/artifacts/${id}/thumbnail/${n}`;
+    };
+    return json({
+      items: items.map((a) => ({ ...a, url: `${cfg.publicAppOrigin}/a/${a.id}`, thumbnail: thumbnail(a.id) })),
+      next,
+      thumbnails: thumbnails.available(),
+    });
   };
 
   const show = (url: URL, id: string, viewer: Viewer): Response => {
@@ -558,6 +573,7 @@ export function appHandler(
       author: actor(viewer), baseVersion: upload.baseVersion, page: upload.page, files: upload.files,
       remove: upload.remove, ifMatch: upload.ifMatch, strict: upload.strict, ...upload.details,
     });
+    thumbnails.wake();
     return json({ ...result, url: `${cfg.publicAppOrigin}/a/${id}` });
   };
 
@@ -664,6 +680,20 @@ export function appHandler(
     res.headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
     res.headers.set("Cache-Control", "private, no-cache");
     return res;
+  };
+
+  // Folio's own picture of a version, so the URL (which names the version) never changes what it serves.
+  const thumbnailRoute = (id: string, n: number, viewer: Viewer): Response => {
+    requireLevel(db, viewer, id, "view");
+    const thumb = thumbOf(db, id, n);
+    if (thumb === null || !hasBlob(cfg.dataDir, thumb.sha)) throw notFound();
+    return new Response(Bun.file(blobPath(cfg.dataDir, thumb.sha)), {
+      headers: {
+        "Content-Type": "image/webp",
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   };
 
   const assetJson = (a: AssetRow) => ({
@@ -807,6 +837,10 @@ export function appHandler(
     if (rest.startsWith("files/")) {
       const filePath = rest.slice("files/".length);
       return byMethod(req, { GET: () => file(req, url, id, filePath, viewer) });
+    }
+    const thumbVersion = /^thumbnail\/([1-9]\d{0,8})$/.exec(rest)?.[1];
+    if (thumbVersion !== undefined) {
+      return byMethod(req, { GET: () => thumbnailRoute(id, Number(thumbVersion), viewer) });
     }
     const assetId = /^assets\/([0-9a-f]{32})$/.exec(rest)?.[1];
     if (assetId !== undefined) {

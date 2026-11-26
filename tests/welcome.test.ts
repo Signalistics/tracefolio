@@ -9,10 +9,9 @@ import { anyAdmin, checkPassword, createAccount, getAccount, issueLink, listAcco
 import { sessionUser } from "../src/domain/signins";
 import { createAgentToken } from "../src/domain/tokens";
 import { loadConfig } from "../src/config";
-import { startServer } from "../src/server";
 import { openDb } from "../src/store/db";
 import { withoutFolioNames } from "./support/cli-env";
-import { GATEWAY, freePort, start, startupOutput, stop, type Running } from "./support/servers";
+import { GATEWAY, freePort, start, startQuietServer, startupOutput, stop, type Running } from "./support/servers";
 
 setDefaultTimeout(30_000);
 
@@ -330,7 +329,7 @@ describe("the setup link a starting server issues", () => {
     const r = await fresh();
     const first = setupToken(r);
     await r.srv.stop();
-    const again = startServer(r.cfg); // same data, still no admin
+    const again = startQuietServer(r.cfg); // same data, still no admin
     try {
       expect(again.setupLink).not.toBeNull();
       expect(tokenOf(again.setupLink!)).not.toBe(first);
@@ -339,7 +338,7 @@ describe("the setup link a starting server issues", () => {
     } finally {
       await again.stop();
     }
-    const last = startServer(r.cfg);
+    const last = startQuietServer(r.cfg);
     try {
       expect(last.setupLink).toBeNull();
     } finally {
@@ -373,7 +372,7 @@ describe("the setup link a starting server issues", () => {
     const dir = await mkdtemp(join(tmpdir(), "folio-welcome-gw-"));
     try {
       const cfg = loadConfig({ FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "k", FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: dir, FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0" });
-      const srv = startServer(cfg);
+      const srv = startQuietServer(cfg);
       try {
         expect(srv.setupLink).toBeNull();
         expect(srv.db.query("SELECT count(*) AS n FROM account_links").get()).toEqual({ n: 0 });

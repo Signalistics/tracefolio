@@ -3,17 +3,26 @@
 // window. If the page shows a good picture that Folio stores for it, that picture is scaled to cover
 // the thumbnail; otherwise the top of the page, as laid out in that window, is the thumbnail. Which
 // picture is good, and the thumbnail's size, are the rule's (domain/thumbnails.ts), not decided here.
+// startThumbnails is the background maker: it draws every current version that still wants one, one
+// at a time, in the export queue.
 import type { Database } from "bun:sqlite";
 import type { Page } from "puppeteer-core";
 import type { Config } from "../config";
 import { getArtifact, getVersion, NotFoundError } from "../domain/artifacts";
 import { baseType } from "../domain/mediatype";
-import { THUMB_HEIGHT, THUMB_WIDTH, rankImages, type ImageCandidate, type ThumbSource } from "../domain/thumbnails";
+import {
+  THUMB_HEIGHT, THUMB_WIDTH, nextPendingThumb, rankImages, recordThumb, recordThumbFailure, stillCurrent,
+  type ImageCandidate, type PendingThumb, type ThumbSource,
+} from "../domain/thumbnails";
+import { currentVersion } from "../domain/updates";
+import { putBlob } from "../store/blobs";
+import { ExportBusyError, enterExportQueue } from "./queue";
 import { renderLink } from "./renderlink";
-import { renderPage, showVideoPosters } from "./render";
+import { RenderFailedError, renderPage, rendererAvailable, showVideoPosters } from "./render";
 import { exportReader, type ExportReader } from "./stored";
 
 const WEBP_QUALITY = 80;
+const BUSY_RETRY_MS = 60_000; // the export queue was full: people's exports go first
 const WEBP = { type: "webp", quality: WEBP_QUALITY } as const;
 
 // Runs in the page: its visible pictures (an <img>, or a <video>'s poster) in document order, as the
@@ -92,4 +101,95 @@ export async function makeThumbnail(
     if (covered !== null) return { bytes: covered, source: "image" as const };
     return { bytes: await page.screenshot(WEBP), source: "page" as const };
   }, undefined, { width: THUMB_WIDTH, height: THUMB_HEIGHT });
+}
+
+export type ThumbnailMaker = {
+  wake(): void; // there may be a new version to draw
+  available(): boolean; // whether this install can draw thumbnails now
+  stop(): Promise<void>; // ends after the render in progress, if any; wake() does nothing after it
+  idle(): Promise<void>; // resolves once the maker is not working (nothing pending, or it cannot)
+};
+
+// Starts the backfill at once. A render that failed because of the page is recorded against `running`
+// (this TraceFolio version), so it is tried again only under another one. Nothing else is recorded:
+// a browser that will not start, the server stopping, a full queue, a version that is no longer the
+// current one (replaced, trashed or gone).
+export function startThumbnails(db: Database, cfg: Config, running: string = currentVersion()): ThumbnailMaker {
+  const available = () => rendererAvailable(cfg);
+  let stopping = false;
+  let loop: Promise<void> | null = null;
+  let wokenWhileRunning = false;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+
+  const makeOne = async ({ artifactId, version }: PendingThumb): Promise<void> => {
+    try {
+      const { bytes, source } = await makeThumbnail(db, cfg, artifactId, version);
+      const { sha } = await putBlob(cfg.dataDir, bytes);
+      // Even if a newer version arrived meanwhile: this picture is still right for this version.
+      recordThumb(db, artifactId, version, sha, source);
+    } catch (err) {
+      if (!(err instanceof RenderFailedError)) throw err;
+      if (!stopping && stillCurrent(db, artifactId, version)) recordThumbFailure(db, artifactId, version, running, err.message, new Date());
+    }
+  };
+
+  // One render at a time until nothing is pending. Returns early when the queue is full (and comes
+  // back later) or the maker is stopping; throws on anything unexpected.
+  const run = async (): Promise<void> => {
+    while (!stopping && available()) {
+      const next = nextPendingThumb(db, running);
+      if (next === null) return;
+      let leave: () => void;
+      try {
+        leave = await enterExportQueue();
+      } catch (err) {
+        if (!(err instanceof ExportBusyError)) throw err;
+        retry = setTimeout(wake, BUSY_RETRY_MS);
+        retry.unref();
+        return;
+      }
+      try {
+        if (stopping) return;
+        await makeOne(next);
+      } finally {
+        leave();
+      }
+    }
+  };
+
+  // An unexpected error stops the maker until the next wake (a browser that would not start has
+  // already turned available() off, so that wake does nothing until a launch works).
+  function wake(): void {
+    if (stopping) return;
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
+    if (loop !== null) {
+      wokenWhileRunning = true;
+      return;
+    }
+    wokenWhileRunning = false;
+    loop = run()
+      .catch((err) => console.error("thumbnail failed:", err instanceof Error ? err.message : err))
+      .finally(() => {
+        loop = null;
+        if (wokenWhileRunning) wake();
+      });
+  }
+
+  const idle = async (): Promise<void> => {
+    while (loop !== null) await loop;
+  };
+
+  wake();
+  return {
+    wake,
+    available,
+    idle,
+    stop: () => {
+      stopping = true;
+      if (retry !== null) clearTimeout(retry);
+      retry = null;
+      return idle();
+    },
+  };
 }

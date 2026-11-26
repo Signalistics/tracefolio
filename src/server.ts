@@ -1,6 +1,6 @@
 // Entry point: opens the database, serves the app port and the content port on loopback (a reverse
-// proxy is what faces the network), keeps the data dir tidy, checks for updates, and restarts after
-// installing one when systemd will start it again.
+// proxy is what faces the network), keeps the data dir tidy, makes gallery thumbnails in the
+// background, checks for updates, and restarts after installing one when systemd will start it again.
 import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import { purgeSessions } from "./domain/storage";
 import { checkIfDue, clearInstalledVersion, currentVersion } from "./domain/updates";
 import { appHandler } from "./http/app";
 import { closeRenderer } from "./export/render";
+import { startThumbnails, type ThumbnailMaker } from "./export/thumbnail";
 import { ffmpegPath } from "./domain/video";
 import { isExportFile } from "./export/spool";
 import { contentHandler } from "./http/content";
@@ -33,6 +34,7 @@ export type RunningServer = {
   // Builtin mode with no admin yet: the link that makes the first one, new at every start (a new setup
   // link voids the older ones). Null otherwise. The caller shows it; this module never logs it.
   setupLink: string | null;
+  thumbnails: ThumbnailMaker;
   stop: () => Promise<void>;
 };
 
@@ -133,12 +135,14 @@ export function startServer(cfg: Config): RunningServer {
   const timer = setInterval(purge, DAY_MS);
   timer.unref();
 
+  const thumbnails = startThumbnails(db, cfg);
+
   const app = Bun.serve({
     hostname: "127.0.0.1",
     port: cfg.appPort,
     idleTimeout: MAX_IDLE_SECONDS,
     maxRequestBodySize: cfg.limits.videoBytes + BODY_SLACK_BYTES,
-    fetch: appHandler(db, cfg, (to) => restart(to)),
+    fetch: appHandler(db, cfg, (to) => restart(to), thumbnails),
   });
   const content = Bun.serve({
     hostname: "127.0.0.1",
@@ -157,15 +161,16 @@ export function startServer(cfg: Config): RunningServer {
     app,
     content,
     setupLink,
-    // Stops taking requests at once, then ends the update check, closes Chrome, then the database. Safe
-    // to call twice.
+    thumbnails,
+    // Stops taking requests at once, then ends the update check and the thumbnail in progress, closes
+    // Chrome, then the database. Safe to call twice.
     stop: () => {
       if (stopping === null) {
         clearInterval(timer);
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = checksStopped.then(closeRenderer).finally(() => db.close());
+        stopping = Promise.all([checksStopped, thumbnails.stop()]).then(closeRenderer).finally(() => db.close());
       }
       return stopping;
     },

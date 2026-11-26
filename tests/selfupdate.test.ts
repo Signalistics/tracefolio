@@ -15,9 +15,9 @@ import { appHandler } from "../src/http/app";
 import { createAgentToken } from "../src/domain/tokens";
 import { LOCK_STALE_MS, applyUpdate, gitEnv, preflight } from "../src/domain/selfupdate";
 import { UpdateError, installDir, recordUpdate, updateStatus, type UpdateErrorCode } from "../src/domain/updates";
-import { parentIsSystemd, restartForUpdate, startServer } from "../src/server";
+import { parentIsSystemd, restartForUpdate } from "../src/server";
 import { openDb } from "../src/store/db";
-import { GATEWAY, start, stop, type Running } from "./support/servers";
+import { GATEWAY, start, startQuietServer, stop, type Running } from "./support/servers";
 
 setDefaultTimeout(60_000);
 
@@ -514,7 +514,7 @@ describe("the server's start", () => {
       recordUpdate(db, { from: "0.1.0", to: "0.2.0", at: new Date(), error: null });
       expect(updateStatus(db, null)).toMatchObject({ state: "restart_needed", installedVersion: "0.2.0" });
       db.close();
-      r.srv = startServer(r.cfg);
+      r.srv = startQuietServer(r.cfg);
       expect(updateStatus(r.srv.db, null)).toMatchObject({ installedVersion: null });
       expect(updateStatus(r.srv.db, null).state).not.toBe("restart_needed");
     } finally {

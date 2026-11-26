@@ -6,7 +6,8 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config";
 import { createAgentToken } from "../src/domain/tokens";
-import { startServer, type RunningServer } from "../src/server";
+import type { RunningServer } from "../src/server";
+import { startQuietServer } from "./support/servers";
 
 let dir: string;
 let cfg: Config;
@@ -21,7 +22,7 @@ beforeEach(async () => {
     FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key", FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: dir,
     FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0",
   });
-  srv = startServer(cfg);
+  srv = startQuietServer(cfg);
   base = `http://127.0.0.1:${srv.app.port}`;
   contentBase = `http://127.0.0.1:${srv.content.port}`;
   agent = createAgentToken(srv.db, "bot", "bob");
@@ -290,7 +291,7 @@ describe("publishing", () => {
       FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0", FOLIO_LIMIT_PAGE_BYTES: "10",
     });
     srv.stop();
-    srv = startServer(small);
+    srv = startQuietServer(small);
     base = `http://127.0.0.1:${srv.app.port}`;
     const res = await send("POST", "/api/artifacts", bob, upload({ page: "<p>way more than ten bytes</p>" }));
     expect((await errorOf(res, 400)).code).toBe("page_too_large");
@@ -381,7 +382,7 @@ describe("publishing", () => {
       FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0", FOLIO_LIMIT_FILES_PER_VERSION: "2",
     });
     srv.stop();
-    srv = startServer(small);
+    srv = startQuietServer(small);
     base = `http://127.0.0.1:${srv.app.port}`;
     const err = await errorOf(await send("POST", "/api/artifacts", bob, upload({ page: "<p>x</p>" }, { "a.txt": "a", "b.txt": "b" })), 400);
     expect(err).toMatchObject({ code: "too_many_files", max: 2 });
@@ -547,7 +548,7 @@ describe("server start", () => {
     const twoHoursAgo = new Date(Date.now() - 2 * 3_600_000);
     utimesSync(join(tmp, "old"), twoHoursAgo, twoHoursAgo);
 
-    srv = startServer(cfg);
+    srv = startQuietServer(cfg);
     expect(existsSync(join(tmp, "old"))).toBe(false);
     expect(existsSync(join(tmp, "young"))).toBe(true);
   });
