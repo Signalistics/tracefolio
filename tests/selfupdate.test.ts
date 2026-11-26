@@ -7,15 +7,15 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { run } from "../src/admin";
 import { appHandler } from "../src/http/app";
 import { createAgentToken } from "../src/domain/tokens";
-import { LOCK_STALE_MS, applyUpdate, preflight } from "../src/domain/selfupdate";
+import { LOCK_STALE_MS, applyUpdate, gitEnv, preflight } from "../src/domain/selfupdate";
 import { UpdateError, installDir, recordUpdate, updateStatus, type UpdateErrorCode } from "../src/domain/updates";
-import { restartForUpdate, startServer } from "../src/server";
+import { parentIsSystemd, restartForUpdate, startServer } from "../src/server";
 import { openDb } from "../src/store/db";
 import { GATEWAY, start, stop, type Running } from "./support/servers";
 
@@ -162,6 +162,13 @@ describe("applyUpdate", () => {
     expect(updateStatus(db, null).installedVersion).toBe("0.2.0");
   });
 
+  test("the release tag is fetched as a local tag, so the rollback steps can check out tags later", async () => {
+    const clone = cloneAt010(origin, root);
+    git(clone, "tag", "-d", "v0.2.0"); // as in a clone made before v0.2.0 was tagged
+    await apply(clone);
+    expect(commitOf(clone, "refs/tags/v0.2.0")).toBe(head(clone));
+  });
+
   test("a detached clone moves with checkout --detach and stays detached", async () => {
     const clone = cloneAt010(origin, root);
     git(clone, "checkout", "-q", "--detach", "v0.1.0");
@@ -206,10 +213,19 @@ describe("applyUpdate", () => {
     await expectRefused(clone, "not_fast_forward");
   });
 
-  test("a folder that is not a git checkout, or only a folder inside one: not_git", async () => {
-    await expectRefused(await mkdtemp(join(root, "plain-")), "not_git");
+  test("a folder that is not a git checkout, or only a folder inside one: not_git, with git's own words", async () => {
+    const plain = await expectRefused(await mkdtemp(join(root, "plain-")), "not_git");
+    expect(plain.message).toContain("not a git repository"); // git's stderr, as "dubious ownership" would be
     const clone = cloneAt010(origin, root);
-    await expectRefused(join(clone, "dep"), "not_git");
+    const inside = await expectRefused(join(clone, "dep"), "not_git");
+    expect(inside.message).toContain(`inside the one at ${clone}`);
+  });
+
+  test("a clone with no origin remote: no_origin, said plainly", async () => {
+    const clone = cloneAt010(origin, root);
+    git(clone, "remote", "remove", "origin");
+    const err = await expectRefused(clone, "no_origin");
+    expect(err.message).toContain("this checkout has no origin remote");
   });
 
   test("no git on the PATH: no_git", async () => {
@@ -322,11 +338,74 @@ describe("applyUpdate", () => {
     }
   });
 
+  test("a lock naming this process, which is not installing, was left by an earlier process with the same pid: taken over", async () => {
+    await writeLock(process.pid, new Date());
+    const clone = cloneAt010(origin, root);
+    await apply(clone);
+    expect(head(clone)).toBe(commitOf(clone, "v0.2.0"));
+    expect(existsSync(lockFile())).toBe(false);
+  });
+
   test("preflight answers ok, or the reason and its code", async () => {
     const clone = cloneAt010(origin, root);
     expect(await preflight(clone, "v0.2.0")).toMatchObject({ ok: true });
     expect(await preflight(clone, "v0.3.0")).toMatchObject({ ok: false, code: "tag_missing" });
     expect(head(clone)).toBe(commitOf(clone, "v0.1.0"));
+  });
+});
+
+describe("git never prompts", () => {
+  test("gitEnv: no terminal prompt, ssh in batch mode, unless the person chose their own ssh command", () => {
+    expect(gitEnv({ PATH: "/bin" }, false)).toEqual({ PATH: "/bin", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" });
+    expect(gitEnv({ GIT_SSH_COMMAND: "ssh -i key" }, false)).toEqual({ GIT_SSH_COMMAND: "ssh -i key", GIT_TERMINAL_PROMPT: "0" });
+    expect(gitEnv({ GIT_SSH: "/usr/bin/plink" }, false)).toEqual({ GIT_SSH: "/usr/bin/plink", GIT_TERMINAL_PROMPT: "0" });
+    expect(gitEnv({}, true)).toEqual({ GIT_TERMINAL_PROMPT: "0" });
+  });
+
+  // A stand-in `ssh` on the PATH records how it was called and fails, so nothing reaches the network.
+  async function withFakeSsh(run: (log: string, ssh: string) => Promise<void>): Promise<void> {
+    const bin = await mkdtemp(join(root, "bin-"));
+    const log = join(bin, "ssh.log");
+    const ssh = join(bin, "ssh");
+    await writeFile(ssh, `#!/bin/sh\necho "$@" >> '${log}'\nexit 255\n`);
+    await chmod(ssh, 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      await run(log, ssh);
+    } finally {
+      process.env.PATH = path;
+    }
+  }
+  // The runner's own ssh settings would be kept, so they are set aside here.
+  const saved = { GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND, GIT_SSH: process.env.GIT_SSH };
+  beforeEach(() => {
+    delete process.env.GIT_SSH_COMMAND;
+    delete process.env.GIT_SSH;
+  });
+  afterEach(() => {
+    for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
+  });
+
+  test("an ssh origin is asked in batch mode", async () => {
+    await withFakeSsh(async (log) => {
+      const clone = cloneAt010(origin, root);
+      git(clone, "remote", "set-url", "origin", "ssh://git@example.invalid/tracefolio.git");
+      expect(await preflight(clone, "v0.2.0")).toMatchObject({ ok: false, code: "fetch_failed" });
+      expect(await readFile(log, "utf8")).toContain("-o BatchMode=yes");
+    });
+  });
+
+  test("core.sshCommand set in the clone is kept", async () => {
+    await withFakeSsh(async (log, ssh) => {
+      const clone = cloneAt010(origin, root);
+      git(clone, "remote", "set-url", "origin", "ssh://git@example.invalid/tracefolio.git");
+      git(clone, "config", "core.sshCommand", `${ssh} -o Mine=yes`);
+      expect(await preflight(clone, "v0.2.0")).toMatchObject({ ok: false, code: "fetch_failed" });
+      const called = await readFile(log, "utf8");
+      expect(called).toContain("-o Mine=yes");
+      expect(called).not.toContain("BatchMode");
+    });
   });
 });
 
@@ -375,9 +454,9 @@ describe("POST /api/updates/apply", () => {
 });
 
 describe("the server's restart after an install", () => {
-  function fakeProcess(env: Record<string, string | undefined>) {
+  function fakeProcess(env: Record<string, string | undefined>, systemdParent = true) {
     const fake = {
-      env, logged: [] as string[], exits: [] as number[], timers: [] as { run: () => void; ms: number }[], stops: 0,
+      env, parentIsSystemd: () => systemdParent, logged: [] as string[], exits: [] as number[], timers: [] as { run: () => void; ms: number }[], stops: 0,
       log: (line: string) => void fake.logged.push(line),
       exit: (code: number) => void fake.exits.push(code),
       later: (run: () => void, ms: number) => void fake.timers.push({ run, ms }),
@@ -386,7 +465,7 @@ describe("the server's restart after an install", () => {
     return fake;
   }
 
-  test("under systemd: says why, and after a second stops as usual and exits 75", async () => {
+  test("started by systemd: says why, and after a second stops as usual and exits 75", async () => {
     const p = fakeProcess({ INVOCATION_ID: "abc" });
     const restart = restartForUpdate(p.server, p);
     expect(restart("0.2.0")).toBe(true);
@@ -404,6 +483,25 @@ describe("the server's restart after an install", () => {
     const p = fakeProcess({});
     expect(restartForUpdate(p.server, p)("0.2.0")).toBe(false);
     expect([p.logged, p.timers, p.stops, p.exits]).toEqual([[], [], 0, []]);
+  });
+
+  test("INVOCATION_ID inherited by a process systemd did not start (a shell in a unit): false, nothing stops", () => {
+    const p = fakeProcess({ INVOCATION_ID: "abc" }, false);
+    expect(restartForUpdate(p.server, p)("0.2.0")).toBe(false);
+    expect([p.logged, p.timers, p.stops, p.exits]).toEqual([[], [], 0, []]);
+  });
+
+  test("parentIsSystemd reads the parent's name from /proc; anything unreadable is not systemd", async () => {
+    const proc = await mkdtemp(join(root, "proc-"));
+    for (const [pid, comm] of [["10", "systemd\n"], ["11", "bash\n"], ["12", "systemd-run\n"]] as const) {
+      await mkdir(join(proc, pid));
+      await writeFile(join(proc, pid, "comm"), comm);
+    }
+    expect(parentIsSystemd(proc, 10)).toBe(true);
+    expect(parentIsSystemd(proc, 11)).toBe(false);
+    expect(parentIsSystemd(proc, 12)).toBe(false);
+    expect(parentIsSystemd(proc, 13)).toBe(false);
+    expect(parentIsSystemd(join(root, "no-proc"), 10)).toBe(false);
   });
 });
 

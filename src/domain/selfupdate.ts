@@ -43,11 +43,23 @@ async function runIn(dir: string, cmd: string[], timeoutMs: number, env: Record<
 
 type Git = (...args: string[]) => Promise<Ran>;
 
-// git in `dir`, or null when it is not on the PATH. It never asks for credentials: a prompt would hang.
-function gitIn(dir: string): Git | null {
+const NO_SSH_PROMPT = "ssh -o BatchMode=yes";
+
+// The environment git runs with: it never asks for anything, since a prompt would hang the install.
+// GIT_TERMINAL_PROMPT=0 stops HTTPS credential prompts; ssh (an ssh origin) is told BatchMode=yes, so a
+// key with a passphrase fails at once instead of asking for it. Someone who chose their own ssh command
+// (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand) keeps theirs: ours would override it.
+export function gitEnv(base: Record<string, string | undefined>, sshCommandConfigured: boolean): Record<string, string | undefined> {
+  const own = sshCommandConfigured || base.GIT_SSH_COMMAND !== undefined || base.GIT_SSH !== undefined;
+  return { ...base, GIT_TERMINAL_PROMPT: "0", ...(own ? {} : { GIT_SSH_COMMAND: NO_SSH_PROMPT }) };
+}
+
+// git in `dir`, or null when it is not on the PATH.
+async function gitIn(dir: string): Promise<Git | null> {
   const git = Bun.which("git", { PATH: process.env.PATH ?? "" });
   if (git === null) return null;
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const configured = await runIn(dir, [git, "config", "--get", "core.sshCommand"], GIT_TIMEOUT_MS, gitEnv(process.env, true));
+  const env = gitEnv(process.env, configured.ok && configured.out !== "");
   return (...args) => runIn(dir, [git, ...args], GIT_TIMEOUT_MS, env);
 }
 
@@ -56,25 +68,29 @@ const install = (dir: string, bun: string) => runIn(dir, [bun, "install", "--fro
 export type Preflight = { ok: true; commit: string } | { ok: false; reason: string; code: InstallRefusal };
 
 // Whether `dir` can move to `tag`: git is on the PATH, `dir` is the top of a git checkout with no changes
-// to tracked files, origin has the tag, and the tag's commit comes after the checked-out one (and is
-// not that one). On success, the commit to move to. The checkout is never touched here, but once the
-// tag is fetched (the last three checks) its objects and FETCH_HEAD stay in .git, refused or not.
+// to tracked files and an origin remote, origin has the tag, and the tag's commit comes after the
+// checked-out one (and is not that one). On success, the commit to move to. The checkout is never
+// touched here, but once the tag is fetched (the last three checks) it stays as a local tag
+// (refs/tags/<tag>, so the rollback steps can check it out later), refused or not.
 export async function preflight(dir: string, tag: string): Promise<Preflight> {
   parseVersion(tag); // the tag goes into a refspec: only vX.Y.Z or X.Y.Z
   const refuse = (code: InstallRefusal, reason: string): Preflight => ({ ok: false, code, reason });
-  const git = gitIn(dir);
+  const git = await gitIn(dir);
   if (git === null) return refuse("no_git", "git is not on the PATH");
+  // git's own words matter here: a checkout owned by another user is refused as "dubious ownership".
   const top = await git("rev-parse", "--show-toplevel");
-  if (!top.ok || realpathSync(top.out) !== realpathSync(dir)) return refuse("not_git", `${dir} is not a git checkout`);
+  if (!top.ok) return refuse("not_git", `${dir} is not a git checkout${top.err ? `: ${top.err}` : ""}`);
+  if (realpathSync(top.out) !== realpathSync(dir)) return refuse("not_git", `${dir} is not a git checkout (it is inside the one at ${top.out})`);
   const changes = await git("status", "--porcelain", "--untracked-files=no");
   if (!changes.ok) return refuse("not_git", `git status failed in ${dir}: ${changes.err}`);
   if (changes.out !== "") return refuse("local_changes", `${dir} has changes to tracked files (see git status)`);
+  if (!(await git("remote", "get-url", "origin")).ok) return refuse("no_origin", "this checkout has no origin remote");
   const remote = await git("ls-remote", "--exit-code", "origin", `refs/tags/${tag}`);
   if (remote.code === 2) return refuse("tag_missing", `origin has no tag ${tag}`);
   if (!remote.ok) return refuse("fetch_failed", `could not ask origin for ${tag}: ${remote.err}`);
-  const fetched = await git("fetch", "--quiet", "--no-tags", "origin", `refs/tags/${tag}`);
+  const fetched = await git("fetch", "--quiet", "--no-tags", "origin", `+refs/tags/${tag}:refs/tags/${tag}`);
   if (!fetched.ok) return refuse("fetch_failed", `could not fetch ${tag} from origin: ${fetched.err}`);
-  const commit = await git("rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}");
+  const commit = await git("rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`);
   if (!commit.ok) return refuse("fetch_failed", `${tag} on origin does not name a commit`);
   const current = await git("rev-parse", "HEAD");
   if (current.ok && current.out === commit.out) return refuse("already_current", `${dir} is already at ${tag}`);
@@ -135,7 +151,10 @@ export type UpdateResult = { from: string; to: string; backup: string; restartin
 let installing = false; // this process; the lock file covers the others
 
 // Whether the lock file's holder may have died: its pid is not running, it is older than any install
-// takes, or it cannot be read (a holder writes it at once, so only an old unreadable one is stale).
+// takes, or it cannot be read (a holder writes it at once, so only an old unreadable one is stale). A
+// lock naming this process is stale too: only applyUpdate takes the lock, and it lets one install run at
+// a time in this process, so a lock found here with this pid was left by an earlier process given the
+// same pid (a restart in a container is often pid 1 again).
 function staleLock(path: string, now: number): boolean {
   let held: { pid?: unknown; startedAt?: unknown };
   try {
@@ -146,6 +165,7 @@ function staleLock(path: string, now: number): boolean {
   }
   if (typeof held.pid !== "number" || typeof held.startedAt !== "string") return true;
   if (!(now - Date.parse(held.startedAt) < LOCK_STALE_MS)) return true;
+  if (held.pid === process.pid) return true;
   try {
     process.kill(held.pid, 0);
     return false;
@@ -234,7 +254,7 @@ async function installLatest(
   } catch (err) {
     fail(`copying the database failed: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const git = gitIn(opts.dir);
+  const git = await gitIn(opts.dir);
   const failure = git === null ? "git is no longer on the PATH" : await moveTo(opts.dir, git, check.commit, opts.bun);
   if (failure !== null) fail(failure);
   recordUpdate(db, { from, to, at, error: null });

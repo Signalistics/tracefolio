@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { NAME } from "./domain/tokens";
+import { NAME } from "./domain/tokens"; // FOLIO_ADMINS names follow the same rule as every other name: one home for it
 
 export type Limits = {
   pageBytes: number;

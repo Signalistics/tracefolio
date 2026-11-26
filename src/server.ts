@@ -2,12 +2,14 @@
 // proxy is what faces the network), keeps the data dir tidy, checks for updates, and restarts after
 // installing one when systemd will start it again.
 import type { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { SettingError, loadConfig, type Config } from "./config";
 import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/accounts";
 import { purgeTrash } from "./domain/artifacts";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
-import { checkIfDue, clearInstalledVersion } from "./domain/updates";
+import { checkIfDue, clearInstalledVersion, currentVersion } from "./domain/updates";
 import { appHandler } from "./http/app";
 import { closeRenderer } from "./export/render";
 import { ffmpegPath } from "./domain/video";
@@ -54,15 +56,27 @@ function scheduleUpdateChecks(db: Database, cfg: Config): () => Promise<void> {
   };
 }
 
+// Whether process `ppid`'s name, as `procRoot` (Linux's /proc) gives it, is systemd. Anything that cannot
+// be read (another system, a hidden /proc) is not systemd.
+export function parentIsSystemd(procRoot = "/proc", ppid = process.ppid): boolean {
+  try {
+    return readFileSync(join(procRoot, String(ppid), "comm"), "utf8").trim() === "systemd";
+  } catch {
+    return false;
+  }
+}
+
 // What stopping and restarting touch of the process, so a test can stand in for it.
 export type ProcessHooks = {
   env: Record<string, string | undefined>;
+  parentIsSystemd: () => boolean;
   log: (line: string) => void;
   exit: (code: number) => void;
   later: (run: () => void, ms: number) => void;
 };
 const realProcess: ProcessHooks = {
   env: process.env,
+  parentIsSystemd: () => parentIsSystemd(),
   log: (line) => console.log(line),
   exit: (code) => process.exit(code),
   later: (run, ms) => void setTimeout(run, ms),
@@ -77,12 +91,14 @@ function stopAndExit(server: Pick<RunningServer, "stop">, code: number, hooks: P
   });
 }
 
-// Asked after an install. Under systemd (INVOCATION_ID is set) the process says why, stops as usual
-// once the answer has gone out, and exits 75 so it is started again: true. Otherwise it cannot restart
-// itself: false, and updates.ts's installed version (set by the install) stays until the next start.
+// Asked after an install. Started by systemd itself (INVOCATION_ID is set and the parent process is
+// systemd, not a shell or another supervisor that inherited the variable), the process says why, stops
+// as usual once the answer has gone out, and exits 75 so the unit's Restart=on-failure starts it again:
+// true. Otherwise it cannot know it will be started again: false, and updates.ts's installed version
+// (set by the install) stays until the next start.
 export function restartForUpdate(server: Pick<RunningServer, "stop">, hooks: ProcessHooks = realProcess): (to: string) => boolean {
   return (to) => {
-    if (hooks.env.INVOCATION_ID === undefined) return false;
+    if (hooks.env.INVOCATION_ID === undefined || !hooks.parentIsSystemd()) return false;
     hooks.log(`folio restarting to finish the update to ${to}`);
     hooks.later(() => stopAndExit(server, RESTART_EXIT_CODE, hooks), RESTART_AFTER_MS);
     return true;
@@ -93,6 +109,9 @@ export function startServer(cfg: Config): RunningServer {
   // First, so the first sign-in for an unknown name costs what every later one does; if it cannot be
   // made, the server does not start.
   warmPasswordCheck();
+  // Read now, before anything can move the files: a folio-admin install made before the first page load
+  // must not make this process report the version on disk instead of the one it runs.
+  currentVersion();
   const db = openDb(cfg.dataDir);
   clearInstalledVersion(db); // this process runs the code on disk
   sweepTmp(cfg.dataDir, new Date(), HOUR_MS, isExportFile); // leftovers from a crash; no export outlives the process

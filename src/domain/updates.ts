@@ -42,7 +42,7 @@ export type UpdateStatus = {
 };
 
 // Why an install was refused before anything moved (selfupdate.ts's preflight).
-export type InstallRefusal = "not_git" | "no_git" | "local_changes" | "already_current" | "not_fast_forward" | "tag_missing" | "fetch_failed";
+export type InstallRefusal = "not_git" | "no_git" | "no_origin" | "local_changes" | "already_current" | "not_fast_forward" | "tag_missing" | "fetch_failed";
 
 export type UpdateErrorCode = "bad_release_tag" | "check_failed" | "update_running" | "version_mismatch" | "update_failed" | InstallRefusal;
 
