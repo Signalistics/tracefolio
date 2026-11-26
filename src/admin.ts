@@ -6,6 +6,7 @@ import { invite, issueLink, listAccounts, personExists, updateAccount, welcomeLi
 import { transferArtifacts } from "./domain/access";
 import { purgeTrash } from "./domain/artifacts";
 import { createAgentToken, listAgentTokens, revokeAgentToken } from "./domain/tokens";
+import { applyUpdate, installDir } from "./domain/selfupdate";
 import { checkNow, setChecksEnabled, updateStatus, type UpdateStatus } from "./domain/updates";
 import { openDb } from "./store/db";
 
@@ -23,6 +24,7 @@ const USAGE = `usage:
   folio-admin purge
   folio-admin update status
   folio-admin update check
+  folio-admin update apply <version>
   folio-admin update checks on|off
 settings: the same FOLIO_* environment as the server (FOLIO_DATA, by default ~/.local/share/folio)`;
 
@@ -81,12 +83,16 @@ function parseUser(action: string | undefined, args: string[]): UserCommand {
   return { action: action as "reset" | "disable" | "enable", name };
 }
 
-type UpdateCommand = { action: "status" | "check" } | { action: "checks"; on: boolean };
+type UpdateCommand = { action: "status" | "check" } | { action: "checks"; on: boolean } | { action: "apply"; version: string };
 
 function parseUpdate(action: string | undefined, args: string[]): UpdateCommand {
   if (action === "status" || action === "check") {
     if (args.length !== 0) throw new UsageError(`update ${action} takes no arguments`);
     return { action };
+  }
+  if (action === "apply") {
+    if (args.length !== 1 || args[0]!.startsWith("--")) throw new UsageError("update apply takes exactly one <version>");
+    return { action, version: args[0]! };
   }
   if (action === "checks") {
     if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) throw new UsageError("update checks takes on or off");
@@ -108,8 +114,16 @@ function printUpdateStatus(s: UpdateStatus, io: Io): void {
   if (s.lastError !== null) io.out(`last error: ${s.lastError}`);
 }
 
-// A failed check exits 1, after printing why.
+// A failed check exits 1, after printing why; a refused or failed install throws (exit 1 with the reason).
 async function runUpdate(db: Database, cfg: Config, cmd: UpdateCommand, io: Io): Promise<number> {
+  if (cmd.action === "apply") {
+    // This is not the server, so it cannot restart it.
+    const done = await applyUpdate(db, cfg, { dir: installDir(), version: cmd.version, bun: process.execPath, restart: () => false });
+    io.out(`Updated from ${done.from} to ${done.to}.`);
+    io.out(`Database copy: ${done.backup}`);
+    io.out("restart TraceFolio to finish");
+    return 0;
+  }
   if (cmd.action === "checks") {
     setChecksEnabled(db, cmd.on);
     io.out(`Weekly update checks are ${cmd.on ? "on" : "off"}.`);

@@ -1,7 +1,7 @@
 // Domain rule: update checks. Owns the `update_state` row and `update_dismissals`: which release is the
 // latest (asked of one URL, a GitHub-shaped "latest release" endpoint), when the weekly check is due,
 // whether a version is newer than the one running, and which admin has dismissed which version. Who
-// is an admin is accounts.ts's; installing is not done here.
+// is an admin is accounts.ts's; installing is selfupdate.ts's, which records its outcome here.
 import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,7 +26,10 @@ export type UpdateStatus = {
   restartNeeded: boolean;
 };
 
-export type UpdateErrorCode = "bad_release_tag" | "check_failed" | "update_running";
+// Why an install was refused before anything moved (selfupdate.ts's preflight).
+export type InstallRefusal = "not_git" | "no_git" | "local_changes" | "not_fast_forward" | "tag_missing" | "fetch_failed";
+
+export type UpdateErrorCode = "bad_release_tag" | "check_failed" | "update_running" | "version_mismatch" | "update_failed" | InstallRefusal;
 
 // `status` is the HTTP status the release server answered, when a check failed on one.
 export class UpdateError extends Error {
@@ -68,10 +71,15 @@ export function compareVersions(a: string, b: string): number {
 
 let runningVersion: string | null = null;
 
+// The version in `dir`'s package.json, as X.Y.Z.
+export function versionIn(dir: string): string {
+  return versionOf((JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version: string }).version);
+}
+
 // The version this process runs: package.json's, read once, so an install that moves the files
 // underneath a running server does not change what it says it runs.
 export function currentVersion(): string {
-  runningVersion ??= versionOf((JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8")) as { version: string }).version);
+  runningVersion ??= versionIn(join(import.meta.dir, "..", ".."));
   return runningVersion;
 }
 
@@ -189,6 +197,20 @@ export async function checkIfDue(
   const olderThan = (at: string | null, ms: number) => at === null || now.getTime() - Date.parse(at) >= ms;
   if (row.checks_enabled !== 1 || !olderThan(row.last_checked_at, CHECK_EVERY_MS) || !olderThan(row.last_attempt_at, RETRY_AFTER_MS)) return;
   await check(db, cfg, now, fetchImpl, cancel);
+}
+
+// The outcome of an install: the versions it moved from and to, when, and why it failed (null when it
+// did not). One that did not fail leaves the code on disk newer than the code running until a restart.
+export function recordUpdate(db: Database, outcome: { from: string; to: string; at: Date; error: string | null }): void {
+  db.query(`UPDATE update_state SET last_update_from = ?, last_update_to = ?, last_update_at = ?, last_update_error = ?,
+    restart_needed = CASE WHEN ? IS NULL THEN 1 ELSE restart_needed END WHERE id = 1`).run(
+    outcome.from, outcome.to, outcome.at.toISOString(), outcome.error, outcome.error,
+  );
+}
+
+// A process that has just started runs the code on disk: no restart is needed.
+export function clearRestartNeeded(db: Database): void {
+  db.query("UPDATE update_state SET restart_needed = 0 WHERE id = 1").run();
 }
 
 export function setChecksEnabled(db: Database, on: boolean): void {

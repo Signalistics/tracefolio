@@ -1,12 +1,13 @@
 // Entry point: opens the database, serves the app port and the content port on loopback (a reverse
-// proxy is what faces the network), keeps the data dir tidy, and checks for updates.
+// proxy is what faces the network), keeps the data dir tidy, checks for updates, and restarts after
+// installing one when systemd will start it again.
 import type { Database } from "bun:sqlite";
 import { SettingError, loadConfig, type Config } from "./config";
 import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/accounts";
 import { purgeTrash } from "./domain/artifacts";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
-import { checkIfDue } from "./domain/updates";
+import { checkIfDue, clearRestartNeeded } from "./domain/updates";
 import { appHandler } from "./http/app";
 import { closeRenderer } from "./export/render";
 import { ffmpegPath } from "./domain/video";
@@ -20,6 +21,8 @@ const DAY_MS = 24 * HOUR_MS;
 const MAX_IDLE_SECONDS = 255; // Bun's ceiling; a large upload or a slow video client may sit quiet a while
 const BODY_SLACK_BYTES = 64 * 2 ** 20; // multipart framing and the other parts, on top of the biggest file
 const STOP_GRACE_MS = 5_000; // a clean stop takes far less; past this the process just exits
+const RESTART_AFTER_MS = 1_000; // lets the answer to the install go out before the stop closes connections
+const RESTART_EXIT_CODE = 75; // not 0, so systemd's Restart=on-failure starts the updated code
 
 export type RunningServer = {
   db: Database;
@@ -51,11 +54,21 @@ function scheduleUpdateChecks(db: Database, cfg: Config): () => Promise<void> {
   };
 }
 
+// The normal stop, then exit with `code`; a stop that takes too long exits 1.
+function stopAndExit(server: RunningServer, code: number): void {
+  setTimeout(() => process.exit(1), STOP_GRACE_MS);
+  server.stop().then(() => process.exit(code), (err) => {
+    console.error("stop failed:", err);
+    process.exit(1);
+  });
+}
+
 export function startServer(cfg: Config): RunningServer {
   // First, so the first sign-in for an unknown name costs what every later one does; if it cannot be
   // made, the server does not start.
   warmPasswordCheck();
   const db = openDb(cfg.dataDir);
+  clearRestartNeeded(db); // this process runs the code on disk
   sweepTmp(cfg.dataDir, new Date(), HOUR_MS, isExportFile); // leftovers from a crash; no export outlives the process
   const purge = () => {
     const purges = [
@@ -80,7 +93,7 @@ export function startServer(cfg: Config): RunningServer {
     port: cfg.appPort,
     idleTimeout: MAX_IDLE_SECONDS,
     maxRequestBodySize: cfg.limits.videoBytes + BODY_SLACK_BYTES,
-    fetch: appHandler(db, cfg),
+    fetch: appHandler(db, cfg, (to) => restartForUpdate(to)),
   });
   const content = Bun.serve({
     hostname: "127.0.0.1",
@@ -94,7 +107,7 @@ export function startServer(cfg: Config): RunningServer {
   const setupLink = cfg.auth === "builtin" && !anyAdmin(db) ? welcomeLink(cfg.publicAppOrigin, issueLink(db, "setup", null, new Date())) : null;
 
   let stopping: Promise<void> | null = null;
-  return {
+  const server: RunningServer = {
     db,
     app,
     content,
@@ -112,16 +125,23 @@ export function startServer(cfg: Config): RunningServer {
       return stopping;
     },
   };
+
+  // After an install. Under systemd (INVOCATION_ID is set) the process says why, stops as usual once
+  // the answer has gone out, and exits 75 so it is started again. Otherwise it cannot restart itself:
+  // false, and updates.ts's restart_needed (set by the install) stays until the next start.
+  const restartForUpdate = (to: string): boolean => {
+    if (process.env.INVOCATION_ID === undefined) return false;
+    console.log(`folio restarting to finish the update to ${to}`);
+    setTimeout(() => stopAndExit(server, RESTART_EXIT_CODE), RESTART_AFTER_MS);
+    return true;
+  };
+  return server;
 }
 
 function exitOnSignals(server: RunningServer): void {
   const onSignal = (signal: NodeJS.Signals) => {
     console.log(`folio stopping on ${signal}`);
-    setTimeout(() => process.exit(1), STOP_GRACE_MS);
-    server.stop().then(() => process.exit(0), (err) => {
-      console.error("stop failed:", err);
-      process.exit(1);
-    });
+    stopAndExit(server, 0);
   };
   process.once("SIGTERM", onSignal);
   process.once("SIGINT", onSignal);

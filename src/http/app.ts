@@ -27,6 +27,7 @@ import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
+import { applyUpdate, installDir } from "../domain/selfupdate";
 import { checkNow, dismiss, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
@@ -300,7 +301,11 @@ function noContent(headers: Record<string, string> = {}): Response {
 
 // ---- routes ----
 
-export function appHandler(db: Database, cfg: Config): (req: Request, server: AddressSource) => Promise<Response> {
+// `restartForUpdate` is asked once an update is installed, after which the response still goes out;
+// it says whether the process restarts (the server's, which knows if systemd will start it again).
+export function appHandler(
+  db: Database, cfg: Config, restartForUpdate: (to: string) => boolean = () => false,
+): (req: Request, server: AddressSource) => Promise<Response> {
   const ui = uiPages(cfg);
   const builtin = cfg.auth === "builtin";
   const throttle = createThrottle(); // this server's own sign-in limits
@@ -467,7 +472,15 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
     return json(updateStatus(db, name));
   };
 
-  // Every answer is the state as this admin sees it (whether they dismissed the latest version).
+  // Installs the latest release, named so an admin installs only the version they saw.
+  const applyLatest = async (req: Request): Promise<Response> => {
+    const usage = 'send {"version": "X.Y.Z"}, the latest version';
+    const { version } = await readFields(req, ["version"], usage);
+    if (typeof version !== "string") throw badRequest(usage);
+    return json(await applyUpdate(db, cfg, { dir: installDir(), version, bun: process.execPath, restart: restartForUpdate }));
+  };
+
+  // Every answer but an install's is the state as this admin sees it (whether they dismissed the latest version).
   const updates = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
     requirePerson(viewer);
     if (!isAdmin(db, viewer, cfg)) throw new HttpError(403, "not_admin", "only an admin can manage updates");
@@ -481,6 +494,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
         },
       });
     }
+    if (rest === "/apply") return byMethod(req, { POST: () => applyLatest(req) });
     if (rest === "/dismiss") return byMethod(req, { POST: () => dismissUpdate(req, name) });
     if (rest === "/settings") return byMethod(req, { PUT: () => updateSettings(req, name) });
     throw notFound();
