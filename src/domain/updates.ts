@@ -1,0 +1,198 @@
+// Domain rule: update checks. Owns the `update_state` row and `update_dismissals`: which release is the
+// latest (asked of one URL, a GitHub-shaped "latest release" endpoint), when the weekly check is due,
+// whether a version is newer than the one running, and which admin has dismissed which version. Who
+// is an admin is accounts.ts's; installing is not done here.
+import type { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Config } from "../config";
+import { isObject } from "./values";
+
+export type Release = { version: string; url: string; publishedAt: string | null; notes: string };
+
+export type UpdateStatus = {
+  current: string;
+  latest: Release | null;
+  available: boolean; // latest is newer than current
+  dismissed: boolean; // the viewer dismissed the latest version
+  checksEnabled: boolean;
+  lastCheckedAt: string | null; // the last check that got an answer
+  lastAttemptAt: string | null;
+  lastError: string | null; // why the last attempt failed; null once one succeeds
+  noReleases: boolean; // the last good check found no release at all
+  lastUpdate: { from: string | null; to: string | null; at: string; error: string | null } | null;
+  restartNeeded: boolean;
+};
+
+export type UpdateErrorCode = "bad_release_tag" | "check_failed" | "update_running";
+
+// `status` is the HTTP status the release server answered, when a check failed on one.
+export class UpdateError extends Error {
+  constructor(readonly code: UpdateErrorCode, message: string, readonly status: number | null = null) {
+    super(message);
+    this.name = "UpdateError";
+  }
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const CHECK_EVERY_MS = 7 * 24 * HOUR_MS;
+const RETRY_AFTER_MS = 24 * HOUR_MS; // after a failed check
+const CHECK_TIMEOUT_MS = 10_000;
+const MAX_NOTES = 4000; // characters (code points)
+// The only headers the check sets: nothing about the install, no token.
+const REQUEST_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "TraceFolio" };
+// vX.Y.Z or X.Y.Z, each part a non-negative integer without leading zeros.
+const VERSION = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+// Anything that is not exactly a version is refused, never read as the nearest one.
+export function parseVersion(tag: string): [number, number, number] {
+  const m = VERSION.exec(tag);
+  const parts = m === null ? [] : [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (parts.length !== 3 || !parts.every(Number.isSafeInteger)) {
+    throw new UpdateError("bad_release_tag", `a release tag is vX.Y.Z or X.Y.Z, got ${JSON.stringify(tag)}`);
+  }
+  return parts as [number, number, number];
+}
+
+// The stored and shown form of a version: X.Y.Z, without the v.
+const versionOf = (tag: string): string => parseVersion(tag).join(".");
+
+// Below zero when a is older than b, zero when they are the same version, above zero when a is newer.
+export function compareVersions(a: string, b: string): number {
+  const [x, y] = [parseVersion(a), parseVersion(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return 0;
+}
+
+let runningVersion: string | null = null;
+
+// The version this process runs: package.json's, read once, so an install that moves the files
+// underneath a running server does not change what it says it runs.
+export function currentVersion(): string {
+  runningVersion ??= versionOf((JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8")) as { version: string }).version);
+  return runningVersion;
+}
+
+const describeError = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+// The answer as a release. A page link that is not http(s) is refused, since the pages offer it as a link.
+function releaseFrom(body: unknown, url: string): Release {
+  const notRelease = () => new UpdateError("check_failed", `${url} did not answer with a release`);
+  if (!isObject(body) || typeof body.tag_name !== "string" || typeof body.html_url !== "string") throw notRelease();
+  const { published_at: publishedAt, body: notes } = body;
+  if (!(publishedAt === null || publishedAt === undefined || typeof publishedAt === "string")) throw notRelease();
+  if (!(notes === null || notes === undefined || typeof notes === "string")) throw notRelease();
+  if (!URL.canParse(body.html_url) || !["http:", "https:"].includes(new URL(body.html_url).protocol)) throw notRelease();
+  return {
+    version: versionOf(body.tag_name),
+    url: body.html_url,
+    publishedAt: publishedAt ?? null,
+    notes: Array.from(notes ?? "").slice(0, MAX_NOTES).join(""),
+  };
+}
+
+// The latest release the URL names, or null when it answers 404 (no release yet). Any other failure
+// (unreachable, a timeout, another status, an answer that is not a release) is an UpdateError.
+export async function fetchLatest(url: string, fetchImpl: typeof fetch = fetch): Promise<Release | null> {
+  let res: Response;
+  let body: unknown;
+  try {
+    res = await fetchImpl(url, { method: "GET", headers: REQUEST_HEADERS, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new UpdateError("check_failed", `${url} answered HTTP ${res.status}`, res.status);
+    body = await res.json();
+  } catch (err) {
+    if (err instanceof UpdateError) throw err;
+    throw new UpdateError("check_failed", `could not get the latest release from ${url}: ${describeError(err)}`);
+  }
+  return releaseFrom(body, url);
+}
+
+type StateRow = {
+  checks_enabled: number; last_attempt_at: string | null; last_checked_at: string | null; latest_version: string | null;
+  latest_url: string | null; latest_published_at: string | null; latest_notes: string | null; last_error: string | null;
+  no_releases: number; last_update_from: string | null; last_update_to: string | null; last_update_at: string | null;
+  last_update_error: string | null; restart_needed: number;
+};
+
+const stateRow = (db: Database): StateRow => db.query("SELECT * FROM update_state WHERE id = 1").get() as StateRow;
+
+function dismissedVersion(db: Database, name: string): string | null {
+  return (db.query("SELECT version FROM update_dismissals WHERE name = ?").get(name) as { version: string } | null)?.version ?? null;
+}
+
+// The install's update state, as `viewerName` sees it (whether they dismissed the latest version);
+// null for no one in particular.
+export function updateStatus(db: Database, viewerName: string | null): UpdateStatus {
+  const row = stateRow(db);
+  const current = currentVersion();
+  const latest: Release | null = row.latest_version === null ? null : {
+    version: row.latest_version, url: row.latest_url!, publishedAt: row.latest_published_at, notes: row.latest_notes ?? "",
+  };
+  return {
+    current,
+    latest,
+    available: latest !== null && compareVersions(latest.version, current) > 0,
+    dismissed: latest !== null && viewerName !== null && dismissedVersion(db, viewerName) === latest.version,
+    checksEnabled: row.checks_enabled === 1,
+    lastCheckedAt: row.last_checked_at,
+    lastAttemptAt: row.last_attempt_at,
+    lastError: row.last_error,
+    noReleases: row.no_releases === 1,
+    lastUpdate: row.last_update_at === null ? null : {
+      from: row.last_update_from, to: row.last_update_to, at: row.last_update_at, error: row.last_update_error,
+    },
+    restartNeeded: row.restart_needed === 1,
+  };
+}
+
+// One check: the attempt is recorded first, then what it found or why it failed. What was last seen
+// stays when a check fails. Only a failed check is caught; anything else is a bug and is thrown on.
+async function check(db: Database, cfg: Pick<Config, "updateUrl">, now: Date, fetchImpl: typeof fetch): Promise<void> {
+  const at = now.toISOString();
+  db.query("UPDATE update_state SET last_attempt_at = ? WHERE id = 1").run(at);
+  let latest: Release | null;
+  try {
+    latest = await fetchLatest(cfg.updateUrl, fetchImpl);
+  } catch (err) {
+    if (!(err instanceof UpdateError)) throw err;
+    db.query("UPDATE update_state SET last_error = ? WHERE id = 1").run(err.message);
+    return;
+  }
+  db.query(`UPDATE update_state SET last_checked_at = ?, last_error = NULL, no_releases = ?, latest_version = ?, latest_url = ?,
+    latest_published_at = ?, latest_notes = ? WHERE id = 1`).run(
+    at, latest === null ? 1 : 0, latest?.version ?? null, latest?.url ?? null, latest?.publishedAt ?? null, latest?.notes ?? null,
+  );
+}
+
+// A check asked for by an admin: it runs even when the weekly checks are off.
+export async function checkNow(db: Database, cfg: Pick<Config, "updateUrl">, fetchImpl: typeof fetch = fetch): Promise<UpdateStatus> {
+  await check(db, cfg, new Date(), fetchImpl);
+  return updateStatus(db, null);
+}
+
+// The scheduler's call: a check when checks are on, the last good one is a week old (or there was
+// none), and the last attempt is a day old (so a failing server is asked at most once a day).
+export async function checkIfDue(db: Database, cfg: Pick<Config, "updateUrl">, now: Date, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const row = stateRow(db);
+  const olderThan = (at: string | null, ms: number) => at === null || now.getTime() - Date.parse(at) >= ms;
+  if (row.checks_enabled !== 1 || !olderThan(row.last_checked_at, CHECK_EVERY_MS) || !olderThan(row.last_attempt_at, RETRY_AFTER_MS)) return;
+  await check(db, cfg, now, fetchImpl);
+}
+
+export function setChecksEnabled(db: Database, on: boolean): void {
+  db.query("UPDATE update_state SET checks_enabled = ? WHERE id = 1").run(on ? 1 : 0);
+}
+
+// An admin no longer wants the notice for this version; a newer one shows again.
+export function dismiss(db: Database, name: string, version: string): void {
+  db.query("INSERT INTO update_dismissals (name, version) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET version = excluded.version")
+    .run(name, versionOf(version));
+}
+
+// The notice an admin sees: the latest version when it is newer than this one and they have not
+// dismissed it. Whether the viewer is an admin is the caller's question (accounts.ts).
+export function noticeFor(db: Database, viewerName: string): { version: string; url: string } | null {
+  const status = updateStatus(db, viewerName);
+  return status.available && !status.dismissed ? { version: status.latest!.version, url: status.latest!.url } : null;
+}

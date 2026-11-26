@@ -14,6 +14,7 @@ import { randomToken, sha256Hex } from "./secrets";
 import { endSessionsOf, startSession } from "./signins";
 import { signinKeys, type Throttle } from "./throttle";
 import { NAME, countTokensActingFor } from "./tokens";
+import { noticeFor } from "./updates";
 
 export type Role = "admin" | "member";
 export const ROLES: readonly Role[] = ["admin", "member"];
@@ -99,35 +100,46 @@ export function requirePerson(viewer: Viewer): void {
   if (viewer.kind !== "user") throw new AccountError("needs_person", "this needs you signed in yourself, not an agent token");
 }
 
-// Whether the viewer is an admin: with built-in accounts, an enabled account with the admin role. An
-// agent counts as the user it acts for (its user's role is shown on the account page), but the people
-// routes take a person first (requirePerson). Behind a gateway nobody has a role, so nobody is one.
-export function isAdmin(db: Database, viewer: Viewer, cfg: Pick<Config, "auth">): boolean {
-  if (cfg.auth !== "builtin") return false;
-  const row = rowOf(db, actingUser(viewer));
+// The settings that decide who is an admin.
+export type AdminConfig = Pick<Config, "auth" | "gatewayAdmins">;
+
+// Whether the viewer is an admin: with built-in accounts, an enabled account with the admin role;
+// behind a gateway, where nobody has a role, a name in FOLIO_ADMINS (an account's role means nothing
+// there). An agent counts as the user it acts for (its user's role is shown on the account page), but
+// the admin routes take a person first (requirePerson).
+export function isAdmin(db: Database, viewer: Viewer, cfg: AdminConfig): boolean {
+  const name = actingUser(viewer);
+  if (cfg.auth === "gateway") return cfg.gatewayAdmins.includes(name);
+  const row = rowOf(db, name);
   return row !== null && row.role === "admin" && row.disabled === 0;
 }
 
 // Whether the viewer may manage people (the People page and its routes): only with built-in accounts,
 // only the person themself (never an agent, see requirePerson), and only an enabled admin.
-export function canManagePeople(db: Database, viewer: Viewer, cfg: Pick<Config, "auth">): boolean {
+export function canManagePeople(db: Database, viewer: Viewer, cfg: AdminConfig): boolean {
   return cfg.auth === "builtin" && viewer.kind === "user" && isAdmin(db, viewer, cfg);
 }
 
 export type AccountView = {
   name: string; displayName: string; email: string | null; role: Role | null; mode: AuthMode; canManagePeople: boolean;
+  isAdmin: boolean; updateNotice: { version: string; url: string } | null;
 };
 
 // Who the viewer is, for the account page and the gallery's header: an agent is shown as the user it
-// acts for. Behind a gateway nobody has a role (no one manages people there), so role is null.
-// canManagePeople is decided here, so a page shows the People link from it and decides nothing.
-export function accountView(db: Database, viewer: Viewer, cfg: Pick<Config, "auth">): AccountView {
+// acts for. Behind a gateway nobody has a role (no one manages people there), so role is null, but
+// FOLIO_ADMINS may still make them an admin. canManagePeople and updateNotice are decided here, so a
+// page shows the People link and the update notice from them and decides nothing. The notice is for
+// the admin themself, never their agent (agents do not manage updates).
+export function accountView(db: Database, viewer: Viewer, cfg: AdminConfig): AccountView {
   const name = actingUser(viewer);
   const person = getPerson(db, name);
-  const role = cfg.auth === "builtin" ? (isAdmin(db, viewer, cfg) ? "admin" : "member") : null;
+  const admin = isAdmin(db, viewer, cfg);
   return {
-    name, displayName: person?.displayName ?? name, email: person?.email ?? null, role, mode: cfg.auth,
+    name, displayName: person?.displayName ?? name, email: person?.email ?? null,
+    role: cfg.auth === "builtin" ? (admin ? "admin" : "member") : null, mode: cfg.auth,
     canManagePeople: canManagePeople(db, viewer, cfg),
+    isAdmin: admin,
+    updateNotice: admin && viewer.kind === "user" ? noticeFor(db, name) : null,
   };
 }
 

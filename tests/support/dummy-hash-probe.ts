@@ -30,7 +30,9 @@ const outcome = (p: Promise<unknown>) => p.then((v) => (v === null ? "null" : "v
 
 try {
   if (mode === "started") {
-    const cfg = loadConfig({ FOLIO_AUTH: "builtin", FOLIO_DATA: dir, FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0" });
+    const cfg = loadConfig({ FOLIO_AUTH: "builtin", FOLIO_DATA: dir, FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0",
+      FOLIO_UPDATE_URL: "http://127.0.0.1:9/releases/latest", // nothing answers: the check at start stays home
+    });
     const srv = startServer(cfg);
     const res = await fetch(`http://127.0.0.1:${srv.app.port}/api/signin`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "nobody-at-all", password: "correct horse battery" }),

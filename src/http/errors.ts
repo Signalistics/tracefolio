@@ -8,6 +8,7 @@ import { AssetError } from "../domain/assets";
 import { CapabilityError } from "../domain/capabilities";
 import { CdnError } from "../domain/cdn";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
+import { UpdateError } from "../domain/updates";
 import { BadBundleError } from "../export/bundle";
 import { ClientGoneError, ExportBusyError } from "../export/queue";
 import { NoBrowserError, RenderFailedError } from "../export/render";
@@ -56,6 +57,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof LimitError) return errorResponse(400, e.code, e.message, {}, { max: e.max });
   if (e instanceof AccountError) return errorResponse(ACCOUNT_STATUS[e.code] ?? 400, e.code, e.message);
   if (e instanceof DuplicateTokenError) return errorResponse(409, e.code, e.message);
+  if (e instanceof UpdateError) return errorResponse(e.code === "update_running" ? 409 : 400, e.code, e.message);
   if (e instanceof InvalidNameError) return errorResponse(400, e.code, e.message);
   if (e instanceof RenderFailedError) return errorResponse(502, e.code, e.message);
   if (e instanceof NoBrowserError) return errorResponse(503, e.code, e.message);

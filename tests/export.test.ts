@@ -28,7 +28,7 @@ import { exportReader } from "../src/export/stored";
 import { blobPath, sweepTmp } from "../src/store/blobs";
 import { openDb } from "../src/store/db";
 import { cliEnv } from "./support/cli-env";
-import { GATEWAY, publish, start, stop, type Running } from "./support/servers";
+import { GATEWAY, OFFLINE_UPDATE_URL, publish, start, stop, type Running } from "./support/servers";
 
 setDefaultTimeout(40_000); // a browser launch, and the busy page runs out the 20 s cap
 
@@ -1346,6 +1346,7 @@ describe("the server process", () => {
         PATH: process.env.PATH, HOME: process.env.HOME, FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key", FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: dir,
         FOLIO_APP_PORT: String(appPort), FOLIO_CONTENT_PORT: String(contentPort),
         FOLIO_PUBLIC_APP_ORIGIN: `http://127.0.0.1:${appPort}`, FOLIO_PUBLIC_CONTENT_ORIGIN: `http://127.0.0.1:${contentPort}`,
+        FOLIO_UPDATE_URL: OFFLINE_UPDATE_URL,
       },
       stdout: "ignore", stderr: "ignore",
     });

@@ -10,6 +10,10 @@ import { startServer, type RunningServer } from "../../src/server";
 
 export const GATEWAY = { "Folio-Gateway-Key": "gw-key", "Remote-User": "bob" };
 
+// An update URL on this machine where nothing answers, for a server run as its own process (the
+// offline preload does not reach it): its check at start fails at once instead of asking GitHub.
+export const OFFLINE_UPDATE_URL = "http://127.0.0.1:9/releases/latest";
+
 export type Running = { cfg: Config; srv: RunningServer; dir: string; app: string; content: string };
 
 // The CSP and the iframe src are built from the public origins, so the ports must be known before
@@ -63,11 +67,14 @@ export async function publish(
   return ((await res.json()) as { id: string }).id;
 }
 
-// Runs src/server.ts as a process with exactly `env`, and returns everything it printed to stdout. Its
-// start-up lines come in a row; once `marker` has been printed, any later line gets a moment to arrive,
-// then the process is stopped with SIGTERM and read to the end.
+// Runs src/server.ts as a process with exactly `env` (plus OFFLINE_UPDATE_URL unless `env` names another
+// FOLIO_UPDATE_URL), and returns everything it printed to stdout. Its start-up lines come in a row; once
+// `marker` has been printed, any later line gets a moment to arrive, then the process is stopped with
+// SIGTERM and read to the end.
 export async function startupOutput(env: Record<string, string>, marker: string): Promise<string> {
-  const proc = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", "src", "server.ts")], { stdout: "pipe", stderr: "pipe", env });
+  const proc = Bun.spawn([process.execPath, join(import.meta.dir, "..", "..", "src", "server.ts")], {
+    stdout: "pipe", stderr: "pipe", env: { FOLIO_UPDATE_URL: OFFLINE_UPDATE_URL, ...env },
+  });
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let text = "";

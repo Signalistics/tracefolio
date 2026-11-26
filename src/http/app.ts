@@ -1,7 +1,7 @@
-// HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account and
-// people routes, plus the gallery, viewer, account, people, sign-in and welcome pages (http/ui.ts). Each
-// route parses the request, asks the domain modules, and writes the answer; the rules (levels,
-// limits, conflicts, scopes) live in the domain.
+// HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account,
+// people and update routes, plus the gallery, viewer, account, people, sign-in and welcome pages
+// (http/ui.ts). Each route parses the request, asks the domain modules, and writes the answer; the
+// rules (levels, limits, conflicts, scopes) live in the domain.
 import type { Database } from "bun:sqlite";
 import { dispatch, initFor, parseCall, serveList } from "../bridge/dispatch";
 import type { Config } from "../config";
@@ -9,8 +9,8 @@ import {
   ACTION_LEVELS, GRANT_LEVELS, actingUser, atLeast, levelFor, listGrants, ownerOf, setGrants, type Grant, type Level,
 } from "../domain/access";
 import {
-  ROLES, WELCOME_PATH, accountView, canManagePeople, changePassword, completeLink, inspectLink, invite, issueLink, listAccounts, personExists, requirePerson, signIn,
-  updateAccount, welcomeLink, type Role,
+  ROLES, WELCOME_PATH, accountView, canManagePeople, changePassword, completeLink, inspectLink, invite, isAdmin, issueLink, listAccounts, personExists,
+  requirePerson, signIn, updateAccount, welcomeLink, type Role,
 } from "../domain/accounts";
 import {
   accessEpoch, createArtifact, getArtifact, getVersion, listArtifacts, listVersions, publishVersion, restoreArtifact,
@@ -27,6 +27,7 @@ import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
+import { checkNow, dismiss, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
 import { FORMATS, PAPERS, exportArtifact, type Format, type Paper } from "../export";
@@ -448,6 +449,43 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
     return byMethod(req, { PATCH: () => changePerson(req, name) });
   };
 
+  // ---- updates: admins see the install's update state and manage its checks ----
+
+  const dismissUpdate = async (req: Request, name: string): Promise<Response> => {
+    const usage = 'send {"version": "X.Y.Z"}';
+    const { version } = await readFields(req, ["version"], usage);
+    if (typeof version !== "string") throw badRequest(usage);
+    dismiss(db, name, version);
+    return json(updateStatus(db, name));
+  };
+
+  const updateSettings = async (req: Request, name: string): Promise<Response> => {
+    const usage = 'send {"checksEnabled": true | false}';
+    const { checksEnabled } = await readFields(req, ["checksEnabled"], usage);
+    if (typeof checksEnabled !== "boolean") throw badRequest(usage);
+    setChecksEnabled(db, checksEnabled);
+    return json(updateStatus(db, name));
+  };
+
+  // Every answer is the state as this admin sees it (whether they dismissed the latest version).
+  const updates = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    requirePerson(viewer);
+    if (!isAdmin(db, viewer, cfg)) throw new HttpError(403, "not_admin", "only an admin can manage updates");
+    const name = actingUser(viewer);
+    if (rest === "") return byMethod(req, { GET: () => json(updateStatus(db, name)) });
+    if (rest === "/check") {
+      return byMethod(req, {
+        POST: async () => {
+          await checkNow(db, cfg);
+          return json(updateStatus(db, name));
+        },
+      });
+    }
+    if (rest === "/dismiss") return byMethod(req, { POST: () => dismissUpdate(req, name) });
+    if (rest === "/settings") return byMethod(req, { PUT: () => updateSettings(req, name) });
+    throw notFound();
+  };
+
   const create = async (req: Request, viewer: Viewer): Promise<Response> => {
     const upload = await readUpload(req, false);
     if (upload.page === undefined) throw badRequest("a new artifact needs a `page` part");
@@ -729,6 +767,7 @@ export function appHandler(db: Database, cfg: Config): (req: Request, server: Ad
 
     if (path === "/api/account" || path.startsWith("/api/account/")) return account(req, server, path.slice("/api/account".length), viewer);
     if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
+    if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, path.slice("/api/updates".length), viewer);
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
     }

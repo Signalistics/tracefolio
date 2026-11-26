@@ -1,11 +1,12 @@
 // Entry point: opens the database, serves the app port and the content port on loopback (a reverse
-// proxy is what faces the network), and keeps the data dir tidy.
+// proxy is what faces the network), keeps the data dir tidy, and checks for updates.
 import type { Database } from "bun:sqlite";
 import { SettingError, loadConfig, type Config } from "./config";
 import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/accounts";
 import { purgeTrash } from "./domain/artifacts";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
+import { checkIfDue } from "./domain/updates";
 import { appHandler } from "./http/app";
 import { closeRenderer } from "./export/render";
 import { ffmpegPath } from "./domain/video";
@@ -29,6 +30,28 @@ export type RunningServer = {
   setupLink: string | null;
   stop: () => Promise<void>;
 };
+
+// The weekly update check: whether one is due is asked once at start and then every hour (updates.ts
+// decides, and records a failed check). Anything else that goes wrong is logged, never thrown out of
+// the timer. Checks run one after another. The returned stop aborts a check in flight and resolves
+// once none is running, so none writes to a closed database.
+function scheduleUpdateChecks(db: Database, cfg: Config): () => Promise<void> {
+  const stopped = new AbortController();
+  const fetchUntilStopped = ((input: string | URL | Request, init?: RequestInit) =>
+    fetch(input, { ...init, signal: AbortSignal.any([stopped.signal, ...(init?.signal ? [init.signal] : [])]) })) as typeof fetch;
+  let running: Promise<void> = Promise.resolve();
+  const tick = () => {
+    running = running.then(() => checkIfDue(db, cfg, new Date(), fetchUntilStopped)).catch((err) => console.error("update check failed:", err));
+  };
+  tick();
+  const timer = setInterval(tick, HOUR_MS);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    stopped.abort();
+    return running;
+  };
+}
 
 export function startServer(cfg: Config): RunningServer {
   // First, so the first sign-in for an unknown name costs what every later one does; if it cannot be
@@ -68,6 +91,8 @@ export function startServer(cfg: Config): RunningServer {
     fetch: contentHandler(db, cfg),
   });
 
+  const stopUpdateChecks = scheduleUpdateChecks(db, cfg);
+
   const setupLink = cfg.auth === "builtin" && !anyAdmin(db) ? welcomeLink(cfg.publicAppOrigin, issueLink(db, "setup", null, new Date())) : null;
 
   let stopping: Promise<void> | null = null;
@@ -76,13 +101,15 @@ export function startServer(cfg: Config): RunningServer {
     app,
     content,
     setupLink,
-    // Stops taking requests at once, then closes Chrome, then the database. Safe to call twice.
+    // Stops taking requests at once, then ends the update check, closes Chrome, then the database. Safe
+    // to call twice.
     stop: () => {
       if (stopping === null) {
         clearInterval(timer);
+        const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = closeRenderer().finally(() => db.close());
+        stopping = checksStopped.then(closeRenderer).finally(() => db.close());
       }
       return stopping;
     },
