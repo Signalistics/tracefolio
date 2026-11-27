@@ -5,13 +5,11 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
-import { artifactIdFrom } from "../domain/ids";
 import { mediaType } from "../domain/mediatype";
-import { safePath } from "../domain/paths";
 import { isObject } from "../domain/values";
 import {
-  checkDataCall, checkShareLevel, dataArityProblem, dataCall, DATA_USAGE, exportToFile, isDataVerb, publishPage, publishTarget, refuseExisting, shareWith,
-  UsageError, writeNew,
+  artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, exportToFile, isDataVerb, moreArtifacts,
+  publishPage, publishTarget, refuseExisting, requireFile, shareWith, sharePrincipal, UsageError, uploadFor, writeNew, zipNote,
 } from "./actions";
 import { FolioApiError, FolioClient, type Details, type FileUpload } from "./client";
 import { importClaudeDir, summarize } from "./importclaude";
@@ -57,21 +55,9 @@ function positiveInt(value: string, name: string): number {
   return Number(value);
 }
 
-// A bare id, or a link whose path ends /a/<id> (what publish prints and the viewer shows).
-function artifactId(value: string, what = "an artifact id or a link ending /a/<id>"): string {
-  const id = artifactIdFrom(value);
-  if (id === null) throw new UsageError(`expected ${what}, got ${JSON.stringify(value)}`);
-  return id;
-}
-
 function exactly(positionals: string[], count: number, what: string): string[] {
   if (positionals.length !== count) throw new UsageError(`expected ${what}`);
   return positionals;
-}
-
-function requireFile(path: string): string {
-  if (!existsSync(path) || !statSync(path).isFile()) throw new UsageError(`no such file: ${path}`);
-  return path;
 }
 
 function str(values: Opts, name: string): string | undefined {
@@ -85,13 +71,7 @@ function str(values: Opts, name: string): string | undefined {
 function parseFileFlag(spec: string): FileUpload {
   const eq = spec.indexOf("=");
   if (eq <= 0 || eq === spec.length - 1) throw new UsageError(`--file needs pub/path=local/path, got ${JSON.stringify(spec)}`);
-  const path = spec.slice(0, eq);
-  try {
-    safePath(path);
-  } catch (err) {
-    throw new UsageError(err instanceof Error ? err.message : String(err));
-  }
-  return { path, data: Bun.file(requireFile(spec.slice(eq + 1))) };
+  return uploadFor(spec.slice(0, eq), spec.slice(eq + 1));
 }
 
 function parseDetails(values: Opts): Details {
@@ -126,7 +106,7 @@ async function publish(args: string[], env: Env, io: Io, client: () => FolioClie
   publishTarget(env, page, urlId, explicitBase); // a bad --base is a usage error before the config is read
   const outcome = await publishPage(client(), env, { page, files, details, urlId, base: explicitBase });
   if (outcome.kind === "conflict") {
-    io.err(`folio: conflict: ${outcome.why} The live files are saved in ${outcome.dir}. Merge them into your page, then publish again with --base ${outcome.live}.\n`);
+    io.err(`folio: conflict: ${conflictMessage(outcome)}\n`);
     return EXIT_CONFLICT;
   }
   io.out(outcome.url + "\n");
@@ -134,8 +114,6 @@ async function publish(args: string[], env: Env, io: Io, client: () => FolioClie
 }
 
 // ---- the other commands ----
-
-const oneLine = (text: string): string => text.replace(/[\t\r\n]+/g, " ");
 
 async function list(args: string[], io: Io, client: () => FolioClient): Promise<number> {
   const { values, positionals } = parse(args, { scope: { type: "string" }, q: { type: "string" }, limit: { type: "string" }, json: { type: "boolean" } });
@@ -146,8 +124,8 @@ async function list(args: string[], io: Io, client: () => FolioClient): Promise<
     io.out(JSON.stringify(result) + "\n");
     return 0;
   }
-  for (const a of result.items) io.out(`${a.id}\t${a.updatedAt}\t${oneLine(a.title)}\t${a.url}\n`);
-  if (result.next !== null) io.err("folio: more artifacts match; raise --limit (at most 200)\n");
+  for (const a of result.items) io.out(artifactLine(a) + "\n");
+  if (result.next !== null) io.err(`folio: ${moreArtifacts()}\n`);
   return 0;
 }
 
@@ -196,7 +174,8 @@ async function exportCommand(args: string[], io: Io, client: () => FolioClient):
   const [out, force] = [str(values, "o"), values.force === true];
   refuseExisting(out, force); // before the config is read, as a usage error is
   const exported = await exportToFile(client(), id, format, { out, force });
-  if (exported.zippedInsteadOf !== undefined) io.err(`folio: this page has media, so the export is a zip with index.md and its files: wrote ${exported.path}, not ${exported.zippedInsteadOf}\n`);
+  const note = zipNote(exported);
+  if (note !== undefined) io.err(`folio: ${note}\n`);
   io.out(exported.path + "\n");
   return 0;
 }
@@ -206,14 +185,9 @@ async function share(args: string[], io: Io, client: () => FolioClient): Promise
     user: { type: "string" }, group: { type: "string" }, everyone: { type: "boolean" }, level: { type: "string" },
   });
   const id = artifactId(exactly(positionals, 1, "one <id>")[0]!);
-  const principals = [
-    str(values, "user") === undefined ? null : `user:${str(values, "user")}`,
-    str(values, "group") === undefined ? null : `group:${str(values, "group")}`,
-    values.everyone === true ? "everyone" : null,
-  ].filter((p): p is string => p !== null);
-  if (principals.length !== 1) throw new UsageError("name exactly one of --user, --group, --everyone");
+  const principal = sharePrincipal({ user: str(values, "user"), group: str(values, "group"), everyone: values.everyone === true }, "--");
   const level = checkShareLevel(str(values, "level"));
-  for (const g of await shareWith(client(), id, principals[0]!, level)) io.out(`${g.principal}\t${g.level}\n`);
+  for (const g of await shareWith(client(), id, principal, level)) io.out(`${g.principal}\t${g.level}\n`);
   return 0;
 }
 

@@ -2,13 +2,14 @@
 // the API, and return values. The command line (folio.ts) parses flags and prints; the MCP server
 // calls the same functions. Imports no server code beyond the pure rules, so the CLI still compiles
 // to one binary.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { pathProblem } from "../domain/db/paths";
 import { DB_LEVELS } from "../domain/db/rules";
+import { artifactIdFrom } from "../domain/ids";
 import { safePath } from "../domain/paths";
 import { isObject } from "../domain/values";
-import { FolioApiError, type Details, type FileUpload, type FolioClient, type Grant } from "./client";
+import { FolioApiError, type ArtifactSummary, type Details, type FileUpload, type FolioClient, type Grant } from "./client";
 import { loadState, recordPublish, type Env, type Published } from "./state";
 
 const LIVE_DIR = ".folio-live";
@@ -27,7 +28,29 @@ export const DATA_VERBS: Record<string, { method: string; kind: "document" | "co
   delete: { method: "delete", kind: "document", body: false, done: "deleted" },
 };
 
+// A bare id, or a link whose path ends /a/<id> (what publish prints and the viewer shows).
+export function artifactId(value: string, what = "an artifact id or a link ending /a/<id>"): string {
+  const id = artifactIdFrom(value);
+  if (id === null) throw new UsageError(`expected ${what}, got ${JSON.stringify(value)}`);
+  return id;
+}
+
 // ---- files ----
+
+export function requireFile(path: string): string {
+  if (!existsSync(path) || !statSync(path).isFile()) throw new UsageError(`no such file: ${path}`);
+  return path;
+}
+
+// A supporting file: the path it is published under (checked) and the local file it is read from.
+export function uploadFor(published: string, local: string): FileUpload {
+  try {
+    safePath(published);
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
+  }
+  return { path: published, data: Bun.file(requireFile(local)) };
+}
 
 const existsError = (path: string): FolioApiError => new FolioApiError(0, "exists", `${path} already exists; use --force to overwrite it`);
 
@@ -136,6 +159,21 @@ export async function publishPage(
   }
 }
 
+// What a conflict tells the person or agent: why, where the live files are, and how to publish again.
+// `baseName` is what the caller calls the base-version setting (a flag, or a tool input).
+export function conflictMessage(outcome: Extract<PublishOutcome, { kind: "conflict" }>, baseName = "--base"): string {
+  return `${outcome.why} The live files are saved in ${outcome.dir}. Merge them into your page, then publish again with ${baseName} ${outcome.live}.`;
+}
+
+// ---- list ----
+
+const oneLine = (text: string): string => text.replace(/[\t\r\n]+/g, " ");
+
+// One artifact as one tab-separated line: id, last update, title, link.
+export const artifactLine = (a: ArtifactSummary): string => `${a.id}\t${a.updatedAt}\t${oneLine(a.title)}\t${a.url}`;
+
+export const moreArtifacts = (limitName = "--limit"): string => `more artifacts match; raise ${limitName} (at most 200)`;
+
 // ---- export ----
 
 // The name from a Content-Disposition header, reduced to a plain file name: whatever directory the
@@ -161,7 +199,23 @@ export async function exportToFile(
   return zipped ? { path, zippedInsteadOf: given } : { path };
 }
 
+// What was said when the export is a zip because the page has media, and a .md name was asked for.
+export const zipNote = (exported: { path: string; zippedInsteadOf?: string }): string | undefined =>
+  exported.zippedInsteadOf === undefined ? undefined : `this page has media, so the export is a zip with index.md and its files: wrote ${exported.path}, not ${exported.zippedInsteadOf}`;
+
 // ---- share ----
+
+// "user:<name>", "group:<name>" or "everyone": exactly one of the three must be given. `prefix` is
+// what the caller puts before the names in its message (the command line's "--").
+export function sharePrincipal(who: { user?: string; group?: string; everyone?: boolean }, prefix = ""): string {
+  const principals = [
+    who.user === undefined ? null : `user:${who.user}`,
+    who.group === undefined ? null : `group:${who.group}`,
+    who.everyone === true ? "everyone" : null,
+  ].filter((p): p is string => p !== null);
+  if (principals.length !== 1) throw new UsageError(`name exactly one of ${prefix}user, ${prefix}group, ${prefix}everyone`);
+  return principals[0]!;
+}
 
 // Checked before anything else, so a bad level never needs a token. `none` removes the grant.
 export function checkShareLevel(level: string | undefined): string {
