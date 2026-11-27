@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { run } from "../src/cli/folio";
 import { folioMcpServer, MCP_SERVER_VERSION } from "../src/cli/mcp";
+import { NOT_FOUND_MESSAGE } from "../src/http/errors";
 import { createAgentToken } from "../src/domain/tokens";
 import { cliEnv } from "./support/cli-env";
 import { start, stop, type Running } from "./support/servers";
@@ -108,6 +109,14 @@ describe("the tools", () => {
     expect(res.text).toContain("(version 2)");
   });
 
+  test("publish sends capabilities: a page without db has no data, one published with it does", async () => {
+    const client = await connect();
+    const plain = ID.exec((await call(client, "publish", { file_path: page("plain.html") })).text)![0];
+    expect((await call(client, "data", { url: plain, verb: "set", path: "tasks/t1", doc: { a: 1 } })).isError).toBe(true);
+    const withDb = ID.exec((await call(client, "publish", { file_path: page("withdb.html", "<title>W</title>"), capabilities: { db: {} } })).text)![0];
+    expect((await call(client, "data", { url: withDb, verb: "set", path: "tasks/t1", doc: { a: 1 } })).text).toBe("set tasks/t1");
+  });
+
   test("a stale base is a conflict result, not an error, naming the saved folder and the live version", async () => {
     const client = await connect();
     const p = page();
@@ -168,7 +177,10 @@ describe("the tools", () => {
     expect(listed.text).toContain(id);
     expect(listed.text).toContain("Listed one");
     expect(listed.text.split("\t")).toHaveLength(4);
+    expect((await call(client, "list", { scope: "all", q: "Listed one" })).text).toContain(id);
+    expect((await call(client, "list", { scope: "nonsense" })).isError).toBe(true); // the server judges the scope
     expect((await call(client, "pin", { url: id })).text).toBe(`pinned ${id}`);
+    expect((await call(client, "list", { scope: "pinned" })).text).toContain(id);
     expect((await call(client, "unpin", { url: id })).text).toBe(`unpinned ${id}`);
     expect((await call(client, "delete", { url: id })).text).toBe(`trashed ${id}`);
     expect((await call(client, "restore", { url: id })).text).toBe(`restored ${id}`);
@@ -188,6 +200,14 @@ describe("the tools", () => {
     expect(again.isError).toBe(true);
     expect(again.text).toContain("force");
     expect((await call(client, "export", { url: id, format: "html", out, force: true })).isError).toBeFalsy();
+    const here = process.cwd();
+    process.chdir(work);
+    try {
+      const relative = await call(client, "export", { url: id, format: "html", out: "rel.html" });
+      expect(relative.text).toBe(join(realpathSync(work), "rel.html"));
+    } finally {
+      process.chdir(here);
+    }
   });
 
   test("share returns the grants; a bad level or no principal is an error", async () => {
@@ -204,10 +224,7 @@ describe("the tools", () => {
   test("data set, get and list round-trip", async () => {
     const client = await connect();
     const dbPage = page("db.html", "<title>D</title><p>db</p>");
-    // The publish tool has no capabilities input (the brief's list), so the page declares db through the CLI.
-    const lines: string[] = [];
-    await run(["publish", dbPage, "--capabilities", '{"db":{}}'], env, { out: (t) => lines.push(t), err: () => {}, bytes: () => {} });
-    const id = ID.exec(lines.join(""))![0];
+    const id = ID.exec((await call(client, "publish", { file_path: dbPage, capabilities: { db: {} } })).text)![0];
     expect((await call(client, "data", { url: id, verb: "set", path: "tasks/t1", doc: { a: 1 } })).text).toBe("set tasks/t1");
     expect((await call(client, "data", { url: id, verb: "update", path: "tasks/t1", doc: JSON.stringify({ b: 2 }) })).text).toBe("updated tasks/t1");
     const got = await call(client, "data", { url: id, verb: "get", path: "tasks/t1" });
@@ -221,7 +238,7 @@ describe("the tools", () => {
     const client = await connect();
     const res = await call(client, "read", { url: "A".repeat(22) });
     expect(res.isError).toBe(true);
-    expect(res.text.length).toBeGreaterThan(0);
+    expect(res.text).toBe(`not_found: ${NOT_FOUND_MESSAGE}`); // the server's code and message
     expect(res.text).not.toContain(token);
   });
 

@@ -6,8 +6,8 @@ import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
-  artifactId, artifactLine, AS_LEVELS, checkDataCall, checkShareLevel, conflictMessage, dataCall, DATA_VERBS, exportToFile, moreArtifacts, publishPage, publishTarget,
-  refuseExisting, requireFile, SHARE_LEVELS, shareWith, sharePrincipal, uploadFor, writeNew, zipNote,
+  actOnArtifact, artifactId, artifactLine, AS_LEVELS, checkDataCall, checkShareLevel, conflictMessage, dataCall, DATA_VERBS, dataText, exportToFile, grantLine, ID_ACTIONS,
+  moreArtifacts, publishPage, publishTarget, refuseExisting, requireFile, SHARE_LEVELS_OR_NONE, shareWith, sharePrincipal, uploadFor, writeNew, zipNote,
 } from "./actions";
 import { FolioApiError, FolioClient } from "./client";
 import { loadConfig, type Env } from "./state";
@@ -64,12 +64,13 @@ export function folioMcpServer(env: Env): McpServer {
     base: z.number().int().positive().optional().describe("the version your page is based on; normally remembered from the last publish"),
     title: z.string().optional(), description: z.string().optional(), icon: z.string().optional().describe("one short word naming the icon"),
     label: z.string().optional().describe("a note on this version"),
+    capabilities: z.record(z.string(), z.unknown()).optional().describe('what the page may use, as an object, e.g. {"db":{}} for shared data'),
   }, async (a) => {
     const page = realpathSync(requireFile(a.file_path));
     const files = Object.entries(a.files ?? {}).map(([published, local]) => uploadFor(published, local));
     const urlId = a.url === undefined ? undefined : artifactId(a.url, "url as an artifact id or a link ending /a/<id>");
     publishTarget(env, page, urlId, a.base); // a bad base is refused before the config is read
-    const details = { title: a.title, description: a.description, icon: a.icon, label: a.label };
+    const details = { title: a.title, description: a.description, icon: a.icon, label: a.label, capabilities: a.capabilities };
     const outcome = await publishPage(client(), env, { page, files, details, urlId, base: a.base });
     if (outcome.kind === "conflict") return ok(`conflict: ${conflictMessage(outcome, "base")}`);
     return `published ${outcome.url} (version ${outcome.version})`;
@@ -95,8 +96,8 @@ export function folioMcpServer(env: Env): McpServer {
   });
 
   tool("list", "List artifacts, one per line: id, last update, title, link.", {
-    scope: z.enum(["mine", "shared", "all"]).optional(), q: z.string().optional().describe("text to search for"),
-    limit: z.number().int().positive().max(200).optional(),
+    scope: z.string().optional().describe("which artifacts: mine (default), shared, all, pinned, ..."), q: z.string().optional().describe("text to search for"),
+    limit: z.number().int().positive().optional().describe("at most this many (the server caps it)"),
   }, async (a) => {
     const result = await client().list({ scope: a.scope, q: a.q, limit: a.limit });
     const lines = result.items.map(artifactLine);
@@ -104,17 +105,12 @@ export function folioMcpServer(env: Env): McpServer {
     return lines.length === 0 ? "no artifacts match" : lines.join("\n");
   });
 
-  for (const [name, description, act, done] of [
-    ["delete", "Move an artifact to the trash (30 days; restore undoes it).", (api: FolioClient, id: string) => api.trash(id), "trashed"],
-    ["restore", "Bring an artifact back from the trash.", (api: FolioClient, id: string) => api.restore(id), "restored"],
-    ["pin", "Pin an artifact to the top of the gallery.", (api: FolioClient, id: string) => api.pin(id), "pinned"],
-    ["unpin", "Unpin an artifact.", (api: FolioClient, id: string) => api.unpin(id), "unpinned"],
-  ] as const) {
-    tool(name, description, { url }, async (a) => {
-      const id = artifactId(a.url);
-      await act(client(), id);
-      return `${done} ${id}`;
-    });
+  const ID_DESCRIPTIONS: Record<string, string> = {
+    delete: "Move an artifact to the trash (30 days; restore undoes it).", restore: "Bring an artifact back from the trash.",
+    pin: "Pin an artifact to the top of the gallery.", unpin: "Unpin an artifact.",
+  };
+  for (const name of Object.keys(ID_ACTIONS)) {
+    tool(name, ID_DESCRIPTIONS[name]!, { url }, async (a) => actOnArtifact(client(), name, artifactId(a.url)));
   }
 
   tool("export", "Export an artifact to a file and return its path. A Markdown export of a page with media is a zip.", {
@@ -125,18 +121,18 @@ export function folioMcpServer(env: Env): McpServer {
     const id = artifactId(a.url);
     refuseExisting(a.out, a.force === true);
     const exported = await exportToFile(client(), id, a.format, { out: a.out, force: a.force === true });
-    return [exported.path, zipNote(exported)].filter((l) => l !== undefined).join("\n");
+    return [resolve(exported.path), zipNote(exported)].filter((l) => l !== undefined).join("\n");
   });
 
   tool("share", "Set who an artifact is shared with: one user, group or everyone, at a level (none removes the share). Only the owner can. Returns the grants now in force, one per line.", {
     url, user: z.string().optional(), group: z.string().optional(), everyone: z.boolean().optional(),
-    level: z.enum(["none", ...SHARE_LEVELS] as [string, ...string[]]),
+    level: z.enum(SHARE_LEVELS_OR_NONE as [string, ...string[]]),
   }, async (a) => {
     const id = artifactId(a.url);
     const principal = sharePrincipal({ user: a.user, group: a.group, everyone: a.everyone });
     const level = checkShareLevel(a.level);
     const grants = await shareWith(client(), id, principal, level);
-    return grants.length === 0 ? "no grants" : grants.map((g) => `${g.principal}\t${g.level}`).join("\n");
+    return grants.length === 0 ? "no grants" : grants.map(grantLine).join("\n");
   });
 
   tool("data", "Read or write the shared data of a page that declares the db capability (on its current version), as you or as a lower level. get and list return JSON; set, update and delete return what they did.", {
@@ -149,7 +145,7 @@ export function folioMcpServer(env: Env): McpServer {
     const opts = { doc: a.doc, asLevel: a.as_level };
     checkDataCall(a.verb, a.path, opts); // refused before the config is read, as on the command line
     const result = await dataCall(client(), id, a.verb, a.path, opts);
-    return "done" in result ? result.done : JSON.stringify(result.value);
+    return dataText(result);
   });
 
   return server;

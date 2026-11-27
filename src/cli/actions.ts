@@ -17,6 +17,8 @@ const LIVE_DIR = ".folio-live";
 export class UsageError extends Error {}
 
 export const SHARE_LEVELS: readonly string[] = ["view", "comment", "interact", "admin"];
+// What a share may be set to: a level, or `none` to take the share back.
+export const SHARE_LEVELS_OR_NONE: readonly string[] = [...SHARE_LEVELS, "none"];
 // The db levels below the owner's: --as-level can only lower a level, and only the owner is above them all.
 export const AS_LEVELS: readonly string[] = DB_LEVELS.filter((level) => level !== "owner");
 // What each verb sends as the db capability's method, whether it takes a JSON body, and what it prints.
@@ -219,7 +221,7 @@ export function sharePrincipal(who: { user?: string; group?: string; everyone?: 
 
 // Checked before anything else, so a bad level never needs a token. `none` removes the grant.
 export function checkShareLevel(level: string | undefined): string {
-  if (level === undefined || ![...SHARE_LEVELS, "none"].includes(level)) throw new UsageError(`--level must be one of ${[...SHARE_LEVELS, "none"].join(", ")}`);
+  if (level === undefined || !SHARE_LEVELS_OR_NONE.includes(level)) throw new UsageError(`--level must be one of ${SHARE_LEVELS_OR_NONE.join(", ")}`);
   return level;
 }
 
@@ -231,6 +233,26 @@ export async function shareWith(api: FolioClient, id: string, principal: string,
   if (shown.grants === undefined) throw new FolioApiError(403, "not_owner", "only the owner can change who an artifact is shared with");
   const kept = shown.grants.filter((g) => g.principal !== principal);
   return api.setGrants(id, level === "none" ? kept : [...kept, { principal, level }]);
+}
+
+// One grant as one tab-separated line: who, level.
+export const grantLine = (g: Grant): string => `${g.principal}\t${g.level}`;
+
+// ---- trash and pins ----
+
+// The commands that take an artifact id and do one thing to it, and the word each reports.
+export const ID_ACTIONS: Record<string, { act: (api: FolioClient, id: string) => Promise<void>; done: string }> = {
+  delete: { act: (api, id) => api.trash(id), done: "trashed" },
+  restore: { act: (api, id) => api.restore(id), done: "restored" },
+  pin: { act: (api, id) => api.pin(id), done: "pinned" },
+  unpin: { act: (api, id) => api.unpin(id), done: "unpinned" },
+};
+
+// Does `verb` (a key of ID_ACTIONS) to the artifact and returns "<done> <id>".
+export async function actOnArtifact(api: FolioClient, verb: string, id: string): Promise<string> {
+  const action = ID_ACTIONS[verb]!;
+  await action.act(api, id);
+  return `${action.done} ${id}`;
 }
 
 // ---- data ----
@@ -285,3 +307,6 @@ export async function dataCall(
   const value = await api.runtime(id, version, "db", method, [request]);
   return done === undefined ? { value } : { done: `${done} ${path}` };
 }
+
+// What a data call prints: what it did, or the JSON value it read.
+export const dataText = (result: { value: unknown } | { done: string }): string => ("done" in result ? result.done : JSON.stringify(result.value));

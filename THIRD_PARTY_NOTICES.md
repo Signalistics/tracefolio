@@ -27,12 +27,28 @@ Each licence was read from the package's own `package.json` and licence file.
 | `turndown-plugin-gfm` | 1.0.2 | MIT | server: tables and other GitHub-flavoured Markdown in exports (`src/export/markdown.ts`) |
 | `puppeteer-core` | 25.18.1 | Apache-2.0 | server: driving headless Chrome for PDF, PNG and Markdown exports (`src/export/render.ts`); also the browser tests (`tests/e2e/`) |
 | `marked` | 18.2.1 | MIT (with a BSD-3-Clause notice for the original Markdown) | CLI: `folio import-claude` (`src/cli/importclaude.ts`) |
-| `@modelcontextprotocol/sdk` | 1.32.2 | MIT | CLI: `folio mcp`, the MCP server for agents (`src/cli/mcp.ts`, `src/cli/folio.ts`); bundled into the compiled `folio` binary |
+| `@modelcontextprotocol/sdk` | 1.32.2 | MIT | CLI: `folio mcp`, the MCP server for agents (`src/cli/mcp.ts`, `src/cli/folio.ts`); bundled into the compiled `folio` binary (with the packages listed below) |
 | `zod` | 4.6.7 | MIT | CLI: the input schemas of the `folio mcp` tools (`src/cli/mcp.ts`); a required peer of the MCP SDK |
 | `typescript` | 7.0.2 | Apache-2.0 | development only: `bun run typecheck` |
 | `@types/bun` | 1.4.5 | MIT | development only: type declarations |
 | `@types/jsdom` | 30.0.0 | MIT | development only: type declarations |
 | `@types/turndown` | 5.0.6 | MIT | development only: type declarations |
+
+### Packages the MCP SDK brings into the compiled `folio` binary
+
+`bun run build:cli` bundles `@modelcontextprotocol/sdk` and `zod` into the one `folio` binary, together with
+the packages the SDK's client and server code load from them. These were read from the bundle's
+`node_modules/<package>` paths (the SDK also installs `express` and its dependencies, which the CLI does not
+load), with each licence from the package's own `package.json` and licence file:
+
+| Package | Version | Licence | Copyright |
+|---|---|---|---|
+| `ajv` | 8.20.0 | MIT | 2015-2021 Evgeny Poberezkin |
+| `ajv-formats` | 3.0.1 | MIT | 2020 Evgeny Poberezkin |
+| `fast-deep-equal` | 3.1.3 | MIT | 2017 Evgeny Poberezkin |
+| `json-schema-traverse` | 1.0.0 | MIT | 2017 Evgeny Poberezkin |
+| `fast-uri` | 3.1.9 | BSD-3-Clause | 2011-2021 Gary Court; 2021-present The Fastify team |
+| `zod-to-json-schema` | 3.25.2 | ISC | 2020 Stefan Terdell |
 
 ### Copyright lines
 
@@ -70,16 +86,18 @@ top of the file:
 
 ## Everything installed
 
-`bun install` puts 70 packages in `node_modules` (`bun.lock` has 89 entries; the other 19 are
-TypeScript's builds for other platforms, Apache-2.0, development only). Of the 70:
+`bun install` puts 157 packages at the top of `node_modules` (`bun.lock` has 184 entries; the others are
+TypeScript's builds for other platforms, Apache-2.0, development only, and a few copies nested under other
+packages). Of the 157:
 
-- MIT: 51.
+- MIT: 128.
 - Apache-2.0: 7 (`puppeteer-core`, `@puppeteer/browsers`, `chromium-bidi`, `webdriver-bidi-protocol`,
   `xml-name-validator`, `typescript` and its platform build).
 - MPL-2.0 OR Apache-2.0: 1 (`dompurify`, taken as Apache-2.0).
-- BSD-3-Clause: 2 (`devtools-protocol`, `tough-cookie`).
-- BSD-2-Clause: 3 (`@mixmark-io/domino`, `entities`, `webidl-conversions`).
-- ISC: 5 (`cliui`, `get-caller-file`, `saxes`, `y18n`, `yargs-parser`).
+- BSD-3-Clause: 4 (`devtools-protocol`, `tough-cookie`, `fast-uri`, `qs`).
+- BSD-2-Clause: 4 (`@mixmark-io/domino`, `entities`, `webidl-conversions`, `json-schema-typed`).
+- ISC: 12 (`cliui`, `get-caller-file`, `inherits`, `isexe`, `once`, `saxes`, `setprototypeof`, `which`, `wrappy`,
+  `y18n`, `yargs-parser`, `zod-to-json-schema`).
 - Blue Oak Model License 1.0.0: 1 (`lru-cache`).
 
 None is GPL, LGPL, AGPL or unlicensed. All of them can be used by an MIT project.

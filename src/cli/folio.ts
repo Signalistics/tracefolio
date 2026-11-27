@@ -5,16 +5,14 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { mediaType } from "../domain/mediatype";
 import { isObject } from "../domain/values";
 import {
-  artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, exportToFile, isDataVerb, moreArtifacts,
+  actOnArtifact, artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, dataText, exportToFile, grantLine, isDataVerb, moreArtifacts,
   publishPage, publishTarget, refuseExisting, requireFile, shareWith, sharePrincipal, UsageError, uploadFor, writeNew, zipNote,
 } from "./actions";
 import { FolioApiError, FolioClient, type Details, type FileUpload } from "./client";
 import { importClaudeDir, summarize } from "./importclaude";
-import { folioMcpServer } from "./mcp";
 import { ConfigError, loadConfig, type Env } from "./state";
 
 const USAGE = `usage:
@@ -146,10 +144,9 @@ async function read(args: string[], io: Io, client: () => FolioClient): Promise<
 }
 
 // delete, restore, pin and unpin: one id, one call, one line saying what happened.
-async function byId(args: string[], io: Io, act: (api: FolioClient, id: string) => Promise<void>, done: string, client: () => FolioClient): Promise<number> {
+async function byId(args: string[], io: Io, verb: string, client: () => FolioClient): Promise<number> {
   const id = artifactId(exactly(parse(args, {}).positionals, 1, "one <id>")[0]!);
-  await act(client(), id);
-  io.out(`${done} ${id}\n`);
+  io.out(await actOnArtifact(client(), verb, id) + "\n");
   return 0;
 }
 
@@ -190,7 +187,7 @@ async function share(args: string[], io: Io, client: () => FolioClient): Promise
   const id = artifactId(exactly(positionals, 1, "one <id>")[0]!);
   const principal = sharePrincipal({ user: str(values, "user"), group: str(values, "group"), everyone: values.everyone === true }, "--");
   const level = checkShareLevel(str(values, "level"));
-  for (const g of await shareWith(client(), id, principal, level)) io.out(`${g.principal}\t${g.level}\n`);
+  for (const g of await shareWith(client(), id, principal, level)) io.out(grantLine(g) + "\n");
   return 0;
 }
 
@@ -226,7 +223,7 @@ async function data(args: string[], io: Io, client: () => FolioClient): Promise<
   const opts = { doc: json, asLevel: str(values, "as-level") };
   checkDataCall(verb, path, opts); // everything the server need not see is refused before the config is read
   const result = await dataCall(client(), id, verb, path, opts);
-  io.out("done" in result ? result.done + "\n" : JSON.stringify(result.value) + "\n");
+  io.out(dataText(result) + "\n");
   return 0;
 }
 
@@ -235,6 +232,8 @@ async function data(args: string[], io: Io, client: () => FolioClient): Promise<
 // Serves the tools on stdin/stdout until the client closes the input. stdout is the protocol's: nothing else writes to it.
 async function mcp(args: string[], env: Env): Promise<number> {
   exactly(parse(args, {}).positionals, 0, "no arguments");
+  // Loaded here so the other commands never load the SDK, zod or ajv.
+  const [{ folioMcpServer }, { StdioServerTransport }] = await Promise.all([import("./mcp"), import("@modelcontextprotocol/sdk/server/stdio.js")]);
   const server = folioMcpServer(env);
   const transport = new StdioServerTransport();
   const closed = new Promise<void>((done) => { server.server.onclose = done; });
@@ -262,10 +261,10 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
       case "publish": return await publish(args, env, io, client);
       case "list": return await list(args, io, client);
       case "read": return await read(args, io, client);
-      case "delete": return await byId(args, io, (api, id) => api.trash(id), "trashed", client);
-      case "restore": return await byId(args, io, (api, id) => api.restore(id), "restored", client);
-      case "pin": return await byId(args, io, (api, id) => api.pin(id), "pinned", client);
-      case "unpin": return await byId(args, io, (api, id) => api.unpin(id), "unpinned", client);
+      case "delete": return await byId(args, io, "delete", client);
+      case "restore": return await byId(args, io, "restore", client);
+      case "pin": return await byId(args, io, "pin", client);
+      case "unpin": return await byId(args, io, "unpin", client);
       case "asset": return await asset(args, io, client);
       case "export": return await exportCommand(args, io, client);
       case "share": return await share(args, io, client);
