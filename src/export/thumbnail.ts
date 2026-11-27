@@ -9,7 +9,7 @@ import type { Database } from "bun:sqlite";
 import type { Page } from "puppeteer-core";
 import type { Config } from "../config";
 import { getArtifact, getVersion, NotFoundError } from "../domain/artifacts";
-import { baseType } from "../domain/mediatype";
+import { baseType, isBareType } from "../domain/mediatype";
 import {
   THUMB_HEIGHT, THUMB_WIDTH, nextPendingThumb, rankImages, recordThumb, recordThumbFailure, stillCurrent,
   type ImageCandidate, type PendingThumb, type ThumbSource,
@@ -23,6 +23,7 @@ import { exportReader, type ExportReader } from "./stored";
 
 const WEBP_QUALITY = 80;
 const BUSY_RETRY_MS = 60_000; // the export queue was full: people's exports go first
+const MAX_THUMB_IMAGE_BYTES = 16 * 2 ** 20; // a picture past this is not a candidate: it travels base64 through the browser protocol
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const WEBP = { type: "webp", quality: WEBP_QUALITY } as const;
 
@@ -58,9 +59,12 @@ async function pagePictures(): Promise<ImageCandidate[]> {
 async function bestPicture(page: Page, reader: ExportReader): Promise<string | null> {
   const ranked = rankImages(await page.evaluate(pagePictures));
   for (const candidate of ranked) {
-    const file = await reader.read(candidate.url, page.url());
-    const type = file === null ? "" : baseType(file.type);
-    if (file === null || !type.startsWith("image/") || type === "image/svg+xml") continue;
+    const file = await reader.read(candidate.url, page.url(), MAX_THUMB_IMAGE_BYTES);
+    // A data: URI's type is whatever the page wrote before its first , or ;, so it must be a plain
+    // type/subtype before it is trusted. (A data: URI is not sized by the reader.)
+    if (file === null || !isBareType(file.type) || file.bytes.length > MAX_THUMB_IMAGE_BYTES) continue;
+    const type = baseType(file.type);
+    if (!type.startsWith("image/") || type === "image/svg+xml") continue;
     return `data:${type};base64,${Buffer.from(file.bytes).toString("base64")}`;
   }
   return null;
@@ -68,18 +72,23 @@ async function bestPicture(page: Page, reader: ExportReader): Promise<string | n
 
 // The picture scaled to cover the thumbnail and centred, drawn in a second page of the same browser.
 // It gets a context of its own: the render's context closes any window the page opens. Nothing on it
-// is external (the picture is part of the document), so it needs no request guard. Null when the
-// browser cannot draw it.
+// is external (the picture is part of the document), so it needs no request guard. The markup holds
+// no page data: the picture is set from here, never written into the HTML. Null when the browser
+// cannot draw it.
 async function coverPicture(page: Page, picture: string): Promise<Uint8Array | null> {
   const context = await page.browser().createBrowserContext();
   try {
     const canvas = await context.newPage();
     await canvas.setViewport({ width: THUMB_WIDTH, height: THUMB_HEIGHT });
     await canvas.setContent(
-      `<!doctype html><body style="margin:0"><img id="p" src="${picture}" ` +
+      `<!doctype html><body style="margin:0"><img id="p" ` +
       `style="display:block;width:${THUMB_WIDTH}px;height:${THUMB_HEIGHT}px;object-fit:cover;object-position:center"></body>`,
     );
-    const drawn = await canvas.evaluate(() => (document.getElementById("p") as HTMLImageElement).decode().then(() => true, () => false));
+    const drawn = await canvas.evaluate((src) => {
+      const img = document.getElementById("p") as HTMLImageElement;
+      img.src = src;
+      return img.decode().then(() => true, () => false);
+    }, picture);
     return drawn ? await canvas.screenshot(WEBP) : null;
   } finally {
     await context.close().catch(() => undefined);

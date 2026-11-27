@@ -98,6 +98,15 @@ describe("making a thumbnail", () => {
     expect(out.source).toBe("page");
   });
 
+  test("an image whose data: URI type carries markup is not drawn into the cover page", async () => {
+    // The type is whatever the page wrote before the first , or ;: it must never reach the cover page's HTML.
+    const uri = `data:image/png"><script>document.title=1</script>;base64,${Buffer.from(big).toString("base64")}`;
+    const id = await publishPage(`<title>P</title><p>words</p><img src='${uri}' style="width:800px">`);
+    const out = await makeThumbnail(db, cfg, id, 1);
+    expect(out.source).toBe("page");
+    expect(await webpSize(out.bytes)).toEqual({ w: THUMB_WIDTH, h: THUMB_HEIGHT });
+  });
+
   test("a page that never lets go of the browser is a failed render", async () => {
     const id = await publishPage('<title>P</title><p>x</p><script>addEventListener("load", () => { for (;;) {} });</script>');
     await expect(makeThumbnail(db, cfg, id, 1)).rejects.toBeInstanceOf(RenderFailedError);

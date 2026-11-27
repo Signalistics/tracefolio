@@ -59,7 +59,9 @@ version.
   page links that agent already opened either; they last until they expire, or until the person the
   token acts for is disabled.
 - **Exports run untrusted pages on the server.** PDF, PNG and Markdown exports load the page in
-  headless Chrome on the server, with Chrome's own sandbox. Video uploads are read by ffmpeg. Both
+  headless Chrome on the server, with Chrome's own sandbox. So does making a thumbnail: every
+  create, publish and import, and each server start for versions that have none yet, loads the page
+  in that Chrome, as nobody (no one's saved storage, no sign-in). Video uploads are read by ffmpeg. Both
   are large programs that parse untrusted input; keep them updated.
 - **Signed-in people are trusted with resources.** There is no rate limit on uploads. An artifact
   may hold 20 GiB of files by default, and anyone who can open an artifact can queue exports of it.
