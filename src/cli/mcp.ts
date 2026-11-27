@@ -1,0 +1,152 @@
+// folio mcp: TraceFolio's tools for agents, over the Model Context Protocol. Each tool calls the same
+// functions the folio commands do (actions.ts); this file only names the inputs and turns results and
+// errors into tool results. stdout belongs to the protocol, so nothing here writes to it.
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import {
+  actOnArtifact, artifactId, artifactLine, AS_LEVELS, checkDataCall, checkShareLevel, conflictMessage, dataCall, DATA_VERBS, dataText, exportToFile, grantLine, ID_ACTIONS,
+  moreArtifacts, publishPage, publishTarget, refuseExisting, requireFile, SHARE_LEVELS_OR_NONE, shareWith, sharePrincipal, uploadFor, writeNew, zipNote,
+} from "./actions";
+import { FolioApiError, FolioClient } from "./client";
+import { loadConfig, type Env } from "./state";
+
+// What the server says it is. Not read from package.json, which would put the whole file in the binary; tests/mcp.test.ts checks they agree.
+export const MCP_SERVER_VERSION = "0.4.0";
+const MAX_TEXT_BYTES = 1024 * 1024;
+
+type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+
+const ok = (text: string): ToolResult => ({ content: [{ type: "text", text }] });
+
+// Every failure (the server's answer, a usage problem, a missing token, a file that cannot be written)
+// reaches the agent as a tool error with its message; none of those messages holds the token.
+function failure(err: unknown): ToolResult {
+  const text = err instanceof FolioApiError ? `${err.code}: ${err.message}` : err instanceof Error ? err.message : String(err);
+  return { content: [{ type: "text", text }], isError: true };
+}
+
+// The file's text when it is UTF-8 and small enough to put in an agent's context; null otherwise.
+function textOf(data: Uint8Array): string | null {
+  if (data.byteLength > MAX_TEXT_BYTES) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return null;
+  }
+}
+
+const url = z.string().describe("the artifact's id, or a link ending /a/<id>");
+
+export function folioMcpServer(env: Env): McpServer {
+  const server = new McpServer({ name: "folio", version: MCP_SERVER_VERSION });
+  // Made per call, so a missing or bad config fails that call and the server still starts and lists its tools.
+  const client = (): FolioClient => new FolioClient(loadConfig(env));
+
+  function tool<S extends z.ZodRawShape>(name: string, description: string, inputSchema: S, handler: (args: z.infer<z.ZodObject<S>>) => Promise<string | ToolResult>): void {
+    const callback = async (args: z.infer<z.ZodObject<S>>): Promise<ToolResult> => {
+      try {
+        const result = await handler(args);
+        return typeof result === "string" ? ok(result) : result;
+      } catch (err) {
+        return failure(err);
+      }
+    };
+    // The SDK cannot infer the callback's argument type from a schema that is generic here; each call site is typed by `S`.
+    server.registerTool(name, { description, inputSchema }, callback as never);
+  }
+
+  tool("publish", "Publish a page (an HTML file) to TraceFolio. A new page makes a new artifact; a page already published from here updates it as its next version. If someone published a newer version first, nothing is overwritten: the live files are saved beside your page and the result says where and which version is live; merge them, then publish again with base set to that version.", {
+    file_path: z.string().describe("the page: a local HTML file"),
+    files: z.record(z.string(), z.string()).optional().describe("supporting files: the path each is published under, mapped to the local file"),
+    url: url.optional().describe("publish as a new version of this artifact (id or link ending /a/<id>), instead of the one this page was last published as"),
+    base: z.number().int().positive().optional().describe("the version your page is based on; normally remembered from the last publish"),
+    title: z.string().optional(), description: z.string().optional(), icon: z.string().optional().describe("one short word naming the icon"),
+    label: z.string().optional().describe("a note on this version"),
+    capabilities: z.record(z.string(), z.unknown()).optional().describe('what the page may use, as an object, e.g. {"db":{}} for shared data'),
+  }, async (a) => {
+    const page = realpathSync(requireFile(a.file_path));
+    const files = Object.entries(a.files ?? {}).map(([published, local]) => uploadFor(published, local));
+    const urlId = a.url === undefined ? undefined : artifactId(a.url, "url as an artifact id or a link ending /a/<id>");
+    publishTarget(env, page, urlId, a.base); // a bad base is refused before the config is read
+    const details = { title: a.title, description: a.description, icon: a.icon, label: a.label, capabilities: a.capabilities };
+    const outcome = await publishPage(client(), env, { page, files, details, urlId, base: a.base });
+    if (outcome.kind === "conflict") return ok(`conflict: ${conflictMessage(outcome, "base")}`);
+    return `published ${outcome.url} (version ${outcome.version})`;
+  });
+
+  tool("read", `Read one file of an artifact: the text of a UTF-8 file under 1 MiB. Anything else (an image, a large file) is not returned; give out to save it to a file and get its path.`, {
+    url, path: z.string().optional().describe("the file's published path (default index.html)"),
+    version: z.number().int().positive().optional().describe("a version (default the current one)"),
+    out: z.string().optional().describe("save the file here instead of returning its text"),
+    force: z.boolean().optional().describe("overwrite out if it exists"),
+  }, async (a) => {
+    const id = artifactId(a.url);
+    refuseExisting(a.out, a.force === true);
+    const path = a.path ?? "index.html";
+    const data = await client().file(id, path, a.version);
+    if (a.out !== undefined) {
+      writeNew(a.out, data, a.force === true);
+      return resolve(a.out);
+    }
+    const text = textOf(data);
+    if (text === null) throw new Error(`${path} is not UTF-8 text under 1 MiB (${data.byteLength} bytes); give out to save it to a file`);
+    return text;
+  });
+
+  tool("list", "List artifacts, one per line: id, last update, title, link.", {
+    scope: z.string().optional().describe("which artifacts: mine (default), shared, all, pinned, ..."), q: z.string().optional().describe("text to search for"),
+    limit: z.number().int().positive().optional().describe("at most this many (the server caps it)"),
+  }, async (a) => {
+    const result = await client().list({ scope: a.scope, q: a.q, limit: a.limit });
+    const lines = result.items.map(artifactLine);
+    if (result.next !== null) lines.push(moreArtifacts("limit"));
+    return lines.length === 0 ? "no artifacts match" : lines.join("\n");
+  });
+
+  const ID_DESCRIPTIONS: Record<string, string> = {
+    delete: "Move an artifact to the trash (30 days; restore undoes it).", restore: "Bring an artifact back from the trash.",
+    pin: "Pin an artifact to the top of the gallery.", unpin: "Unpin an artifact.",
+  };
+  for (const name of Object.keys(ID_ACTIONS)) {
+    tool(name, ID_DESCRIPTIONS[name]!, { url }, async (a) => actOnArtifact(client(), name, artifactId(a.url)));
+  }
+
+  tool("export", "Export an artifact to a file and return its path. A Markdown export of a page with media is a zip.", {
+    url, format: z.string().describe("pdf, png, md, html or zip"),
+    out: z.string().optional().describe("where to write it (default: the server's file name, in the current directory)"),
+    force: z.boolean().optional().describe("overwrite out if it exists"),
+  }, async (a) => {
+    const id = artifactId(a.url);
+    refuseExisting(a.out, a.force === true);
+    const exported = await exportToFile(client(), id, a.format, { out: a.out, force: a.force === true });
+    return [resolve(exported.path), zipNote(exported)].filter((l) => l !== undefined).join("\n");
+  });
+
+  tool("share", "Set who an artifact is shared with: one user, group or everyone, at a level (none removes the share). Only the owner can. Returns the grants now in force, one per line.", {
+    url, user: z.string().optional(), group: z.string().optional(), everyone: z.boolean().optional(),
+    level: z.enum(SHARE_LEVELS_OR_NONE as [string, ...string[]]),
+  }, async (a) => {
+    const id = artifactId(a.url);
+    const principal = sharePrincipal({ user: a.user, group: a.group, everyone: a.everyone });
+    const level = checkShareLevel(a.level);
+    const grants = await shareWith(client(), id, principal, level);
+    return grants.length === 0 ? "no grants" : grants.map(grantLine).join("\n");
+  });
+
+  tool("data", "Read or write the shared data of a page that declares the db capability (on its current version), as you or as a lower level. get and list return JSON; set, update and delete return what they did.", {
+    url, verb: z.enum(Object.keys(DATA_VERBS) as [string, ...string[]]),
+    path: z.string().describe("a document (tasks/t1) for get, set, update, delete; a collection (tasks) for list"),
+    doc: z.union([z.record(z.string(), z.unknown()), z.string()]).optional().describe("the document, as an object or JSON text: required for set and update, refused otherwise"),
+    as_level: z.enum(AS_LEVELS as [string, ...string[]]).optional().describe("act with a lower level than yours, to see what that person would"),
+  }, async (a) => {
+    const id = artifactId(a.url);
+    const opts = { doc: a.doc, asLevel: a.as_level };
+    checkDataCall(a.verb, a.path, opts); // refused before the config is read, as on the command line
+    const result = await dataCall(client(), id, a.verb, a.path, opts);
+    return dataText(result);
+  });
+
+  return server;
+}

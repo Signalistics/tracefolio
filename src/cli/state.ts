@@ -14,7 +14,7 @@ export type State = Record<string, Published>;
 // Something the user must fix (a missing token, a damaged file); the command reports it and exits 1.
 export class ConfigError extends Error {}
 
-type Env = Record<string, string | undefined>;
+export type Env = Record<string, string | undefined>;
 
 export function configDir(env: Env): string {
   return env.FOLIO_CONFIG ?? join(env.HOME ?? homedir(), ".config", "folio");

@@ -257,6 +257,9 @@ or put them in `~/.config/folio/cli.json`:
 `cli.json`. An agent acts with the rights of the person who made its token. An agent token carries
 no groups, so a share to a group does not reach agents.
 
+`folio mcp` gives an agent the same commands as tools, using the same settings; see
+[Agents (MCP)](README.md#agents-mcp).
+
 ## Exports and videos
 
 PDF, PNG and Markdown exports run the page in headless Chrome. The server starts it on the first
