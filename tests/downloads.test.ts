@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { checkDownload } from "../src/domain/downloads";
-import { startServer, type RunningServer } from "../src/server";
+import type { RunningServer } from "../src/server";
+import { startQuietServer } from "./support/servers";
 
 describe("checkDownload", () => {
   test("every allowed extension is allowed, in any case", () => {
@@ -94,7 +95,7 @@ describe("the check route", () => {
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "folio-downloads-"));
-    srv = startServer(loadConfig({
+    srv = startQuietServer(loadConfig({
       FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key", FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: dir, FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0",
     }));
     base = `http://127.0.0.1:${srv.app.port}`;

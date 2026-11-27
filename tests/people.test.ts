@@ -8,7 +8,8 @@ import { loadConfig, type Config } from "../src/config";
 import { colorFor, recordPerson, viewerId } from "../src/domain/people";
 import { createAgentToken } from "../src/domain/tokens";
 import { serveList } from "../src/bridge/dispatch";
-import { startServer, type RunningServer } from "../src/server";
+import type { RunningServer } from "../src/server";
+import { startQuietServer } from "./support/servers";
 
 let dir: string;
 let cfg: Config;
@@ -29,7 +30,7 @@ beforeAll(async () => {
     FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "gw-key", FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: dir,
     FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0",
   });
-  srv = startServer(cfg);
+  srv = startQuietServer(cfg);
   base = `http://127.0.0.1:${srv.app.port}`;
 });
 

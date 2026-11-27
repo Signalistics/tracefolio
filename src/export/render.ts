@@ -161,6 +161,14 @@ function guardRequests(page: Page, cfg: Config, handle: (req: Request) => Promis
 }
 
 let browser: Promise<Browser> | null = null;
+// Whether the last launch worked. A Chrome that is found but will not start is told once, and callers
+// that only want to know whether a render can succeed (the thumbnail worker) ask rendererAvailable.
+let launchFailed = false;
+
+// False when no Chrome was found, or the last attempt to start one failed; the next attempt may succeed.
+export function rendererAvailable(cfg: Pick<Config, "chromePath">): boolean {
+  return cfg.chromePath !== null && !launchFailed;
+}
 
 function sharedBrowser(cfg: Config): Promise<Browser> {
   if (cfg.chromePath === null) return Promise.reject(new NoBrowserError());
@@ -172,8 +180,15 @@ function sharedBrowser(cfg: Config): Promise<Browser> {
     });
     browser = launching;
     launching.then(
-      (b) => b.on("disconnected", () => { if (browser === launching) browser = null; }),
-      () => { if (browser === launching) browser = null; },
+      (b) => {
+        launchFailed = false;
+        b.on("disconnected", () => { if (browser === launching) browser = null; });
+      },
+      (err) => {
+        if (!launchFailed) console.error("export: Chrome would not start:", err instanceof Error ? err.message : err);
+        launchFailed = true;
+        if (browser === launching) browser = null;
+      },
     );
   }
   return browser;
@@ -337,7 +352,8 @@ export async function showVideoPosters(page: Page, db: Database, cfg: Config): P
 // closed afterwards whatever happens. A window the page opens is closed at once and a dialog is
 // dismissed at once: the render is of the one page, and nobody is there to answer it. The page is laid
 // out in a 1280 x 800 screen unless `viewport` names another window. With a `live` scope the page's
-// runtime reads its data through the binding; without one, a page's capabilities are unavailable.
+// runtime reads its data through the binding; without one, a page's capabilities are unavailable and
+// it is served as no one: no saved storage, and a link whose user was disabled still loads.
 export async function renderPage<T>(
   db: Database, cfg: Config, source: RenderSource, fn: (page: Page) => Promise<T>, live?: LiveScope, viewport: Viewport = SCREEN,
 ): Promise<T> {
@@ -363,7 +379,8 @@ async function renderInContext<T>(
     });
     page.on("dialog", (dialog) => void dialog.dismiss().catch(() => undefined));
     await page.setViewport(viewport);
-    await guardRequests(page, cfg, contentHandler(db, cfg));
+    // Without a live scope the render is for everyone (a thumbnail), so the page also gets no storage.
+    await guardRequests(page, cfg, contentHandler(db, cfg, { anonymous: live === undefined }));
     if (live) {
       await page.exposeFunction(EXPORT_BINDING, (cap: unknown, method: unknown, args: unknown) =>
         answerExportCall(db, cfg, live.viewer, live.artifactId, live.version, { cap, method, args }));

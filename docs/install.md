@@ -7,8 +7,8 @@ behind a TLS proxy, backups and updates. The commands, settings and files are na
 
 - **Linux.** macOS should work but is untested.
 - **[Bun](https://bun.sh).** Tested with Bun 1.3.14.
-- **Chrome or Chromium**, for PDF, PNG and Markdown exports. Tested with Google Chrome 157. Without one, everything else works and
-  those exports answer `no_browser`. On macOS, Chrome is not on the `PATH`, so set
+- **Chrome or Chromium**, for PDF, PNG and Markdown exports and for the thumbnails on gallery cards. Tested with Google Chrome 157.
+  Without one, everything else works, those exports answer `no_browser`, and there are no thumbnails. On macOS, Chrome is not on the `PATH`, so set
   `FOLIO_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`.
 - **ffmpeg** (with the `ffprobe` that comes with it), for videos. Without it, videos are kept as
   uploaded, with no poster frame.
@@ -95,7 +95,7 @@ settings file (see [Running as a service](#running-as-a-service)), which the ser
 | `FOLIO_DATA` | `$XDG_DATA_HOME/folio`, else `~/.local/share/folio` | The data folder. |
 | `FOLIO_TOKEN_SECRET` | the file `token-secret` in the data folder | Signs page links. At least 32 bytes when set. |
 | `FOLIO_ID_SECRET` | the file `id-secret` in the data folder | Derives the id each person has on each page. At least 32 bytes when set. Never change it (see Backups). |
-| `FOLIO_CHROME` | the first of `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` on the `PATH` | The browser used for exports. |
+| `FOLIO_CHROME` | the first of `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` on the `PATH` | The browser used for exports and thumbnails. |
 | `FOLIO_EXPORT_BROWSER_IDLE_MS` | `60000` | How long the export browser stays open with no exports, in milliseconds. |
 | `FOLIO_VIEW_TOKEN_TTL` | `43200` | How long a page link lasts, in seconds (12 hours). |
 | `FOLIO_LIMIT_PAGE_BYTES` | `16777216` (16 MiB) | Largest page file. |
@@ -262,6 +262,10 @@ no groups, so a share to a group does not reach agents.
 PDF, PNG and Markdown exports run the page in headless Chrome. The server starts it on the first
 export and closes it after a minute with nothing to do. The start-up line `folio chrome:` shows which
 browser it found, or `exports off`. Zip and single-HTML exports need no browser.
+
+Thumbnails use the same Chrome. Every create, publish and import renders the new page there, as
+nobody, to make its thumbnail, and each server start does the same for any current version that
+has none yet. Without Chrome there are no thumbnails.
 
 Video uploads use ffmpeg to take a poster frame and, when needed, to move the file's index to the
 front so it plays before it has fully loaded. Nothing is re-encoded. The start-up line says

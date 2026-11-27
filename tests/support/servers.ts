@@ -31,9 +31,10 @@ export function freePort(): Promise<number> {
 
 // `publicContent` names the content origin pages are told to use; by default it is the loopback address,
 // so a browser can reach it. A test can name a host that does not resolve, as a public name would offline.
+// The server's thumbnail maker runs only when `thumbnails` is set (see startQuietServer).
 export async function start(
   extraEnv: Record<string, string> = {}, publicContent = (port: number) => `http://127.0.0.1:${port}`,
-  opts: Parameters<typeof loadConfig>[1] = {},
+  opts: Parameters<typeof loadConfig>[1] = {}, { thumbnails = false }: { thumbnails?: boolean } = {},
 ): Promise<Running> {
   const dir = await mkdtemp(join(tmpdir(), "folio-e2e-"));
   const [appPort, contentPort] = [await freePort(), await freePort()];
@@ -45,7 +46,17 @@ export async function start(
     FOLIO_PUBLIC_APP_ORIGIN: app, FOLIO_PUBLIC_CONTENT_ORIGIN: content,
     ...extraEnv,
   }, opts);
-  return { cfg, srv: startServer(cfg), dir, app, content };
+  return { cfg, srv: thumbnails ? startServer(cfg) : startQuietServer(cfg), dir, app, content };
+}
+
+// startServer with its thumbnail maker stopped before it renders anything: a test that publishes must
+// not find a background render holding an export slot or Chrome, or making the server's stop wait.
+// The maker's first look happens at start, but it renders only after its turn in the export queue,
+// and by then it has been told to stop.
+export function startQuietServer(cfg: Config): RunningServer {
+  const srv = startServer(cfg);
+  void srv.thumbnails.stop();
+  return srv;
 }
 
 export async function stop(r: Running | undefined): Promise<void> {

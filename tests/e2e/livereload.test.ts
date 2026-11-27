@@ -7,9 +7,8 @@ import { join } from "node:path";
 import puppeteer, { type Browser, type HTTPRequest, type Page } from "puppeteer-core";
 import { publishVersion } from "../../src/domain/artifacts";
 import { setDoc } from "../../src/domain/db/store";
-import { startServer } from "../../src/server";
 import { openDb } from "../../src/store/db";
-import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
+import { GATEWAY, publish, start, startQuietServer, stop, type Running } from "../support/servers";
 
 const WAIT_MS = 10_000;
 const RELOAD_MS = 3_000; // how soon an open view must show a new version
@@ -98,7 +97,7 @@ async function restartWith(change: (db: Database) => unknown): Promise<void> {
   } finally {
     db.close();
   }
-  main.srv = startServer(main.cfg);
+  main.srv = startQuietServer(main.cfg);
 }
 
 // The browser reopens the stream on its own once Folio is back (it waits a few seconds between tries).

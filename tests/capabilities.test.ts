@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { CapabilityError, NOT_SERVED, SERVED, configOf, declares, isDeclarable, parseCapabilities } from "../src/domain/capabilities";
-import { startServer, type RunningServer } from "../src/server";
+import type { RunningServer } from "../src/server";
+import { startQuietServer } from "./support/servers";
 
 // Folio's page API types (runtime/types/*.d.ts) name exactly what Folio serves. Each runtime factory
 // declares its type (runtime/src/caps/*.ts), so a method or a shape that drifts fails the typecheck.
@@ -106,7 +107,7 @@ describe("publishing declarations", () => {
   let srv: RunningServer;
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "folio-caps-"));
-    srv = startServer(loadConfig({
+    srv = startQuietServer(loadConfig({
       FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "k", FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: dir, FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0",
     }));
   });

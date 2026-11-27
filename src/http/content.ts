@@ -85,7 +85,11 @@ function preflight(req: Request): Response {
   return new Response(null, { status: 204, headers });
 }
 
-export function contentHandler(db: Database, cfg: Config): (req: Request) => Promise<Response> {
+// `anonymous` is for a render whose picture every viewer will see (a thumbnail): its pages carry no
+// one's saved storage, and a link whose user was disabled still serves. Only the render, in this
+// process, passes it; the network content port never does.
+export function contentHandler(db: Database, cfg: Config, opts: { anonymous?: boolean } = {}): (req: Request) => Promise<Response> {
+  const anonymous = opts.anonymous === true;
   const security = securityHeaders(cfg);
   void buildRuntime().catch(() => {}); // start now; a failure is reported by the request that needs it
   return async (req) => {
@@ -101,7 +105,7 @@ export function contentHandler(db: Database, cfg: Config): (req: Request) => Pro
       } else {
         if (path.startsWith("/v/")) {
           route = { cache: PAGE_FILE, cors: true };
-          res = await pageFile(db, cfg, req, path.slice("/v/".length), route);
+          res = await pageFile(db, cfg, req, path.slice("/v/".length), route, anonymous);
         } else if (path.startsWith("/_blob/")) {
           route = { cache: IMMUTABLE, cors: true };
           res = asset(db, cfg, req, path.slice("/_blob/".length));
@@ -143,7 +147,7 @@ function blob(cfg: Config, req: Request, sha: string, type: string): Response {
 }
 
 // rest is "<token>", "<token>/" or "<token>/<percent-encoded file path>".
-async function pageFile(db: Database, cfg: Config, req: Request, rest: string, route: Route): Promise<Response> {
+async function pageFile(db: Database, cfg: Config, req: Request, rest: string, route: Route, anonymous: boolean): Promise<Response> {
   const slash = rest.indexOf("/");
   const token = slash < 0 ? rest : rest.slice(0, slash);
   if (token === "") return notFound();
@@ -158,7 +162,7 @@ async function pageFile(db: Database, cfg: Config, req: Request, rest: string, r
   // one only if they still have access.
   if (grant.epoch !== accessEpoch(db, grant.artifactId)) return errorResponse(401, "token_expired", EXPIRED_MESSAGE);
   // So is a link whose user's account was disabled since: the same answer, and no new one follows.
-  if (isDisabled(db, grant.user)) return errorResponse(401, "token_expired", EXPIRED_MESSAGE);
+  if (!anonymous && isDisabled(db, grant.user)) return errorResponse(401, "token_expired", EXPIRED_MESSAGE);
   const version = getVersion(db, grant.artifactId, grant.version);
   if (!version) return notFound();
 
@@ -167,7 +171,7 @@ async function pageFile(db: Database, cfg: Config, req: Request, rest: string, r
   if (filePath === null || !Object.hasOwn(version.manifest, filePath)) return notFound();
   const entry = version.manifest[filePath] as ManifestEntry;
   if (baseType(entry.type) !== "text/html") return blob(cfg, req, entry.sha, entry.type);
-  const res = await htmlFile(db, cfg, req, entry, grant, route);
+  const res = await htmlFile(db, cfg, req, entry, grant, route, anonymous);
   res.headers.append("Vary", "Sec-Fetch-Dest"); // one URL, two bodies: a cached one must not answer the other kind of request
   return res;
 }
@@ -175,7 +179,8 @@ async function pageFile(db: Database, cfg: Config, req: Request, rest: string, r
 // What goes in front of a page's own markup: the viewer's storage for it, then the runtime. The
 // viewer is the token's user (an agent's link names the user it acts for); `tab` is the shell's
 // browser-tab id from the address, ignored unless it is one.
-function pageScripts(db: Database, url: URL, grant: ViewGrant): string {
+function pageScripts(db: Database, url: URL, grant: ViewGrant, anonymous: boolean): string {
+  if (anonymous) return storageScript({ local: {}, session: {}, tab: null }) + RUNTIME_TAG;
   const tab = url.searchParams.get("tab");
   const snapshot = readStorage(db, grant.user, grant.artifactId, isTabId(tab) ? tab : null);
   return storageScript({ ...snapshot, tab: isTabId(tab) ? tab : null }) + RUNTIME_TAG;
@@ -184,7 +189,9 @@ function pageScripts(db: Database, url: URL, grant: ViewGrant): string {
 // Every HTML file is a page the viewer can land on, so a navigation to one gets the runtime and the
 // viewer's storage, and is never cached (the storage changes under it). Anything else asking for it
 // (a page's fetch of a fragment, say) gets the file exactly as stored.
-async function htmlFile(db: Database, cfg: Config, req: Request, entry: ManifestEntry, grant: ViewGrant, route: Route): Promise<Response> {
+async function htmlFile(
+  db: Database, cfg: Config, req: Request, entry: ManifestEntry, grant: ViewGrant, route: Route, anonymous: boolean,
+): Promise<Response> {
   if (!isNavigation(req)) return blob(cfg, req, entry.sha, entry.type);
   if (!hasBlob(cfg.dataDir, entry.sha)) return notFound();
   route.cache = "no-store";
@@ -192,7 +199,7 @@ async function htmlFile(db: Database, cfg: Config, req: Request, entry: Manifest
   if (req.method === "HEAD") return new Response(null, { headers: { "Content-Type": textType(entry.type) } });
   const bytes = await Bun.file(blobPath(cfg.dataDir, entry.sha)).bytes();
   const html = strictUtf8(bytes);
-  const scripts = pageScripts(db, new URL(req.url), grant);
+  const scripts = pageScripts(db, new URL(req.url), grant, anonymous);
   if (html !== null) return new Response(await withScripts(html, scripts), { headers: { "Content-Type": textType(entry.type) } });
   // Not UTF-8, so the header must not say it is: the document's own BOM or <meta> names its charset.
   return new Response(withScriptsInBytes(bytes, scripts), { headers: { "Content-Type": entry.type } });

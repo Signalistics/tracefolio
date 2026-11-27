@@ -10,10 +10,10 @@ import type { Viewer } from "../src/domain/identity";
 import { createAgentToken } from "../src/domain/tokens";
 import { AssetError, assetUsage, filenameFromPage, sanitizeSvg, uploadAsset } from "../src/domain/assets";
 import { moovFollowsMdat } from "../src/domain/video";
-import { startServer, type RunningServer } from "../src/server";
+import type { RunningServer } from "../src/server";
 import { blobPath, hasBlob } from "../src/store/blobs";
 import { withoutFolioNames } from "./support/cli-env";
-import { freePort, startupOutput } from "./support/servers";
+import { freePort, startQuietServer, startupOutput } from "./support/servers";
 
 const MiB = 2 ** 20;
 let fixtures: string; // generated once: tiny 320x240, 3 s clips
@@ -58,7 +58,7 @@ beforeEach(async () => {
     FOLIO_APP_PORT: "0", FOLIO_CONTENT_PORT: "0",
     FOLIO_LIMIT_VIDEO_BYTES: String(MiB), FOLIO_LIMIT_BINARY_BYTES: "1000", FOLIO_LIMIT_TEXT_BYTES: "2000",
   });
-  srv = startServer(cfg);
+  srv = startQuietServer(cfg);
   base = `http://127.0.0.1:${srv.app.port}`;
   contentBase = `http://127.0.0.1:${srv.content.port}`;
   const form = new FormData();

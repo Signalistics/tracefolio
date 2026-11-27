@@ -3,14 +3,14 @@
 import type { BunFile } from "bun";
 import type { Database } from "bun:sqlite";
 import type { Config } from "../config";
-import { accessEpoch, getArtifact, getVersion, NotFoundError } from "../domain/artifacts";
+import { getArtifact, getVersion, NotFoundError } from "../domain/artifacts";
 import { actingUser } from "../domain/access";
 import type { Viewer } from "../domain/identity";
-import { issueViewToken } from "../domain/viewtoken";
 import { exportBundle } from "./bundle";
 import { exportMarkdown } from "./markdown";
 import { exportPdf, exportPng, type Paper } from "./pdf";
 import { ClientGoneError, enterExportQueue } from "./queue";
+import { renderLink } from "./renderlink";
 import { exportSingleFile } from "./singlefile";
 import { spoolExport } from "./spool";
 
@@ -21,8 +21,6 @@ export type Format = (typeof FORMATS)[number];
 export type ExportResult = { file: BunFile; contentType: string; filename: string };
 type Built = { body: Uint8Array | string; contentType: string; filename: string };
 
-// A link lives for the render, which is minted once it has its place in the queue and is capped at 20 s.
-const RENDER_LINK_TTL_SEC = 120;
 const MAX_SLUG = 60;
 
 // Lower-case ASCII letters, digits and hyphens: safe in a header and in any file system.
@@ -55,10 +53,7 @@ async function buildToFile(db: Database, cfg: Config, request: Request, title: s
 
 async function build(db: Database, cfg: Config, { id, version: n, viewer, format, paper }: Request, title: string): Promise<Built> {
   const name = (extension: string) => `${slug(title)}-v${n}.${extension}`;
-  const renderSrc = () => {
-    const { token } = issueViewToken(cfg, { artifactId: id, version: n, user: actingUser(viewer), epoch: accessEpoch(db, id), ttlSec: RENDER_LINK_TTL_SEC });
-    return `${cfg.publicContentOrigin}/v/${token}/index.html`;
-  };
+  const renderSrc = renderLink(db, cfg, id, n, actingUser(viewer));
 
   // The page's runtime reads its data as the exporting viewer, read-only.
   const live = { artifactId: id, version: n, viewer };

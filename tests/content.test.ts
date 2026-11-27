@@ -5,8 +5,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config";
+import { createAccount, updateAccount } from "../src/domain/accounts";
 import { createArtifact, publishVersion, trashArtifact } from "../src/domain/artifacts";
 import { newAssetId } from "../src/domain/ids";
+import { applyStorageOps } from "../src/domain/storage";
 import { mintViewToken, verifyViewToken } from "../src/domain/viewtoken";
 import { buildRuntime, contentHandler } from "../src/http/content";
 import { putBlob } from "../src/store/blobs";
@@ -567,5 +569,31 @@ describe("CORS preflight", () => {
       expect(res.status, path).toBe(405);
       expect(res.headers.get("access-control-allow-origin")).toBeNull();
     }
+  });
+});
+
+describe("an anonymous render (RF3)", () => {
+  const navigate = (h: (req: Request) => Promise<Response>, path: string) =>
+    h(new Request(BASE + path, { headers: { "sec-fetch-dest": "document" } }));
+
+  test("the owner's saved storage is in the page for the plain handler and never for the anonymous one", async () => {
+    const id = await publishTwo();
+    applyStorageOps(db, "bob", id, "local", null, [["set", "SECRET", "s3cret"]]);
+    const path = `/v/${tokenFor(id, 1)}/`;
+    expect(await (await navigate(contentHandler(db, cfg), path)).text()).toContain("s3cret");
+    const anonymous = await navigate(contentHandler(db, cfg, { anonymous: true }), path);
+    expect(anonymous.status).toBe(200);
+    const html = await anonymous.text();
+    expect(html).not.toContain("s3cret");
+    expect(html).toContain("window.__folioStorage=");
+  });
+
+  test("a disabled owner's link is refused by the plain handler and served to the anonymous one", async () => {
+    const id = await publishTwo();
+    createAccount(db, { name: "bob", role: "member", adopt: true });
+    updateAccount(db, "bob", { disabled: true });
+    const path = `/v/${tokenFor(id, 1)}/`;
+    expect((await navigate(contentHandler(db, cfg), path)).status).toBe(401);
+    expect((await navigate(contentHandler(db, cfg, { anonymous: true }), path)).status).toBe(200);
   });
 });
