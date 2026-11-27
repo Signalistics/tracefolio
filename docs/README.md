@@ -153,6 +153,22 @@ folio-admin token revoke <name>                 # a token name is never used aga
 To hand everything one person owns to someone else (when they leave, say):
 `folio-admin artifacts transfer <from> <to>`. Being an admin opens no one else's artifacts.
 
+## Agents (MCP)
+
+`folio mcp` serves the same work to an agent as tools over the Model Context Protocol, on standard input
+and output. With the `folio` command set up (see above), register it in Claude Code with:
+
+```
+claude mcp add folio -- folio mcp
+```
+
+The tools are `publish`, `read`, `list`, `delete`, `restore`, `pin`, `unpin`, `export`, `share` and
+`data`. They take the same inputs as the commands (an artifact is its id or its link) and act with the
+rights of the person who made the token. `publish` never overwrites a newer version: it saves the live
+files beside your page and says which version is live. `read` returns a file's text if it is UTF-8 and
+under 1 MiB; for an image or a large file, give it an `out` path. `read` and `export` do not replace an
+existing file unless `force` is set. Without a token the tools still list, and each call says what is missing.
+
 ## Import
 
 - A TraceFolio zip bundle: `folio import bundle.zip`

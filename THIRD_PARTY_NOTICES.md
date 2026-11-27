@@ -27,6 +27,8 @@ Each licence was read from the package's own `package.json` and licence file.
 | `turndown-plugin-gfm` | 1.0.2 | MIT | server: tables and other GitHub-flavoured Markdown in exports (`src/export/markdown.ts`) |
 | `puppeteer-core` | 25.18.1 | Apache-2.0 | server: driving headless Chrome for PDF, PNG and Markdown exports (`src/export/render.ts`); also the browser tests (`tests/e2e/`) |
 | `marked` | 18.2.1 | MIT (with a BSD-3-Clause notice for the original Markdown) | CLI: `folio import-claude` (`src/cli/importclaude.ts`) |
+| `@modelcontextprotocol/sdk` | 1.32.2 | MIT | CLI: `folio mcp`, the MCP server for agents (`src/cli/mcp.ts`, `src/cli/folio.ts`); bundled into the compiled `folio` binary |
+| `zod` | 4.6.7 | MIT | CLI: the input schemas of the `folio mcp` tools (`src/cli/mcp.ts`); a required peer of the MCP SDK |
 | `typescript` | 7.0.2 | Apache-2.0 | development only: `bun run typecheck` |
 | `@types/bun` | 1.4.5 | MIT | development only: type declarations |
 | `@types/jsdom` | 30.0.0 | MIT | development only: type declarations |
@@ -46,6 +48,8 @@ From each package's licence file:
 - `turndown` and `turndown-plugin-gfm`: Copyright (c) 2017 Dom Christie.
 - `marked`: Copyright (c) 2018+, MarkedJS; Copyright (c) 2011-2018, Christopher Jeffrey. Its LICENSE
   also holds Markdown's own licence: Copyright (c) 2004, John Gruber, BSD-3-Clause terms.
+- `@modelcontextprotocol/sdk`: Copyright (c) 2024 Anthropic, PBC.
+- `zod`: Copyright (c) 2025 Colin McDonnell.
 - `puppeteer-core`: The Chromium Authors (named as author in its `package.json`). The package has no
   LICENSE or NOTICE file of its own.
 - `typescript`: Microsoft Corp. It has a `NOTICE.txt` for third-party material it includes; that

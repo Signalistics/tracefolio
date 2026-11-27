@@ -5,6 +5,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { mediaType } from "../domain/mediatype";
 import { isObject } from "../domain/values";
 import {
@@ -13,6 +14,7 @@ import {
 } from "./actions";
 import { FolioApiError, FolioClient, type Details, type FileUpload } from "./client";
 import { importClaudeDir, summarize } from "./importclaude";
+import { folioMcpServer } from "./mcp";
 import { ConfigError, loadConfig, type Env } from "./state";
 
 const USAGE = `usage:
@@ -28,6 +30,7 @@ const USAGE = `usage:
   folio import <bundle.zip>
   folio data <id> get|list|set|update|delete <path> [json] [--as-level view|interact|admin]
   folio import-claude <dir> [--dry-run]
+  folio mcp                    (an MCP server on stdin/stdout, for agents: claude mcp add folio -- folio mcp)
 config: $FOLIO_CONFIG or ~/.config/folio, cli.json {server, token}; FOLIO_SERVER, FOLIO_TOKEN override
 exit: 0 ok, 1 failure, 2 usage, 3 conflict`;
 
@@ -227,6 +230,21 @@ async function data(args: string[], io: Io, client: () => FolioClient): Promise<
   return 0;
 }
 
+// ---- mcp ----
+
+// Serves the tools on stdin/stdout until the client closes the input. stdout is the protocol's: nothing else writes to it.
+async function mcp(args: string[], env: Env): Promise<number> {
+  exactly(parse(args, {}).positionals, 0, "no arguments");
+  const server = folioMcpServer(env);
+  const transport = new StdioServerTransport();
+  const closed = new Promise<void>((done) => { server.server.onclose = done; });
+  await server.connect(transport);
+  // The transport reads stdin but does not notice its end; without this the process would wait forever.
+  process.stdin.once("end", () => void server.close());
+  await closed;
+  return 0;
+}
+
 // ---- entry ----
 
 export async function run(argv: string[], env: Env, io: Io): Promise<number> {
@@ -254,6 +272,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
       case "import": return await importCommand(args, io, client);
       case "import-claude": return await importClaude(args, io, client);
       case "data": return await data(args, io, client);
+      case "mcp": return await mcp(args, env);
       default: throw new UsageError(`unknown command: ${command}`);
     }
   } catch (err) {
