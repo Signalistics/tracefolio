@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { run } from "../src/admin";
 import { redeemLink } from "../src/domain/accounts";
 import { checkToken } from "../src/domain/tokens";
 import { openDb } from "../src/store/db";
+import { fakeProvider, MODEL_IDS } from "./support/fake-provider";
 
 let dir: string;
 beforeEach(async () => {
@@ -246,5 +247,104 @@ describe("folio-admin", () => {
     const r = await admin("purge");
     expect(r.code).toBe(0);
     expect(r.out[0]).toBe("Purged 0 artifacts and 0 blobs.");
+  });
+});
+
+describe("folio-admin models", () => {
+  const fake = fakeProvider();
+  const KEY = "sk-inst-0123456789abcdef-KEY1";
+  let keyFile: string;
+  beforeEach(async () => {
+    fake.reset();
+    keyFile = join(dir, "provider.key");
+    await Bun.write(keyFile, `${KEY}\n`);
+  });
+  afterAll(() => fake.stop());
+
+  const addLan = (...more: string[]) => admin("models", "add-provider", "lan", fake.url, "openai-chat", "--key-file", keyFile, ...more);
+
+  test("add-provider reads the key from a file, asks the provider once for its models, and list shows it local with no key printed", async () => {
+    const added = await addLan();
+    expect(added.code).toBe(0);
+    expect(fake.requests.filter((q) => q.path === "/models")).toHaveLength(1);
+    expect(fake.requests.at(-1)!.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(added.out.join("\n")).toContain("lan");
+    const listed = await admin("models", "list");
+    expect(listed.code).toBe(0);
+    const line = listed.out.find((l) => l.startsWith("lan\t"))!;
+    expect(line).toBe(`lan\topenai-chat\t${fake.url}\tremote: no\tkey: ending ${KEY.slice(-4)}\tmodels: ${MODEL_IDS.length} found, 0 typed`);
+    for (const result of [added, listed]) expect([...result.out, ...result.err].join("\n")).not.toContain(KEY);
+  });
+
+  test("a provider with no key shows key: none; --model lists models the provider cannot", async () => {
+    expect((await admin("models", "add-provider", "plain", fake.url, "openai-chat", "--model", "typed-a", "--model", "typed-b")).code).toBe(0);
+    expect((await admin("models", "list")).out.find((l) => l.startsWith("plain\t"))).toBe(
+      `plain\topenai-chat\t${fake.url}\tremote: no\tkey: none\tmodels: ${MODEL_IDS.length} found, 2 typed`,
+    );
+    const db = openDb(dir);
+    const row = db.query("SELECT manual_models FROM model_providers WHERE name = 'plain'").get() as { manual_models: string };
+    db.close();
+    expect(JSON.parse(row.manual_models)).toEqual(["typed-a", "typed-b"]);
+  });
+
+  test("a provider that is down is saved all the same: the reason goes to stderr and the exit is 0", async () => {
+    fake.setMode("html");
+    const added = await addLan();
+    expect(added.code).toBe(0);
+    expect(added.err.join("\n")).toContain("lan");
+    expect(added.err.join("\n")).toContain("models could not be listed");
+    expect((await admin("models", "list")).out.some((l) => l.startsWith("lan\t"))).toBe(true);
+  });
+
+  test("the key can come from stdin, and never from argv", async () => {
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "..", "src", "admin.ts"), "models", "add-provider", "piped", fake.url, "openai-chat", "--key-file", "-"],
+      { stdin: new Response(`${KEY}\n`), stdout: "pipe", stderr: "pipe", env: { ...process.env, FOLIO_DATA: dir, FOLIO_PUBLIC_APP_ORIGIN: "https://folio.example.org", FOLIO_PUBLIC_CONTENT_ORIGIN: "https://content.example.org", FOLIO_TRUST_PROXY: "1" } },
+    );
+    expect(await proc.exited).toBe(0);
+    expect(fake.requests.at(-1)!.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect((await admin("models", "add-provider", "argv", fake.url, "openai-chat", "--key", KEY)).code).toBe(2);
+  });
+
+  test("a key file that is missing or holds no key is a failure that names the file and stores nothing", async () => {
+    const missing = await admin("models", "add-provider", "x", fake.url, "openai-chat", "--key-file", join(dir, "absent"));
+    expect(missing.code).toBe(1);
+    expect(missing.err.join("\n")).toContain("absent");
+    await Bun.write(keyFile, "two words\n");
+    expect((await addLan()).code).toBe(1);
+    expect((await admin("models", "list")).out.filter((l) => !l.startsWith("default "))).toEqual([]);
+  });
+
+  test("remove-provider takes it away by name; an unknown name fails", async () => {
+    await addLan();
+    expect((await admin("models", "remove-provider", "lan")).code).toBe(0);
+    expect((await admin("models", "list")).out.some((l) => l.startsWith("lan\t"))).toBe(false);
+    const again = await admin("models", "remove-provider", "lan");
+    expect(again.code).toBe(1);
+    expect(again.err.join("\n")).toContain("no provider named lan");
+  });
+
+  test("default-role sets the admin's default as provider/model:level, and --clear removes it; list shows the defaults", async () => {
+    await addLan();
+    expect((await admin("models", "default-role", "smol", "lan/model-one:low")).code).toBe(0);
+    expect((await admin("models", "list")).out).toContain("default smol\tlan/model-one:low");
+    expect((await admin("models", "list")).out).toContain("default think\tnone");
+    expect((await admin("models", "default-role", "smol", "--clear")).code).toBe(0);
+    expect((await admin("models", "list")).out).toContain("default smol\tnone");
+    const unknownProvider = await admin("models", "default-role", "smol", "nothing/model-one");
+    expect(unknownProvider.code).toBe(1);
+    expect(unknownProvider.err.join("\n")).toContain("no provider named nothing");
+    expect((await admin("models", "default-role", "nothing", "lan/model-one")).code).toBe(1);
+  });
+
+  test("usage errors exit 2 and touch nothing", async () => {
+    for (const argv of [
+      ["models"], ["models", "nothing"], ["models", "list", "extra"], ["models", "add-provider", "lan"], ["models", "add-provider", "lan", fake.url],
+      ["models", "add-provider", "lan", fake.url, "openai-chat", "--key-file"], ["models", "add-provider", "lan", fake.url, "openai-chat", "--odd"],
+      ["models", "remove-provider"], ["models", "default-role", "smol"], ["models", "default-role", "smol", "a/b", "--clear"],
+    ]) {
+      expect((await admin(...argv)).code, argv.join(" ")).toBe(2);
+    }
+    expect(fake.requests).toEqual([]);
   });
 });

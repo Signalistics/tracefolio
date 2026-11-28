@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { NAME } from "../tokens";
 import { ModelError } from "./errors";
-import { checkedModelId, instanceProviders, providersFor, usableProvider, type Provider } from "./providers";
+import { checkedModelId, instanceProviderByName, instanceProviders, providersFor, usableProvider, type Provider } from "./providers";
 
 export const ROLES = ["default", "smol", "think", "vision", "comments"] as const;
 export type RoleName = (typeof ROLES)[number];
@@ -73,9 +73,7 @@ export function formatChoice(choice: { providerName: string; model: string; leve
 // types when setting a default.
 export function choiceFromText(db: Database, text: string): ModelChoice {
   const { providerName, model, level } = parseChoice(text);
-  const provider = instanceProviders(db).find((p) => p.name === providerName);
-  if (provider === undefined) throw new ModelError("bad_request", `no provider named ${providerName}`);
-  return { providerId: provider.id, model, level };
+  return { providerId: instanceProviderByName(db, providerName).id, model, level };
 }
 
 // The model need not be in the provider's lists: they can be empty (a provider that lists nothing) or old.

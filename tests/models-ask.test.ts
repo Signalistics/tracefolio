@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ask, discover, testRole, TIMEOUTS, type AskMessage } from "../src/domain/models/ask";
+import { ask, discover, refreshModels, saveThenDiscover, testRole, TIMEOUTS, type AskMessage } from "../src/domain/models/ask";
 import type { ApiStyle } from "../src/domain/models/catalog";
 import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
 import { addInstanceProvider, addPersonalKey, providersFor, setDiscovered } from "../src/domain/models/providers";
@@ -463,4 +463,56 @@ describe("what ask refuses before sending anything", () => {
       expect(fake.requests).toEqual([]);
     });
   }
+});
+
+describe("who may refresh a provider's models", () => {
+  test("an admin refreshes an instance provider; a member is forbidden and the provider is not asked", async () => {
+    expect(await refreshModels(db, cfg, "alice", true, ids["openai-chat"])).toEqual(MODEL_IDS);
+    fake.reset();
+    await refused(refreshModels(db, cfg, "bob", false, ids["openai-chat"]), "forbidden");
+    expect(fake.requests).toEqual([]);
+  });
+
+  test("only the owner refreshes a personal key; another person, an admin included, gets the answer for an id that is not there", async () => {
+    const own = addPersonalKey(db, cfg, "bob", "openai", BOB_KEY).id;
+    db.query("UPDATE model_providers SET base_url = ? WHERE id = ?").run(fake.url, own);
+    expect(await refreshModels(db, cfg, "bob", false, own)).toEqual(MODEL_IDS);
+    const missing = await refused(refreshModels(db, cfg, "alice", true, "nope"), "not_found");
+    const foreign = await refused(refreshModels(db, cfg, "alice", true, own), "not_found");
+    expect(foreign.message).toBe(missing.message);
+  });
+});
+
+describe("saving then discovering once", () => {
+  test("a key that cannot be read is reported, not thrown, and the save stands", async () => {
+    const other = { modelSecret: new TextEncoder().encode("z".repeat(32)) };
+    const sealed = addInstanceProvider(db, cfg, { name: "sealed", baseUrl: fake.url, api: "openai-chat", key: KEY });
+    const again = await saveThenDiscover(db, other, () => sealed);
+    expect(again.discoveryError).toBeString();
+    expect(again.provider.name).toBe("sealed");
+  });
+
+  const save = () => addInstanceProvider(db, cfg, { name: "extra", baseUrl: fake.url, api: "openai-chat", key: KEY });
+
+  test("a provider that answers is saved with its models, asked once", async () => {
+    fake.reset();
+    const saved = await saveThenDiscover(db, cfg, save);
+    expect(saved.discoveryError).toBeUndefined();
+    expect(saved.provider.models).toEqual(MODEL_IDS);
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  test("a provider that fails is saved all the same, with the reason", async () => {
+    fake.setMode("html");
+    const saved = await saveThenDiscover(db, cfg, save);
+    expect(saved.discoveryError).toContain("extra");
+    expect(saved.provider).toMatchObject({ name: "extra", models: [] });
+    expect(providersFor(db, "alice").some((p) => p.name === "extra")).toBe(true);
+  });
+
+  test("a save that is refused asks nobody", async () => {
+    fake.reset();
+    await refused(saveThenDiscover(db, cfg, () => addInstanceProvider(db, cfg, { name: "bad name", baseUrl: fake.url, api: "openai-chat" })), "bad_request");
+    expect(fake.requests).toEqual([]);
+  });
 });

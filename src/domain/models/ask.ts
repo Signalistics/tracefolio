@@ -10,8 +10,8 @@ import * as anthropic from "./clients/anthropic";
 import * as openaiChat from "./clients/openai-chat";
 import * as openaiResponses from "./clients/openai-responses";
 import { ProviderFailure, type AskMessage, type Client } from "./clients/wire";
-import { ModelError } from "./errors";
-import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
+import { ModelError, type ModelErrorCode } from "./errors";
+import { providerById, providerKey, providersFor, setDiscovered, usableProvider, type Provider } from "./providers";
 import { checkedChoice, checkedPerson, resolve, type Level, type ModelChoice, type Slot } from "./roles";
 
 export type { AskImage, AskMessage } from "./clients/wire";
@@ -150,6 +150,40 @@ export async function discover(
     CLIENTS[provider.api].models({ baseUrl: provider.baseUrl, key, signal: combined, fetchImpl }));
   setDiscovered(db, provider.id, models, new Date());
   return models;
+}
+
+// Who may refresh a provider's models: an admin for an instance provider; for a personal key its owner
+// and nobody else. Another person's key answers as an id that does not exist, so the answer never says
+// whether it is there. `admin` is the caller's answer to whether this person is an admin.
+export async function refreshModels(
+  db: Database, cfg: Pick<Config, "modelSecret">, person: string, admin: boolean, providerId: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
+): Promise<string[]> {
+  checkedPerson(person);
+  const provider = providersFor(db, person).find((p) => p.id === providerId);
+  if (provider === undefined) throw new ModelError("not_found", "no such provider");
+  if (provider.owner === null && !admin) throw new ModelError("forbidden", "only an admin can refresh an instance provider's models");
+  return discover(db, cfg, provider.id, fetchImpl, signal);
+}
+
+// What a failed discovery says when the provider is saved all the same: only a provider's own failure
+// counts (it was asked and could not answer, or its key cannot be read); anything else is ours and
+// propagates.
+const DISCOVERY_FAILURES: ModelErrorCode[] = ["provider_error", "provider_timeout", "key_unreadable"];
+
+// Saves a provider or key, then asks the provider for its models once. A save that is refused stops
+// there (nothing is asked); a provider that cannot answer never undoes the save: the answer carries what
+// went wrong as `discoveryError`, with the provider as it now stands.
+export async function saveThenDiscover(
+  db: Database, cfg: Pick<Config, "modelSecret">, save: () => Provider, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
+): Promise<{ provider: Provider; discoveryError?: string }> {
+  const saved = save();
+  try {
+    await discover(db, cfg, saved.id, fetchImpl, signal);
+    return { provider: providerById(db, saved.id) };
+  } catch (err) {
+    if (!(err instanceof ModelError) || !DISCOVERY_FAILURES.includes(err.code)) throw err;
+    return { provider: providerById(db, saved.id), discoveryError: err.message };
+  }
 }
 
 // One short question to the model a role comes to, to show the role works.

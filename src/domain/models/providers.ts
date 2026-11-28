@@ -17,6 +17,7 @@ export type Provider = {
   name: string;
   baseUrl: string;
   api: ApiStyle;
+  hasKey: boolean; // a key is saved (a short one has no last four to show)
   keyLast4: string | null;
   models: string[]; // found by asking the provider
   manualModels: string[]; // typed in by hand, for providers that list nothing
@@ -40,6 +41,7 @@ const toProvider = (r: Row): Provider => ({
   name: r.name,
   baseUrl: r.base_url,
   api: r.api,
+  hasKey: r.key_enc !== null,
   keyLast4: r.key_last4,
   models: JSON.parse(r.models) as string[],
   manualModels: JSON.parse(r.manual_models) as string[],
@@ -239,6 +241,13 @@ export function providerById(db: Database, id: string): Provider {
 
 export function instanceProviders(db: Database): Provider[] {
   return (db.query(`SELECT ${COLUMNS} FROM model_providers WHERE owner IS NULL ORDER BY rowid`).all() as Row[]).map(toProvider);
+}
+
+// One of the instance's providers by its (unique) name: how an admin names one at a command line.
+export function instanceProviderByName(db: Database, name: string): Provider {
+  const provider = instanceProviders(db).find((p) => p.name === name);
+  if (provider === undefined) throw new ModelError("bad_request", `no provider named ${name}`);
+  return provider;
 }
 
 // The clear key, for the one place that sends it to its provider. Null when the provider has none.

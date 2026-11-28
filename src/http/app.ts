@@ -29,6 +29,12 @@ import { createThrottle } from "../domain/throttle";
 import { currentThumbs, thumbOf } from "../domain/thumbnails";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
 import { applyUpdate } from "../domain/selfupdate";
+import { refreshModels, saveThenDiscover, testRole } from "../domain/models/ask";
+import { CATALOG } from "../domain/models/catalog";
+import {
+  addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, providersFor, updateInstanceProvider,
+} from "../domain/models/providers";
+import { defaultsView, roleView, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
@@ -288,7 +294,10 @@ export function safeNext(raw: string | null, cfg: Pick<Config, "publicAppOrigin"
 // A small JSON object of the named fields only: an unknown field is refused rather than ignored, so a
 // misspelled one never silently does nothing.
 async function readFields(req: Request, allowed: readonly string[], usage: string): Promise<Record<string, unknown>> {
-  const body = await readJson(req, SIGNIN_JSON_BYTES);
+  return fieldsOf(await readJson(req, SIGNIN_JSON_BYTES), allowed, usage);
+}
+
+function fieldsOf(body: unknown, allowed: readonly string[], usage: string): Record<string, unknown> {
   if (!isObject(body)) throw badRequest(usage);
   const unknown = Object.keys(body).find((k) => !allowed.includes(k));
   if (unknown !== undefined) throw badRequest(`unknown field ${JSON.stringify(unknown)}; ${usage}`);
@@ -504,6 +513,110 @@ export function appHandler(
     if (rest === "/apply") return byMethod(req, { POST: () => applyLatest(req, server) });
     if (rest === "/dismiss") return byMethod(req, { POST: () => dismissUpdate(req, name) });
     if (rest === "/settings") return byMethod(req, { PUT: () => updateSettings(req, name) });
+    throw notFound();
+  };
+
+  // ---- models: each person's providers, keys and model roles; an admin's instance providers and defaults ----
+
+  const modelsView = (name: string, admin: boolean) => ({
+    admin, catalog: CATALOG, providers: providersFor(db, name), roles: roleView(db, name), ...(admin ? { defaults: defaultsView(db) } : {}),
+  });
+
+  // A choice of provider, model and level, or null to clear the role.
+  const readChoice = async (req: Request): Promise<ModelChoice | null> => {
+    const usage = 'send {"providerId": "...", "model": "...", "level": "off" | "low" | "medium" | "high" | null}, or null to clear';
+    const body = await readJson(req, SIGNIN_JSON_BYTES);
+    if (body === null) return null;
+    const { providerId, model, level } = fieldsOf(body, ["providerId", "model", "level"], usage);
+    return { providerId, model, level: level ?? null } as ModelChoice; // the domain checks each part
+  };
+
+  const saveKey = async (req: Request, name: string): Promise<Response> => {
+    const usage = 'send {"catalogId": "...", "key": "..."}: the address and API style come from the catalog';
+    const { catalogId, key } = await readFields(req, ["catalogId", "key"], usage);
+    if (typeof catalogId !== "string" || typeof key !== "string") throw badRequest(usage);
+    return json(await saveThenDiscover(db, cfg, () => addPersonalKey(db, cfg, name, catalogId, key), fetch, req.signal));
+  };
+
+  const addProvider = async (req: Request): Promise<Response> => {
+    const usage = 'send {"name": "...", "baseUrl": "...", "api": "...", "key"?: "...", "manualModels"?: ["..."]}';
+    const { name, baseUrl, api, key, manualModels } = await readFields(req, ["name", "baseUrl", "api", "key", "manualModels"], usage);
+    if (typeof name !== "string" || typeof baseUrl !== "string" || typeof api !== "string") throw badRequest(usage);
+    const input = { name, baseUrl, api, key, manualModels } as Parameters<typeof addInstanceProvider>[2];
+    return json(await saveThenDiscover(db, cfg, () => addInstanceProvider(db, cfg, input), fetch, req.signal), 201);
+  };
+
+  // A key of "" removes the provider's key; a field left out stays as it is.
+  const changeProvider = async (req: Request, id: string): Promise<Response> => {
+    const usage = 'send any of {"name", "baseUrl", "api", "key" ("" removes it), "manualModels"}';
+    const { key, ...rest } = await readFields(req, ["name", "baseUrl", "api", "key", "manualModels"], usage);
+    if (key !== undefined && typeof key !== "string") throw badRequest(usage);
+    const patch = { ...rest, ...(key === undefined ? {} : { key: key === "" ? null : key }) } as Parameters<typeof updateInstanceProvider>[3];
+    return json(await saveThenDiscover(db, cfg, () => updateInstanceProvider(db, cfg, id, patch), fetch, req.signal));
+  };
+
+  const models = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    requirePerson(viewer);
+    const name = actingUser(viewer);
+    const admin = isAdmin(db, viewer, cfg);
+    const needAdmin = () => {
+      if (!admin) throw new HttpError(403, "not_admin", "only an admin can manage the instance's model providers and defaults");
+    };
+    if (rest === "") return byMethod(req, { GET: () => json(modelsView(name, admin)) });
+    const [, kind, id, action] = /^\/([a-z]+)(?:\/([^/]+)(?:\/([a-z]+))?)?$/.exec(rest) ?? [];
+    if (kind === "keys" && id === undefined) return byMethod(req, { POST: () => saveKey(req, name) });
+    if (kind === "keys" && action === undefined) {
+      return byMethod(req, {
+        DELETE: () => {
+          removePersonalKey(db, name, id!);
+          return json({ removed: true });
+        },
+      });
+    }
+    if (kind === "providers" && id === undefined) {
+      return byMethod(req, {
+        POST: () => {
+          needAdmin();
+          return addProvider(req);
+        },
+      });
+    }
+    if (kind === "providers" && action === undefined) {
+      return byMethod(req, {
+        PATCH: () => {
+          needAdmin();
+          return changeProvider(req, id!);
+        },
+        DELETE: () => {
+          needAdmin();
+          removeProvider(db, id!);
+          return json({ removed: true });
+        },
+      });
+    }
+    if (kind === "providers" && action === "refresh") {
+      return byMethod(req, { POST: async () => json({ models: await refreshModels(db, cfg, name, admin, id!, fetch, req.signal) }) });
+    }
+    if (kind === "roles" && id !== undefined && action === undefined) {
+      return byMethod(req, {
+        PUT: async () => {
+          setChoice(db, name, id as Slot, await readChoice(req));
+          return json({ roles: roleView(db, name) });
+        },
+      });
+    }
+    if (kind === "defaults" && id !== undefined && action === undefined) {
+      return byMethod(req, {
+        PUT: async () => {
+          needAdmin();
+          setDefaultChoice(db, id as RoleName, await readChoice(req));
+          return json({ defaults: defaultsView(db) });
+        },
+      });
+    }
+    if (kind === "test" && id !== undefined && action === undefined) {
+      return byMethod(req, { POST: async () => json(await testRole(db, cfg, name, id as Slot, fetch, req.signal)) });
+    }
     throw notFound();
   };
 
@@ -815,6 +928,7 @@ export function appHandler(
     if (path === "/api/account" || path.startsWith("/api/account/")) return account(req, server, path.slice("/api/account".length), viewer);
     if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
     if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, server, path.slice("/api/updates".length), viewer);
+    if (path === "/api/models" || path.startsWith("/api/models/")) return models(req, path.slice("/api/models".length), viewer);
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
     }
