@@ -40,6 +40,17 @@ export function fillModelSelect(select, providers, chosen, { empty = null, filte
   select.replaceChildren(...groups);
 }
 
+// The search box that narrows a model select: `narrow` gets what is typed, at each keystroke.
+export function modelSearch(label, narrow) {
+  const search = el("input", "field model-search");
+  search.type = "search";
+  search.placeholder = "Search models";
+  search.autocomplete = "off";
+  search.setAttribute("aria-label", label);
+  search.addEventListener("input", () => narrow(search.value));
+  return search;
+}
+
 // The picker: shown only when there is a model to pick. Choosing one saves the provider and model as the
 // person's current model; the level is set on the Models page, never here. A refusal puts the saved one
 // back and says why.

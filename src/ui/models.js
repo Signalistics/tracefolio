@@ -5,7 +5,7 @@
 // A key is typed into a password field, sent once and never shown: the lists show its last four.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
 import { el } from "./dom.js";
-import { choiceOf, fillModelSelect } from "./picker.js";
+import { choiceOf, fillModelSelect, modelSearch } from "./picker.js";
 
 // Words for the values the API gives; a value without words here is shown as it is.
 const SLOT_LABELS = {
@@ -105,12 +105,7 @@ function choiceControls(name, providers, chosen, save) {
   select.setAttribute("aria-label", `Model for ${name}`);
   const fill = (filter) => fillModelSelect(select, providers, chosen, { empty: "Not set", filter });
   fill("");
-  const search = el("input", "field model-search");
-  search.type = "search";
-  search.placeholder = "Search models";
-  search.autocomplete = "off";
-  search.setAttribute("aria-label", `Search models for ${name}`);
-  search.addEventListener("input", () => fill(search.value));
+  const search = modelSearch(`Search models for ${name}`, fill);
 
   const level = el("select", "field level-select");
   level.setAttribute("aria-label", `Thinking level for ${name}`);

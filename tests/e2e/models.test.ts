@@ -91,6 +91,9 @@ async function chooseModel(page: Page, selector: string, model: string, provider
 const waitForGroup = (page: Page, selector: string, provider: string) =>
   page.waitForSelector(`${selector} optgroup[label="${provider}"]`, { timeout: WAIT_MS });
 
+const modelLabels = (page: Page, selector: string) =>
+  page.$$eval(`${selector} option`, (os) => os.map((o) => o.textContent ?? ""));
+
 const selectedLabel = (page: Page, selector: string) =>
   page.$eval(selector, (s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent ?? "");
 
@@ -258,6 +261,20 @@ describe("changing and refusing on the Models page", () => {
       expect(r.srv.db.query("SELECT COUNT(*) AS n FROM model_roles WHERE owner = '' AND role = 'think'").get()).toEqual({ n: 0 });
     } finally {
       await admin.close();
+    }
+  });
+
+  test("a role's search box narrows its models, and a pick from the narrowed list saves", async () => {
+    await addProvider("lan");
+    const page = await openAs("bob", "/models");
+    try {
+      await waitForGroup(page, `${role("vision")} .model-select`, "lan");
+      await page.type(`${role("vision")} .model-search`, "two");
+      expect(await modelLabels(page, `${role("vision")} .model-select`)).toEqual(["Not set", "model-two"]);
+      await chooseModel(page, `${role("vision")} .model-select`, "model-two");
+      expect(await storedRole("bob", "vision", { model: "model-two" })).toEqual({ model: "model-two", level: null });
+    } finally {
+      await page.close();
     }
   });
 
