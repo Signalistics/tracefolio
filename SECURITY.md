@@ -101,7 +101,9 @@ against it; nothing sends a page or a comment to a model yet.
 - **The admin chooses addresses.** An admin can add a provider at any `http` or `https` address,
   including one on this machine or this network, and the server then sends requests to it with the
   provider's key. Make admins only of people you trust with that. Redirects are not followed, so an
-  address cannot send a request, and its key, somewhere else.
+  address cannot send a request, and its key, somewhere else. Only admins are shown an instance
+  provider's address and the end of its key; everyone else gets its name, its models and whether it
+  is remote.
 - **The key file.** Anyone who can read both the database and `model-secrets.key` (or the value of
   `FOLIO_MODEL_SECRET`) can read every saved key. Keep the backup of one as private as the other,
   and if the file may have leaked, replace the keys at the providers. If the file is lost or

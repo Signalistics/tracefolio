@@ -30,11 +30,9 @@ import { currentThumbs, thumbOf } from "../domain/thumbnails";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
 import { applyUpdate } from "../domain/selfupdate";
 import { refreshModels, saveThenDiscover, testRole } from "../domain/models/ask";
-import { API_STYLES, CATALOG } from "../domain/models/catalog";
-import {
-  addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, providersFor, updateInstanceProvider,
-} from "../domain/models/providers";
-import { LEVELS, defaultProviders, defaultsView, roleView, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
+import { addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, updateInstanceProvider } from "../domain/models/providers";
+import { setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
+import { defaultsShown, modelsView, rolesShown } from "../domain/models/view";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
@@ -518,13 +516,6 @@ export function appHandler(
 
   // ---- models: each person's providers, keys and model roles; an admin's instance providers and defaults ----
 
-  // The lists of allowed levels, API styles and (for an admin) the providers a default may name come with
-  // the view, so a page offers only what the domain accepts.
-  const modelsView = (name: string, admin: boolean) => ({
-    admin, catalog: CATALOG, levels: LEVELS, apiStyles: API_STYLES, providers: providersFor(db, name), roles: roleView(db, name),
-    ...(admin ? { defaults: defaultsView(db), defaultProviders: defaultProviders(db) } : {}),
-  });
-
   // A choice of provider, model and level, or null to clear the role.
   const readChoice = async (req: Request): Promise<ModelChoice | null> => {
     const usage = 'send {"providerId": "...", "model": "...", "level": "low" | "medium" | "high" | null}, or null to clear';
@@ -564,7 +555,7 @@ export function appHandler(
     const needAdmin = () => {
       if (!admin) throw new HttpError(403, "not_admin", "only an admin can manage the instance's model providers and defaults");
     };
-    if (rest === "") return byMethod(req, { GET: () => json(modelsView(name, admin)) });
+    if (rest === "") return byMethod(req, { GET: () => json(modelsView(db, name, admin)) });
     const [, kind, id, action] = /^\/([a-z]+)(?:\/([^/]+)(?:\/([a-z]+))?)?$/.exec(rest) ?? [];
     if (kind === "keys" && id === undefined) return byMethod(req, { POST: () => saveKey(req, name) });
     if (kind === "keys" && action === undefined) {
@@ -603,7 +594,7 @@ export function appHandler(
       return byMethod(req, {
         PUT: async () => {
           setChoice(db, name, id as Slot, await readChoice(req));
-          return json({ roles: roleView(db, name) });
+          return json({ roles: rolesShown(db, name) });
         },
       });
     }
@@ -612,7 +603,7 @@ export function appHandler(
         PUT: async () => {
           needAdmin();
           setDefaultChoice(db, id as RoleName, await readChoice(req));
-          return json({ defaults: defaultsView(db) });
+          return json({ defaults: defaultsShown(db) });
         },
       });
     }

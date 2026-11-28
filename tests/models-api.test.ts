@@ -64,7 +64,8 @@ describe("what a person sees", () => {
     expect("defaultProviders" in bob).toBe(false);
     expect(bob.catalog).toEqual(CATALOG);
     expect(bob.providers.map((p: { name: string }) => p.name)).toEqual(["lan"]);
-    expect(bob.providers[0]).toMatchObject({ owner: null, baseUrl: fake.url, api: "openai-chat", remote: false, keyLast4: INSTANCE_KEY.slice(-4) });
+    // Of an instance provider a member sees what a model select needs, never its address or key ending (F3).
+    expect(bob.providers[0]).toEqual({ id: bob.providers[0].id, owner: null, name: "lan", pickable: MODEL_IDS, remote: false });
     expect(bob.roles.map((x: { slot: string }) => x.slot)).toEqual(["default", "smol", "think", "vision", "comments", "current"]);
     expect(bob.roles.every((x: { own: unknown; resolved: unknown }) => x.own === null && x.resolved === null)).toBe(true);
   });
@@ -73,6 +74,51 @@ describe("what a person sees", () => {
     const bob = await view("bob");
     expect(bob.levels).toEqual(["low", "medium", "high"]);
     expect(bob.apiStyles).toEqual(["openai-chat", "openai-responses", "anthropic"]);
+  });
+
+  test("a member's whole answer never holds an instance provider's address or key ending", async () => {
+    const { provider } = await okJson(await addLan(), 201);
+    await okJson(await call("PUT", "/defaults/default", as("alice"), { providerId: provider.id, model: "model-one", level: null }));
+    await okJson(await call("PUT", "/defaults/smol", as("alice"), { providerId: provider.id, model: "model-two", level: "low" }));
+    const answers = [
+      await (await call("GET", "", as("bob"))).text(),
+      await (await call("PUT", "/roles/think", as("bob"), { providerId: provider.id, model: "model-one", level: null })).text(),
+      await (await call("GET", "", as("bob"))).text(),
+    ];
+    for (const answer of answers) {
+      const { catalog, ...rest } = JSON.parse(answer); // the catalog is the public cloud services' addresses
+      const text = JSON.stringify(rest);
+      expect(text).toContain("model-one"); // the answer is about this provider
+      expect(text).not.toContain(fake.url);
+      expect(text).not.toContain(new URL(fake.url).host);
+      expect(text).not.toContain(INSTANCE_KEY.slice(-4));
+      expect(text).not.toContain("baseUrl");
+      expect(text).not.toContain("keyLast4");
+      expect(text).not.toContain("hasKey");
+    }
+  });
+
+  test("a role's provider and a default's provider are the brief form, for an admin too", async () => {
+    const { provider } = await okJson(await addLan(), 201);
+    await okJson(await call("PUT", "/defaults/default", as("alice"), { providerId: provider.id, model: "model-one", level: null }));
+    const brief = { id: provider.id, name: "lan", remote: false };
+    for (const who of ["alice", "bob"]) {
+      const v = await view(who);
+      for (const role of v.roles) expect(role.resolved.provider).toEqual(brief);
+    }
+    const alice = await view("alice");
+    expect(alice.defaults[0].provider).toEqual(brief);
+    expect(alice.defaultProviders).toEqual([{ id: provider.id, name: "lan", pickable: MODEL_IDS, remote: false }]);
+    const put = await okJson(await call("PUT", "/defaults/smol", as("alice"), { providerId: provider.id, model: "model-two", level: null }));
+    expect(put.defaults.find((d: { role: string }) => d.role === "smol").provider).toEqual(brief);
+    const roles = await okJson(await call("PUT", "/roles/vision", as("bob"), { providerId: provider.id, model: "model-two", level: null }));
+    expect(roles.roles.find((x: { slot: string }) => x.slot === "vision").resolved.provider).toEqual(brief);
+  });
+
+  test("an admin sees the instance's providers in full", async () => {
+    await okJson(await addLan(), 201);
+    const alice = await view("alice");
+    expect(alice.providers[0]).toMatchObject({ owner: null, baseUrl: fake.url, api: "openai-chat", remote: false, hasKey: true, keyLast4: INSTANCE_KEY.slice(-4) });
   });
 
   test("an admin gets admin:true and the defaults, one per role", async () => {
@@ -98,7 +144,7 @@ describe("what a person sees", () => {
     const alice = await view("alice");
     expect(alice.providers.map((p: { id: string }) => p.id)).toEqual([provider.id, own.provider.id]);
     expect(alice.defaultProviders.map((p: { id: string }) => p.id)).toEqual([provider.id]);
-    expect(alice.defaultProviders[0]).toMatchObject({ name: "lan", owner: null, pickable: MODEL_IDS });
+    expect(alice.defaultProviders[0]).toEqual({ id: provider.id, name: "lan", pickable: MODEL_IDS, remote: false });
   });
 
   test("a role set by the admin's default shows who it comes from", async () => {
@@ -276,7 +322,7 @@ describe("refreshing a provider's models", () => {
     expect(await okJson(await call("POST", `/providers/${provider.id}/refresh`, as("alice")))).toEqual({ models: MODEL_IDS });
     expect(fake.requests.at(-1)).toMatchObject({ method: "GET", path: "/models" });
     expect(fake.requests.at(-1)!.headers.authorization).toBe(`Bearer ${INSTANCE_KEY}`);
-    expect((await view("bob")).providers[0].models).toEqual(MODEL_IDS);
+    expect((await view("bob")).providers[0].pickable).toEqual(MODEL_IDS);
   });
 
   test("a member refreshing an instance provider is 403 and the provider is not asked", async () => {
