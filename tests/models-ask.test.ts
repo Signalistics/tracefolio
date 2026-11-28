@@ -122,6 +122,17 @@ describe("how a Chat stream says it finished", () => {
   }
 });
 
+describe("a Chat answer whose content is a list of parts", () => {
+  test("is its text parts, streamed or not, the thinking part left out", async () => {
+    fake.setMode("parts");
+    expect((await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello })).text).toBe("Hello");
+    const seen: string[] = [];
+    const streamed = await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello, onText: (whole) => seen.push(whole) });
+    expect(streamed.text).toBe("Hello");
+    expect(seen).toEqual(["Hel", "Hello"]);
+  });
+});
+
 describe("what each style sends", () => {
   test("the OpenAI styles send the key as a bearer token; Anthropic as x-api-key with its version", async () => {
     for (const api of STYLES) {
@@ -280,6 +291,24 @@ describe("a provider that is down, slow or answers something else (RF1)", () => 
     fake.setMode("redirect");
     await refused(discover(db, cfg, ids.anthropic), "provider_error");
     expect(fake.requests.map((r) => r.path)).toEqual(["/v1/models"]);
+  });
+
+  test("a provider's failure never carries its address, which only an admin is shown", async () => {
+    fake.setMode("redirect");
+    for (const api of STYLES) {
+      for (const work of [() => discover(db, cfg, ids[api]), () => ask(db, cfg, "alice", { choice: choice(api), messages: hello })]) {
+        const err = await refused(work(), "provider_error");
+        expect(err.message).toContain(`fake-${api}`);
+        expect(err.message).not.toContain(fake.url);
+        expect(err.message).not.toContain(new URL(fake.url).host);
+      }
+    }
+  });
+
+  test("a Chat answer whose message is null is a provider_error naming the provider, not a fault of ours", async () => {
+    fake.setMode("null-message");
+    const err = await refused(ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello }), "provider_error");
+    expect(err.message).toContain("fake-openai-chat");
   });
 
   test("a slow ask, streamed or not, is a provider_timeout within the time limit", async () => {

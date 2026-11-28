@@ -34,6 +34,7 @@ const IMAGE_TYPE = /^image\/[a-z0-9.+-]+$/;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const EXCERPT = 500; // characters of a provider's own words kept in an error message
 const REDACTED = "[redacted]";
+const ADDRESS = "[address]";
 const PARTIAL_KEY = 4; // the shortest end of a key worth taking out: fewer characters say nothing of it
 const TEST_PROMPT = "Reply with the single word: ready";
 
@@ -88,9 +89,11 @@ function redact(text: string, key: string | null): string {
   return out;
 }
 
-// Redacted first, then cut short, so a cut never leaves part of a key behind.
-function excerpt(text: string, key: string | null): string {
-  const clean = redact(text, key);
+// Redacted first, then cut short, so a cut never leaves part of a key behind. The provider's address
+// goes too: the network's own words can name it (a refused redirect does), and only an admin is shown
+// an instance provider's address.
+function excerpt(text: string, key: string | null, baseUrl: string): string {
+  const clean = redact(text, key).replaceAll(baseUrl, ADDRESS);
   return clean.length > EXCERPT ? `${clean.slice(0, EXCERPT)}...` : clean;
 }
 
@@ -108,7 +111,7 @@ async function exchange<T>(provider: Provider, key: string | null, ms: number, c
     if (caller?.aborted) throw new ClientGoneError();
     if (!(err instanceof ProviderFailure)) throw err;
     if (timeout.aborted) throw new ModelError("provider_timeout", `${provider.name} did not answer within ${ms / 1000} s`);
-    throw new ModelError("provider_error", `${provider.name}: ${excerpt(err.message, key)}`);
+    throw new ModelError("provider_error", `${provider.name}: ${excerpt(err.message, key, provider.baseUrl)}`);
   }
 }
 

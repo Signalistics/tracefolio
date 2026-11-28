@@ -13,9 +13,12 @@
 //   no-done     a Chat stream without [DONE] (its finish_reason still says it finished)
 //   done-only   a Chat stream without a finish_reason ([DONE] still says it finished)
 //   fails-midway the stream's end mark is replaced by the style's error (or, for Responses, incomplete)
+//   parts       a Chat answer whose content is a list of parts: text parts and a thinking part, as some
+//               services send when the model reasons
+//   null-message a Chat answer whose message is null
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
 export type FakeMode =
-  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway";
+  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "parts" | "null-message";
 export const LONG_ERROR = "e".repeat(5000);
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
@@ -60,6 +63,17 @@ const ANSWERS: Record<string, unknown> = {
   },
   "/v1/messages": { content: [{ type: "thinking", thinking: THINKING }, { type: "text", text: "Hello" }] },
 };
+
+// A Chat answer as a list of parts: the text parts are the answer, the thinking part is not.
+const THINKING_PART = { type: "thinking", thinking: [{ type: "text", text: THINKING }] };
+const PARTS_ANSWER = { choices: [{ message: { role: "assistant", content: [THINKING_PART, { type: "text", text: "Hel" }, { type: "text", text: "lo" }] } }] };
+const PARTS_STREAM = [
+  event({ choices: [{ delta: { role: "assistant", content: [THINKING_PART] } }] }),
+  event({ choices: [{ delta: { content: [{ type: "text", text: "Hel" }] } }] }),
+  event({ choices: [{ delta: { content: [{ type: "text", text: "lo" }] } }] }),
+  event({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+  "data: [DONE]\n\n",
+];
 
 // What a stream sends in place of its end mark in fails-midway.
 const FAILURES: Record<string, string> = {
@@ -125,6 +139,9 @@ export function fakeProvider() {
       if (req.method === "GET" && MODEL_PATHS.has(url.pathname)) return Response.json({ object: "list", data: MODEL_IDS.map((id) => ({ id, object: "model" })) });
       const events = STREAMS[url.pathname];
       if (req.method !== "POST" || events === undefined) return new Response("not found", { status: 404 });
+      const chat = url.pathname === "/chat/completions";
+      if (mode === "null-message" && chat) return Response.json({ choices: [{ message: null }] });
+      if (mode === "parts" && chat) return body?.stream === true ? stream(req, PARTS_STREAM, false) : Response.json(PARTS_ANSWER);
       if (body?.stream !== true) return Response.json(ANSWERS[url.pathname]);
       if (mode === "drip") return stream(req, events.slice(0, events.findIndex((e) => e.includes('"Hel"')) + 1), true);
       const lastText = events.findLastIndex((e) => e.includes('"lo"'));

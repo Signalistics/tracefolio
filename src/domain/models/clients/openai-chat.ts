@@ -15,7 +15,16 @@ function content(m: AskMessage) {
 }
 
 type Chunk = { choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[]; error?: unknown };
-type Answer = { choices?: { message?: { content?: unknown } }[] };
+type Answer = { choices?: { message?: { content?: unknown } | null }[] };
+
+// The answer in a message's or a delta's content: the string itself, or, where a service sends a list
+// of parts with the model's thinking among them, its text parts. reasoning_content and thinking parts
+// are never the answer.
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("");
+}
 
 export async function* send(req: SendRequest): AsyncIterable<string> {
   const body = {
@@ -28,8 +37,8 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
   if (!req.stream) {
     const answer = (await readJson(res)) as Answer;
     const message = answer?.choices?.[0]?.message;
-    if (message === undefined) throw new ProviderFailure(`answered without a message: ${JSON.stringify(answer)}`);
-    yield typeof message.content === "string" ? message.content : ""; // reasoning_content is never the answer
+    if (message === null || typeof message !== "object") throw new ProviderFailure(`answered without a message: ${JSON.stringify(answer)}`);
+    yield textOf(message.content);
     return;
   }
   // Finished at [DONE] or at a finish_reason: some compatible servers send only the one or the other.
@@ -42,8 +51,8 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     const chunk = data as Chunk;
     if (chunk?.error !== undefined) throw new ProviderFailure(`sent an error: ${JSON.stringify(chunk.error)}`);
     const choice = chunk?.choices?.[0];
-    const delta = choice?.delta?.content;
-    if (typeof delta === "string" && delta !== "") yield delta;
+    const delta = textOf(choice?.delta?.content);
+    if (delta !== "") yield delta;
     if (typeof choice?.finish_reason === "string") finished = true;
   }
   if (!finished) throw cutOff();
