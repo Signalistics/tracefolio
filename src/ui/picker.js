@@ -1,8 +1,9 @@
 // The model select: every model a person can pick, one group per provider, "remote" in the label of a
-// model whose provider is outside the local network. The Models page fills each role's select with
-// fillModelSelect; mountPicker puts a compact one in the gallery header and the viewer bar that sets the
-// person's current model. Display only: the providers, the models each offers, what a role comes to and
-// whether a provider is remote are /api/models's answer.
+// model whose provider is outside the local network, and the search box that narrows it. The Models page
+// fills each role's select with fillModelSelect; mountPicker puts a compact one, with its search box, in
+// the gallery header and the viewer bar that sets the person's current model. Display only: the
+// providers, the models each offers, what a role comes to and whether a provider is remote are
+// /api/models's answer.
 import { SESSION_EXPIRED, api } from "./api.js";
 import { el } from "./dom.js";
 
@@ -69,9 +70,14 @@ export async function mountPicker(host) {
   const error = el("span", "error picker-error");
   error.setAttribute("role", "alert");
   error.hidden = true;
-  const fill = () => fillModelSelect(select, view.providers, shown);
+  let filter = "";
+  const fill = () => fillModelSelect(select, view.providers, shown, { filter });
   fill();
   if (select.querySelector("optgroup") === null) return;
+  const search = modelSearch("Search models", (text) => {
+    filter = text;
+    fill();
+  });
 
   select.addEventListener("change", async () => {
     const picked = choiceOf(select);
@@ -91,6 +97,6 @@ export async function mountPicker(host) {
       select.disabled = false;
     }
   });
-  host.replaceChildren(select, error);
+  host.replaceChildren(search, select, error);
   host.hidden = false;
 }

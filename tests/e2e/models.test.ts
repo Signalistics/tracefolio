@@ -383,11 +383,38 @@ describe("the model picker", () => {
     }
   });
 
+  test("typing in the picker's search narrows its models, and a pick from the narrowed list saves", async () => {
+    const lan = (await callApi("alice", "POST", "/providers", { name: "lan", baseUrl: fake.url, api: "openai-chat", manualModels: ["other-x"] })).provider.id;
+    await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
+    const page = await openAs("bob", "/");
+    const search = "#folio-picker .model-search";
+    const retype = async (text: string) => {
+      await page.$eval(search, (e) => ((e as HTMLInputElement).value = ""));
+      await page.type(search, text);
+    };
+    try {
+      await visible(page, "#folio-picker");
+      await page.waitForSelector(search, { timeout: WAIT_MS });
+      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one", "model-two", "other-x"]);
+      await retype("two"); // the chosen model stays, so the select still says what current is
+      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one", "model-two"]);
+      await retype("nothing-like-it");
+      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one"]);
+      await retype("other");
+      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one", "other-x"]);
+      await chooseModel(page, "#folio-picker select", "other-x");
+      expect(await storedRole("bob", "current", { model: "other-x" })).toEqual({ model: "other-x", level: null });
+    } finally {
+      await page.close();
+    }
+  });
+
   test("with no model to pick, the picker stays out of the way", async () => {
     const page = await openAs("bob", "/");
     try {
       await page.waitForNetworkIdle({ idleTime: 300, timeout: WAIT_MS }); // the picker has had its answer from /api/models
       expect(await isHidden(page, "#folio-picker")).toBe(true);
+      expect(await page.$("#folio-picker .model-search")).toBeNull();
     } finally {
       await page.close();
     }
@@ -403,7 +430,7 @@ describe("phone width", () => {
     await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
     const id = await publish(r, "<title>Narrow</title><p>n</p>", {}, {}, as("alice"));
     // The Models page has its rows; the gallery and the viewer have the picker in their header.
-    for (const [path, ready] of [["/models", "#folio-roles li"], ["/", "#folio-picker select"], [`/a/${id}`, "#folio-picker select"]] as const) {
+    for (const [path, ready] of [["/models", "#folio-roles li"], ["/", "#folio-picker .model-search"], [`/a/${id}`, "#folio-picker .model-search"]] as const) {
       const page = await openAs("alice", path, 390);
       try {
         await page.waitForSelector(ready, { timeout: WAIT_MS });

@@ -456,6 +456,13 @@ a.wordmark {
   max-width: min(16rem, 100%);
 }
 
+/* Narrow, beside the select it searches; two classes beat the gallery header's rule for its search field. */
+.picker .model-search {
+  flex: 0 1 9rem;
+  width: 9rem;
+  min-width: 0;
+}
+
 .picker-error {
   font-size: 13px;
 }
