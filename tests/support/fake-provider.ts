@@ -67,7 +67,7 @@ const FAILURES: Record<string, string> = {
   "/responses": event({ type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }, "response.incomplete"),
   "/v1/messages": event({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, "error"),
 };
-const ODD_LIST = [{ id: "model-one" }, { id: "x".repeat(300) }, {}, null, { id: "" }, { id: 7 }, { id: "model-one" }, { id: "model-two" }];
+const ODD_LIST = [{ id: "model-one" }, { id: "x".repeat(300) }, {}, null, { id: "" }, { id: 7 }, { id: "has space" }, { id: "tab\tin" }, { id: "model-one" }, { id: "model-two" }];
 
 const MODEL_PATHS = new Set(["/models", "/v1/models"]);
 const PIECE = 7; // bytes per chunk of a stream

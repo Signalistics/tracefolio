@@ -147,7 +147,9 @@ describe("writing a choice", () => {
     refused(() => setChoice(db, "alice", "nonsense" as never, pick(lan, "m")), "bad_request");
     refused(() => setChoice(db, "alice", "think", pick(lan, "")), "bad_request");
     refused(() => setChoice(db, "alice", "think", pick(lan, "has space")), "bad_request");
-    refused(() => setChoice(db, "alice", "think", pick(lan, "x".repeat(201))), "bad_request");
+    refused(() => setChoice(db, "alice", "think", pick(lan, "x".repeat(257))), "bad_request");
+    refused(() => setChoice(db, "alice", "think", pick(lan, "bell\u0007")), "bad_request");
+    refused(() => setDefaultChoice(db, "think", pick(lan, "has space")), "bad_request");
     refused(() => setChoice(db, "alice", "think", pick(lan, "m", "extreme" as never)), "bad_request");
     refused(() => setChoice(db, "alice", "think", { providerId: lan, model: "m" } as never), "bad_request");
     refused(() => setChoice(db, "", "think", pick(lan, "m")), "bad_request");
@@ -155,6 +157,13 @@ describe("writing a choice", () => {
     refused(() => setDefaultChoice(db, "current" as never, pick(lan, "m")), "bad_request");
     refused(() => setDefaultChoice(db, "think", pick(lan, "m", "extreme" as never)), "bad_request");
     expect(rowCount()).toBe(0);
+  });
+
+  test("a model id of up to 256 characters, with / and : in it, is kept", () => {
+    const long = `org/${"x".repeat(249)}:v1`;
+    expect(long.length).toBe(256);
+    setChoice(db, "alice", "think", pick(lan, long));
+    expect(resolve(db, "alice", "think").choice.model).toBe(long);
   });
 
   test("a person cannot be the admin's reserved owner", () => {

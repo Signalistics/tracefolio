@@ -32,7 +32,6 @@ type Row = {
 
 const COLUMNS = "id, owner, catalog_id, name, base_url, api, key_enc, key_last4, models, manual_models, discovered_at";
 const LAST4_MIN_KEY = 8; // a shorter key would show most of itself
-const MAX_MODEL_ID = 256;
 
 const toProvider = (r: Row): Provider => ({
   id: r.id,
@@ -91,8 +90,15 @@ function checkedKey(key: unknown): string {
   return key;
 }
 
-// The one rule for a model id, whether typed in or found by asking a provider.
-const isModelId = (v: unknown): v is string => typeof v === "string" && v !== "" && v.length <= MAX_MODEL_ID;
+// The one rule for a model id, wherever one comes from: typed in, found by asking a provider, or chosen
+// for a role. 1 to 256 characters, none of them whitespace or a control character.
+const MODEL_ID = /^[^\s\p{Cc}]{1,256}$/u;
+export const isModelId = (v: unknown): v is string => typeof v === "string" && MODEL_ID.test(v);
+
+export function checkedModelId(v: unknown): string {
+  if (!isModelId(v)) throw new ModelError("bad_request", "a model id is 1 to 256 characters with no spaces or control characters");
+  return v;
+}
 
 // The model ids among these values, each once, in the order given; anything else is left out. For a
 // provider's own list, which is read rather than typed in: one odd entry does not lose the rest.

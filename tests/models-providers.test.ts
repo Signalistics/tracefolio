@@ -138,6 +138,8 @@ describe("instance providers", () => {
     refused(() => addInstanceProvider(db, cfg, { ...input, key: "" }));
     refused(() => addInstanceProvider(db, cfg, { ...input, key: "two words" }));
     refused(() => addInstanceProvider(db, cfg, { ...input, manualModels: [""] }));
+    refused(() => addInstanceProvider(db, cfg, { ...input, manualModels: ["has space"] }));
+    refused(() => addInstanceProvider(db, cfg, { ...input, manualModels: ["x".repeat(257)] }));
     refused(() => addInstanceProvider(db, cfg, { ...input, manualModels: "x" as never }));
     expect(instanceProviders(db)).toEqual([]);
   });

@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { NAME } from "../tokens";
 import { ModelError } from "./errors";
-import { instanceProviders, providersFor, usableProvider, type Provider } from "./providers";
+import { checkedModelId, instanceProviders, providersFor, usableProvider, type Provider } from "./providers";
 
 export const ROLES = ["default", "smol", "think", "vision", "comments"] as const;
 export type RoleName = (typeof ROLES)[number];
@@ -23,7 +23,6 @@ export type Resolved = { choice: ModelChoice; provider: Provider; from: "you" | 
 export const TIER_ROLES: Record<"default" | "quick" | "complex", RoleName> = { default: "default", quick: "smol", complex: "think" };
 
 const ADMIN = ""; // the owner of the admin's default rows; a person is never this
-const MAX_MODEL = 200;
 
 type ChoiceRow = { provider_id: string; model: string; level: Level | null };
 
@@ -41,19 +40,12 @@ function checkedSlot(slot: unknown): Slot {
   return found;
 }
 
-function checkedModel(model: unknown): string {
-  if (typeof model !== "string" || model === "" || model.length > MAX_MODEL || /\s/.test(model)) {
-    throw new ModelError("bad_request", `a model id is one run of up to ${MAX_MODEL} characters with no spaces`);
-  }
-  return model;
-}
-
 export function checkedChoice(choice: ModelChoice): ModelChoice {
   if (typeof choice !== "object" || choice === null || typeof choice.providerId !== "string" || choice.providerId === "") {
     throw new ModelError("bad_request", "a choice needs a provider");
   }
   if (choice.level !== null && !isLevel(choice.level)) throw new ModelError("bad_request", `level must be one of ${LEVELS.join(", ")} or none`);
-  return { providerId: choice.providerId, model: checkedModel(choice.model), level: choice.level };
+  return { providerId: choice.providerId, model: checkedModelId(choice.model), level: choice.level };
 }
 
 // provider/model[:level]. The first "/" ends the provider (a provider name never holds one); a model id
@@ -70,7 +62,7 @@ export function parseChoice(text: string): { providerName: string; model: string
     level = model.slice(colon + 1) as Level;
     model = model.slice(0, colon);
   }
-  return { providerName, model: checkedModel(model), level };
+  return { providerName, model: checkedModelId(model), level };
 }
 
 export function formatChoice(choice: { providerName: string; model: string; level: Level | null }): string {
