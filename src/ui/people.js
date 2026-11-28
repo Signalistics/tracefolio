@@ -3,6 +3,7 @@
 // link. Display only: who may do this, and every rule (the last admin, names), is the server's; its
 // messages are shown as they are.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
+import { el } from "./dom.js";
 
 const status = document.getElementById("folio-people-status");
 const list = document.getElementById("folio-people-list");
@@ -29,13 +30,6 @@ function showLink(note, link) {
   linkUrl.value = link;
   linkBox.hidden = false;
   linkUrl.select();
-}
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 // Sends one change and redraws the list; a refusal shows the server's message.
