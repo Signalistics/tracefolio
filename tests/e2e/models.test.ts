@@ -70,15 +70,26 @@ const textOf = (page: Page, selector: string) => page.$eval(selector, (e) => e.t
 const waitForText = (page: Page, selector: string, want: string) =>
   page.waitForFunction((s, w) => document.querySelector(s)?.textContent?.includes(w), { timeout: WAIT_MS }, selector, want);
 
-// Picks the option whose label starts with `model` in the select at `selector`.
-async function chooseModel(page: Page, selector: string, model: string): Promise<void> {
-  await page.waitForFunction(
-    (s, m) => [...((document.querySelector(s) as HTMLSelectElement | null)?.options ?? [])].some((o) => o.textContent?.startsWith(m)),
-    { timeout: WAIT_MS }, selector, model,
-  );
-  const value = await page.$eval(selector, (s, m) => [...(s as HTMLSelectElement).options].find((o) => o.textContent?.startsWith(m))!.value, model);
-  await page.select(selector, value);
+// Picks the option whose label starts with `model` in the select at `selector`; with `provider`, only
+// among that provider's group.
+async function chooseModel(page: Page, selector: string, model: string, provider?: string): Promise<void> {
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    const value = await page.$eval(selector, (s, m, p) => [...(s as HTMLSelectElement).options]
+      .find((o) => o.textContent?.startsWith(m) && (p === null || (o.parentElement as HTMLOptGroupElement).label === p))?.value ?? null,
+    model, provider ?? null).catch(() => null);
+    if (value !== null) {
+      await page.select(selector, value);
+      return;
+    }
+    if (Date.now() > deadline) throw new Error(`no option ${model} (${provider ?? "any provider"}) in ${selector}`);
+    await Bun.sleep(50);
+  }
 }
+
+// Waits until the select at `selector` has a group for `provider` (a group's label is not its text).
+const waitForGroup = (page: Page, selector: string, provider: string) =>
+  page.waitForSelector(`${selector} optgroup[label="${provider}"]`, { timeout: WAIT_MS });
 
 const selectedLabel = (page: Page, selector: string) =>
   page.$eval(selector, (s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent ?? "");
@@ -95,6 +106,14 @@ async function storedRole(owner: string, role: string, want: Partial<StoredRole>
     if (matches || Date.now() > deadline) return row;
     await Bun.sleep(50);
   }
+}
+
+// Whether the role row is gone once WAIT_MS allows (a clear is saved after the page's request).
+async function roleCleared(owner: string, role: string): Promise<boolean> {
+  const deadline = Date.now() + WAIT_MS;
+  const row = () => r.srv.db.query("SELECT 1 FROM model_roles WHERE owner = ? AND role = ?").get(owner, role);
+  while (row() !== null && Date.now() < deadline) await Bun.sleep(50);
+  return row() === null;
 }
 
 const role = (slot: string) => `#folio-roles [data-slot="${slot}"]`;
@@ -198,6 +217,87 @@ describe("the Models page", () => {
       expect(await textOf(page, `${role("smol")} .role-note`)).toContain("from the admin's defaults");
       expect(await page.$eval(`${role("smol")} .model-select`, (s) => (s as HTMLSelectElement).value)).toBe("");
       expect(await textOf(page, `${role("smol")} .model-select`)).not.toContain("lan2");
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+describe("changing and refusing on the Models page", () => {
+  test("a refused save shows the stored choice again, and Not set clears a role", async () => {
+    const lan = await addProvider("lan");
+    const lan2 = await addProvider("lan2");
+    await callApi("bob", "PUT", "/roles/smol", { providerId: lan, model: "model-one", level: null });
+    const page = await openAs("bob", "/models");
+    try {
+      await waitForGroup(page, `${role("smol")} .model-select`, "lan2");
+      await callApi("alice", "DELETE", `/providers/${lan2}`); // the page still offers it
+      await chooseModel(page, `${role("smol")} .model-select`, "model-two", "lan2");
+      await visible(page, `${role("smol")} .role-answer`);
+      expect(await page.$eval(`${role("smol")} .role-answer`, (e) => e.classList.contains("error"))).toBe(true);
+      expect(await selectedLabel(page, `${role("smol")} .model-select`)).toStartWith("model-one");
+      expect(await page.$eval(`${role("smol")} .model-select`, (s) => (s.querySelector("option:checked")!.parentElement as HTMLOptGroupElement).label)).toBe("lan");
+      expect(await storedRole("bob", "smol", {})).toEqual({ model: "model-one", level: null });
+
+      await page.select(`${role("smol")} .model-select`, "");
+      expect(await roleCleared("bob", "smol")).toBe(true);
+      expect(r.srv.db.query("SELECT COUNT(*) AS n FROM model_roles WHERE owner = 'bob'").get()).toEqual({ n: 0 });
+      await waitForText(page, `${role("smol")} .role-note`, "Not set");
+    } finally {
+      await page.close();
+    }
+
+    const lan3 = await addProvider("lan3");
+    const admin = await openAs("alice", "/models");
+    try {
+      await waitForGroup(admin, '#folio-defaults [data-role="think"] .model-select', "lan3");
+      await callApi("alice", "DELETE", `/providers/${lan3}`);
+      await chooseModel(admin, '#folio-defaults [data-role="think"] .model-select', "model-one", "lan3");
+      await visible(admin, "#folio-defaults-error");
+      expect(await admin.$eval('#folio-defaults [data-role="think"] .model-select', (s) => (s as HTMLSelectElement).value)).toBe("");
+      expect(r.srv.db.query("SELECT COUNT(*) AS n FROM model_roles WHERE owner = '' AND role = 'think'").get()).toEqual({ n: 0 });
+    } finally {
+      await admin.close();
+    }
+  });
+
+  test("the defaults offer the instance's providers, never the admin's own key", async () => {
+    await addProvider("lan");
+    const own = await callApi("alice", "POST", "/keys", { catalogId: "openai", key: BOB_KEY });
+    r.srv.db.query("UPDATE model_providers SET models = ? WHERE id = ?").run(JSON.stringify(["gpt-x"]), own.provider.id);
+    const page = await openAs("alice", "/models");
+    try {
+      await waitForText(page, `${role("default")} .model-select`, "gpt-x"); // a role of her own may use it
+      const groups = await page.$$eval('#folio-defaults [data-role="default"] optgroup', (gs) => gs.map((g) => (g as HTMLOptGroupElement).label));
+      expect(groups).toEqual(["lan"]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("Edit removes a provider's saved key, and models are typed one per line", async () => {
+    await callApi("alice", "POST", "/providers", { name: "lan", baseUrl: fake.url, api: "openai-chat", key: "sk-inst-0123456789-WXYZ" });
+    const page = await openAs("alice", "/models");
+    try {
+      await waitForText(page, "#folio-providers", "key …WXYZ");
+      expect(await isHidden(page, "#folio-provider-forget-row")).toBe(true);
+      await page.click('#folio-providers button[data-action="edit"]');
+      await visible(page, "#folio-provider-forget-row");
+
+      // A line with a space in it is one model id, which the server refuses; nothing is saved.
+      await page.type("#folio-provider-models", "typed-one\nmy model");
+      await page.click("#folio-provider-form button[type=submit]");
+      await visible(page, "#folio-provider-error");
+      expect(await textOf(page, "#folio-provider-error")).not.toBe("");
+      expect(r.srv.db.query("SELECT manual_models FROM model_providers").get()).toEqual({ manual_models: "[]" });
+
+      await page.$eval("#folio-provider-models", (e) => ((e as HTMLTextAreaElement).value = "typed-one\n\n  typed-two  \n"));
+      await page.click("#folio-provider-forget");
+      await page.click("#folio-provider-form button[type=submit]");
+      await waitForText(page, "#folio-providers", "no key");
+      expect(r.srv.db.query("SELECT key_enc, manual_models FROM model_providers").get()).toEqual({
+        key_enc: null, manual_models: JSON.stringify(["typed-one", "typed-two"]),
+      });
     } finally {
       await page.close();
     }

@@ -61,6 +61,7 @@ describe("what a person sees", () => {
     const bob = await view("bob");
     expect(bob.admin).toBe(false);
     expect("defaults" in bob).toBe(false);
+    expect("defaultProviders" in bob).toBe(false);
     expect(bob.catalog).toEqual(CATALOG);
     expect(bob.providers.map((p: { name: string }) => p.name)).toEqual(["lan"]);
     expect(bob.providers[0]).toMatchObject({ owner: null, baseUrl: fake.url, api: "openai-chat", remote: false, keyLast4: INSTANCE_KEY.slice(-4) });
@@ -89,6 +90,15 @@ describe("what a person sees", () => {
     expect((await view("carol")).providers.map((p: { name: string }) => p.name)).toEqual(["lan"]);
     const own = (await view("bob")).providers[1];
     expect(own).toMatchObject({ owner: "bob", catalogId: "openai", remote: true, keyLast4: BOB_KEY.slice(-4) });
+  });
+
+  test("an admin's view names the providers a default may use: the instance's, not the admin's own key", async () => {
+    const { provider } = await okJson(await addLan(), 201);
+    const own = await okJson(await call("POST", "/keys", as("alice"), { catalogId: "openai", key: BOB_KEY }));
+    const alice = await view("alice");
+    expect(alice.providers.map((p: { id: string }) => p.id)).toEqual([provider.id, own.provider.id]);
+    expect(alice.defaultProviders.map((p: { id: string }) => p.id)).toEqual([provider.id]);
+    expect(alice.defaultProviders[0]).toMatchObject({ name: "lan", owner: null, pickable: MODEL_IDS });
   });
 
   test("a role set by the admin's default shows who it comes from", async () => {

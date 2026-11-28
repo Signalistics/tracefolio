@@ -97,10 +97,15 @@ export function setChoice(db: Database, person: string, slot: Slot, choice: Mode
   write(db, person, slot, checked);
 }
 
+// The providers a default role may name: the instance's, never anyone's own key. A page offers these.
+export function defaultProviders(db: Database): Provider[] {
+  return instanceProviders(db);
+}
+
 export function setDefaultChoice(db: Database, role: RoleName, choice: ModelChoice | null): void {
   if (!ROLES.includes(role)) throw new ModelError("bad_request", `a default role is one of ${ROLES.join(", ")}`);
   const checked = choice === null ? null : checkedChoice(choice);
-  if (checked !== null && !instanceProviders(db).some((p) => p.id === checked.providerId)) {
+  if (checked !== null && !defaultProviders(db).some((p) => p.id === checked.providerId)) {
     throw new ModelError("forbidden", "a default can only use the instance's providers");
   }
   write(db, ADMIN, role, checked);
@@ -119,7 +124,7 @@ export function resolve(db: Database, person: string, slot: Slot): Resolved {
   checkedPerson(person);
   checkedSlot(slot);
   const usable = providersFor(db, person);
-  const instance = usable.filter((p) => p.owner === null); // what an admin row may name
+  const instance = defaultProviders(db); // what an admin row may name
   const own = { owner: person, from: "you", among: usable } as const;
   const theirs = { owner: ADMIN, from: "admin", among: instance } as const;
   const steps: { owner: string; role: Slot; from: Resolved["from"]; among: Provider[] }[] =
@@ -159,9 +164,9 @@ export function roleView(db: Database, person: string): { slot: Slot; own: Model
 }
 
 export function defaultsView(db: Database): { role: RoleName; choice: ModelChoice | null; provider: Provider | null }[] {
-  const instance = instanceProviders(db);
+  const allowed = defaultProviders(db);
   return ROLES.map((role) => {
-    const found = stored(db, ADMIN, role, instance);
+    const found = stored(db, ADMIN, role, allowed);
     return { role, choice: found?.choice ?? null, provider: found?.provider ?? null };
   });
 }

@@ -98,7 +98,8 @@ async function change(controls, message, request) {
 }
 
 // The search box, model select and level select for one role. `save` gets the choice they make, or null
-// when "Not set" is picked, and the controls to hold while it is saved.
+// when "Not set" is picked, and the controls to hold while it is saved; it answers null when the change
+// was refused, and the controls then show the stored choice again.
 function choiceControls(name, providers, chosen, save) {
   const select = el("select", "field model-select");
   select.setAttribute("aria-label", `Model for ${name}`);
@@ -121,9 +122,13 @@ function choiceControls(name, providers, chosen, save) {
   }
   level.disabled = chosen === null;
 
-  const send = () => {
+  const send = async () => {
     const picked = choiceOf(select);
-    save(picked === null ? null : { ...picked, level: level.value === "" ? null : level.value }, [search, select, level]);
+    const saved = await save(picked === null ? null : { ...picked, level: level.value === "" ? null : level.value }, [search, select, level]);
+    if (saved === null) {
+      fill(search.value);
+      level.value = chosen?.level ?? "";
+    }
   };
   select.addEventListener("change", send);
   level.addEventListener("change", send);
@@ -268,14 +273,15 @@ function stopEdit() {
 
 providerCancel.addEventListener("click", stopEdit);
 
-// Sends the form as typed: the models one per line, a key only when one is typed (or "" to remove it).
+// Sends the form as typed: the models one per line (blank lines left out; the server judges each line),
+// a key only when one is typed (or "" to remove it).
 providerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   say(providerError, "");
   say(providerNote, "");
   const body = {
     name: providerName.value, baseUrl: providerUrl.value, api: providerApi.value,
-    manualModels: providerModels.value.split(/\s+/).filter((m) => m !== ""),
+    manualModels: providerModels.value.split(/\r?\n/).map((m) => m.trim()).filter((m) => m !== ""),
   };
   if (forgetKey.checked) body.key = "";
   else if (providerKey.value !== "") body.key = providerKey.value;
@@ -297,6 +303,7 @@ providerForm.addEventListener("submit", async (event) => {
 
 // ---- default roles for everyone (admins) ----
 
+// `providers` are the ones the API says a default may name.
 function defaultRow(d, providers) {
   const name = words(SLOT_LABELS, d.role);
   const li = el("li", "row role-row");
@@ -332,7 +339,7 @@ function render() {
   defaultsSection.hidden = !view.admin;
   if (!view.admin) return;
   providerList.replaceChildren(...(instance.length > 0 ? instance.map(providerRow) : [el("li", "row muted", "No providers yet.")]));
-  defaultList.replaceChildren(...view.defaults.map((d) => defaultRow(d, instance)));
+  defaultList.replaceChildren(...view.defaults.map((d) => defaultRow(d, view.defaultProviders)));
 }
 
 async function reload() {

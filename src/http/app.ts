@@ -34,7 +34,7 @@ import { API_STYLES, CATALOG } from "../domain/models/catalog";
 import {
   addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, providersFor, updateInstanceProvider,
 } from "../domain/models/providers";
-import { LEVELS, defaultsView, roleView, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
+import { LEVELS, defaultProviders, defaultsView, roleView, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
@@ -518,10 +518,11 @@ export function appHandler(
 
   // ---- models: each person's providers, keys and model roles; an admin's instance providers and defaults ----
 
-  // The lists of allowed levels and API styles come with the view, so a page offers only what the domain accepts.
+  // The lists of allowed levels, API styles and (for an admin) the providers a default may name come with
+  // the view, so a page offers only what the domain accepts.
   const modelsView = (name: string, admin: boolean) => ({
     admin, catalog: CATALOG, levels: LEVELS, apiStyles: API_STYLES, providers: providersFor(db, name), roles: roleView(db, name),
-    ...(admin ? { defaults: defaultsView(db) } : {}),
+    ...(admin ? { defaults: defaultsView(db), defaultProviders: defaultProviders(db) } : {}),
   });
 
   // A choice of provider, model and level, or null to clear the role.

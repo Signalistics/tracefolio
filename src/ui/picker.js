@@ -50,10 +50,7 @@ export async function mountPicker(host) {
     if (err.code !== SESSION_EXPIRED) console.error("could not load the models for the picker:", err);
     return;
   }
-  const currentOf = (roles) => {
-    const current = roles.find((r) => r.slot === "current");
-    return current.own ?? current.resolved?.choice ?? null;
-  };
+  const currentOf = (roles) => roles.find((r) => r.slot === "current").resolved?.choice ?? null;
   let shown = currentOf(view.roles);
   const select = el("select", "field picker-select");
   select.setAttribute("aria-label", "Current model");
