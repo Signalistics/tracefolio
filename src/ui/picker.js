@@ -40,8 +40,9 @@ export function fillModelSelect(select, providers, chosen, { empty = null, filte
   select.replaceChildren(...groups);
 }
 
-// The picker: shown only when there is a model to pick. Choosing one saves it as the person's current
-// model, keeping the level the current model had; a refusal puts the saved one back and says why.
+// The picker: shown only when there is a model to pick. Choosing one saves the provider and model as the
+// person's current model; the level is set on the Models page, never here. A refusal puts the saved one
+// back and says why.
 export async function mountPicker(host) {
   let view;
   try {
@@ -67,7 +68,7 @@ export async function mountPicker(host) {
     select.disabled = true;
     error.hidden = true;
     try {
-      const { roles } = await api("/api/models/roles/current", { method: "PUT", body: { ...picked, level: shown?.level ?? null } });
+      const { roles } = await api("/api/models/roles/current", { method: "PUT", body: picked });
       shown = currentOf(roles);
     } catch (err) {
       if (err.code !== SESSION_EXPIRED) {

@@ -340,6 +340,32 @@ describe("the model picker", () => {
     }
   });
 
+  test("a pick in the picker stores current with no level, whatever level the current model had (F4)", async () => {
+    const lan = await addProvider("lan");
+    // Inherited: current comes to the admin's default, at level high, which bob never set.
+    await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: "high" });
+    const inherited = await openAs("bob", "/");
+    try {
+      await inherited.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
+      await chooseModel(inherited, "#folio-picker select", "model-two");
+      expect(await storedRole("bob", "current", { model: "model-two" })).toEqual({ model: "model-two", level: null });
+    } finally {
+      await inherited.close();
+    }
+
+    // Own: bob's current is set at level high on the Models page; the picker's pick still has none.
+    await callApi("bob", "PUT", "/roles/current", { providerId: lan, model: "model-one", level: "high" });
+    const own = await openAs("bob", "/");
+    try {
+      await own.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
+      expect(await selectedLabel(own, "#folio-picker select")).toStartWith("model-one");
+      await chooseModel(own, "#folio-picker select", "model-two");
+      expect(await storedRole("bob", "current", { model: "model-two" })).toEqual({ model: "model-two", level: null });
+    } finally {
+      await own.close();
+    }
+  });
+
   test("with no model to pick, the picker stays out of the way", async () => {
     const page = await openAs("bob", "/");
     try {

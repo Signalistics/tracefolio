@@ -316,7 +316,8 @@ with that effort for `anthropic`), and a model that does not take it answers wit
 error: for that model, leave the level unset.
 
 Each person sets their own roles on the Models page. The picker in the gallery's header and the
-viewer's top bar sets `current`; it shows only when there is a model to pick. An admin sets
+viewer's top bar sets `current` to a model with no level (the **Current** row on the Models page sets
+one); it shows only when there is a model to pick. An admin sets
 defaults for everyone in **Default roles for everyone** or with `folio-admin models default-role`,
 for example:
 
