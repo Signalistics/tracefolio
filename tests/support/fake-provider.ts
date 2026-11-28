@@ -6,8 +6,9 @@
 //   error-echo  401 whose body repeats the key the request carried, as some gateways do
 //   drip        streams up to the first piece of text, then goes quiet (for cancelling mid-stream)
 //   redirect    302 elsewhere
+//   garbage     200 JSON of the wrong shape, to every path
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
-export type FakeMode = "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect";
+export type FakeMode = "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage";
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
 export const THINKING = "thinking hard";
@@ -90,6 +91,7 @@ export function fakeProvider() {
         return new Response(null, { status: 504 });
       }
       if (mode === "html") return new Response("<html><body>Please sign in</body></html>", { headers: { "content-type": "text/html" } });
+      if (mode === "garbage") return Response.json({ data: "nope", choices: "nope", output: "nope", content: "nope" });
       if (mode === "redirect") return new Response(null, { status: 302, headers: { location: "/elsewhere" } });
       if (mode === "error-echo") {
         const echoed = `${req.headers.get("authorization") ?? ""} ${req.headers.get("x-api-key") ?? ""}`;

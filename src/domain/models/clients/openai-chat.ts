@@ -4,7 +4,8 @@
 // list with this one, and takes them from here.
 import type { AskMessage } from "../ask";
 import type { Level } from "../roles";
-import { call, events, modelIds, ProviderFailure, readJson, type ListRequest, type SendRequest } from "./sse";
+import { events } from "./sse";
+import { call, modelIds, ProviderFailure, readJson, type ListRequest, type SendRequest } from "./wire";
 
 export const bearer = (key: string | null): Record<string, string> => (key === null ? {} : { authorization: `Bearer ${key}` });
 

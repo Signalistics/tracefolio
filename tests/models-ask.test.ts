@@ -141,6 +141,7 @@ describe("what each style sends", () => {
   test("Responses levels: reasoning.effort is the level; off and none leave it out", async () => {
     await ask(db, cfg, "alice", { choice: choice("openai-responses", "medium"), messages: hello });
     expect(lastBody().reasoning).toEqual({ effort: "medium" });
+    expect(lastBody().store).toBe(false);
     for (const level of ["off", null] as const) {
       await ask(db, cfg, "alice", { choice: choice("openai-responses", level), messages: hello });
       expect("reasoning" in lastBody()).toBe(false);
@@ -245,6 +246,15 @@ describe("a provider that is down, slow or answers something else (RF1)", () => 
     expect(seen).toEqual(["Hel"]);
   });
 
+  test("JSON of the wrong shape is a provider_error naming the provider, asking and listing", async () => {
+    fake.setMode("garbage");
+    for (const api of STYLES) {
+      for (const work of [() => ask(db, cfg, "alice", { choice: choice(api), messages: hello }), () => discover(db, cfg, ids[api])]) {
+        expect((await refused(work(), "provider_error")).message).toContain(`fake-${api}`);
+      }
+    }
+  });
+
   test("a web page instead of an answer is a provider_error naming the provider, streamed or not", async () => {
     fake.setMode("html");
     for (const api of STYLES) {
@@ -307,6 +317,17 @@ describe("cancelling", () => {
     expect(err).not.toBeInstanceOf(ModelError);
     expect(seen).toEqual(["Hel"]);
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  // Only a provider's failure becomes a ModelError. Here the injected fetch is broken (it resolves to
+  // nothing at all): that is a bug on this side, and it must surface as itself.
+  test("an error that is not the provider's comes back as it is, not as a provider_error", async () => {
+    const broken = Object.assign(async () => undefined as unknown as Response, { preconnect: fetch.preconnect }) as typeof fetch;
+    for (const work of [() => ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello }, broken), () => discover(db, cfg, ids.anthropic, broken)]) {
+      const err = await work().then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(TypeError);
+      expect(err).not.toBeInstanceOf(ModelError);
+    }
   });
 
   test("an error thrown by onText comes back as it is", async () => {

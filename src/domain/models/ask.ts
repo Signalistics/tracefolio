@@ -9,7 +9,7 @@ import type { ApiStyle } from "./catalog";
 import * as anthropic from "./clients/anthropic";
 import * as openaiChat from "./clients/openai-chat";
 import * as openaiResponses from "./clients/openai-responses";
-import type { Client } from "./clients/sse";
+import { ProviderFailure, type Client } from "./clients/wire";
 import { ModelError } from "./errors";
 import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
 import { checkedChoice, resolve, type Level, type ModelChoice, type Slot } from "./roles";
@@ -84,9 +84,10 @@ function excerpt(text: string, key: string | null): string {
 }
 
 // Runs one exchange with a provider under its time limit and the caller's signal. A caller's abort comes
-// back as the caller's abort reason; the limit running out is provider_timeout; anything else the
-// exchange throws (no connection, a redirect, an HTTP error, an answer that cannot be read) is
-// provider_error with the provider's words, key redacted.
+// back as the caller's abort reason. A provider's failure (clients/wire.ts says what counts: the network
+// refusing, a non-2xx answer, an answer of the wrong shape) is provider_timeout when the limit ran out,
+// else provider_error with the provider's words, key redacted. Anything else is ours and comes back as
+// it is.
 async function exchange<T>(provider: Provider, key: string | null, ms: number, caller: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const timeout = AbortSignal.timeout(ms);
   try {
@@ -94,10 +95,9 @@ async function exchange<T>(provider: Provider, key: string | null, ms: number, c
   } catch (err) {
     if (err instanceof CallerFault) throw err.error;
     if (caller?.aborted) throw caller.reason;
-    if (err instanceof ModelError) throw err;
+    if (!(err instanceof ProviderFailure)) throw err;
     if (timeout.aborted) throw new ModelError("provider_timeout", `${provider.name} did not answer within ${ms / 1000} s`);
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new ModelError("provider_error", `${provider.name}: ${excerpt(detail, key)}`);
+    throw new ModelError("provider_error", `${provider.name}: ${excerpt(err.message, key)}`);
   }
 }
 

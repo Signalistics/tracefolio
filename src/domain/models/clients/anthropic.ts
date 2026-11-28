@@ -5,7 +5,8 @@
 // Model list: GET <base>/v1/models.
 import type { AskMessage } from "../ask";
 import type { Level } from "../roles";
-import { call, events, modelIds, ProviderFailure, readJson, type ListRequest, type SendRequest } from "./sse";
+import { events } from "./sse";
+import { call, modelIds, ProviderFailure, readJson, type ListRequest, type SendRequest } from "./wire";
 
 const VERSION = "2023-06-01";
 const BUDGETS = { low: 2048, medium: 8192, high: 24576 } as const;
@@ -31,7 +32,7 @@ type Answer = { content?: { type?: unknown; text?: unknown }[] };
 
 function textOf(answer: Answer): string {
   if (!Array.isArray(answer?.content)) throw new ProviderFailure(`answered without content: ${JSON.stringify(answer)}`);
-  return answer.content.filter((b) => b.type === "text" && typeof b.text === "string").map((b) => b.text as string).join("");
+  return answer.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text as string).join("");
 }
 
 export async function* send(req: SendRequest): AsyncIterable<string> {

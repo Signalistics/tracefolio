@@ -1,10 +1,11 @@
 // Domain rule: the OpenAI Responses style. POST <base>/responses with the messages as input items, the
-// level as reasoning.effort, images as input_image. The answer is the output_text parts of its message
+// level as reasoning.effort, images as input_image, and store: false so the provider keeps nothing. The answer is the output_text parts of its message
 // items; reasoning items are never the answer. Key header, level rule, data URLs and the model list are
 // the Chat style's (openai-chat.ts).
 import type { AskMessage } from "../ask";
 import { bearer, dataUrl, effortOf } from "./openai-chat";
-import { call, events, ProviderFailure, readJson, type SendRequest } from "./sse";
+import { events } from "./sse";
+import { call, ProviderFailure, readJson, type SendRequest } from "./wire";
 
 export { models } from "./openai-chat";
 
@@ -19,9 +20,9 @@ type Answer = { output?: { type?: unknown; content?: { type?: unknown; text?: un
 function textOf(answer: Answer): string {
   if (!Array.isArray(answer?.output)) throw new ProviderFailure(`answered without output: ${JSON.stringify(answer)}`);
   return answer.output
-    .filter((item) => item.type === "message" && Array.isArray(item.content))
+    .filter((item) => item?.type === "message" && Array.isArray(item.content))
     .flatMap((item) => item.content!)
-    .filter((part) => part.type === "output_text" && typeof part.text === "string")
+    .filter((part) => part?.type === "output_text" && typeof part.text === "string")
     .map((part) => part.text as string)
     .join("");
 }
@@ -32,6 +33,7 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     model: req.model,
     input: req.messages.map((m) => ({ role: m.role, content: content(m) })),
     stream: req.stream,
+    store: false, // nothing kept on the provider's side
     ...(effort === null ? {} : { reasoning: { effort } }),
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/responses`, method: "POST", headers: bearer(req.key), body });

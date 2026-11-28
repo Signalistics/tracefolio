@@ -24,7 +24,7 @@ let bobKey: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "folio-roles-"));
   db = openDb(dir);
-  lan = addInstanceProvider(db, cfg, { name: "lan", baseUrl: "http://10.0.0.5:8000/v1", api: "openai-chat" }).id;
+  lan = addInstanceProvider(db, cfg, { name: "lan", baseUrl: "http://10.0.0.5:8000/v1", api: "openai-chat" }).id; // test address
   cloud = addInstanceProvider(db, cfg, { name: "cloud", baseUrl: "https://api.example.com/v1", api: "openai-chat" }).id;
   aliceKey = addPersonalKey(db, cfg, "alice", CATALOG[0]!.id, KEY).id;
   bobKey = addPersonalKey(db, cfg, "bob", CATALOG[0]!.id, KEY).id;
