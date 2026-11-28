@@ -458,8 +458,8 @@ a.wordmark {
 
 /* Narrow, beside the select it searches; two classes beat the gallery header's rule for its search field. */
 .picker .model-search {
-  flex: 0 1 9rem;
-  width: 9rem;
+  flex: 0 1 8rem;
+  width: 8rem;
   min-width: 0;
 }
 
