@@ -223,6 +223,147 @@ from gateway mode to builtin mode.
 If you run `bun src/admin.ts` yourself instead of the wrapper, give it the same `FOLIO_*` settings as
 the server, or it opens a different data folder.
 
+## Connecting models
+
+TraceFolio keeps settings for AI models: which providers it may call, a key for each, and which
+model each kind of work uses. This version stores them and checks that they work. Nothing in
+TraceFolio sends a page or a comment to a model yet; later versions will use these settings. What
+does reach a provider today is listing its models and the **Test** button, described below.
+
+Everyone signed in with a name (not an agent token) has the **Models** page, from the gallery's
+**Models** link. Admins see two more sections there: **Providers** and **Default roles for
+everyone**.
+
+### Providers
+
+A provider is an address, an API style and, usually, a key. There are two kinds:
+
+- **The instance's providers.** An admin adds them, and everyone on this server can use them. The
+  address can be anything, such as a model server on this machine or on your network.
+- **Personal keys.** A person saves their own key for one of the cloud services TraceFolio knows:
+  OpenAI, Anthropic, OpenRouter, Google, Groq, Mistral, DeepSeek and xAI. TraceFolio supplies the
+  address and the API style, and a person cannot change them or add another service. Only the person
+  who saved a key can see that it exists or use it; an admin cannot either. Saving a key for a
+  service again replaces the old one.
+
+An API style says how TraceFolio talks to the provider:
+
+| Style | TraceFolio sends requests to |
+|---|---|
+| `openai-chat` | `<base URL>/chat/completions` |
+| `openai-responses` | `<base URL>/responses` |
+| `anthropic` | `<base URL>/v1/messages` |
+
+The base URL is the address before that part. It must be `http` or `https`, with no login, query or
+fragment (the key has its own field), and TraceFolio drops a trailing `/`. To add a local
+OpenAI-compatible server that listens on this machine:
+
+```
+folio-admin models add-provider local http://127.0.0.1:8080/v1 openai-chat
+```
+
+`127.0.0.1` is the machine TraceFolio runs on. The name (`local` here) is how you refer to the
+provider later: lowercase letters, digits, `.`, `_` and `-`, as for an account name. If the server
+wants a key, give it in a file, or on standard input with `-`:
+
+```
+folio-admin models add-provider local http://127.0.0.1:8080/v1 openai-chat --key-file /path/to/key.txt
+printf '%s' "$KEY" | folio-admin models add-provider cloud https://api.example.com/v1 openai-chat --key-file -
+```
+
+A key is never taken from the command line, where every process on the machine can read it. The
+**Providers** section does the same with a form: name, base URL, API style, optional key, and the
+models typed by hand.
+
+Right after a provider or key is saved, TraceFolio asks the provider which models it has
+(`GET <base URL>/models`, or `<base URL>/v1/models` for `anthropic`) and stores the list. If that
+fails, the provider is saved anyway and the reason is shown; the list it already had stays. A provider
+that lists nothing, or lists too few, can be given model ids by hand: `--model <id>` (repeat it), or
+one per line in the form. **Refresh** asks again. Listing waits at most 15 seconds for a provider,
+and a provider that answers with a redirect is treated as a failure.
+
+The other commands:
+
+```
+folio-admin models list                       # providers and default roles
+folio-admin models remove-provider <name>
+folio-admin models default-role <role> <provider>/<model>[:<level>]
+folio-admin models default-role <role> --clear
+```
+
+`<api>` is `openai-chat`, `openai-responses` or `anthropic`. Removing a provider also removes every
+choice that named it; those roles fall back as if they had never been set. `folio-admin` must see the
+same settings as the server, as in [People and folio-admin](#people-and-folio-admin): otherwise it
+opens another data folder and seals keys under another key file.
+
+### Roles and the fallback
+
+A role is a kind of work. Each one can be given a provider, a model and a thinking level:
+
+| Role | For |
+|---|---|
+| `default` | any role that has no choice of its own |
+| `smol` | quick, small jobs |
+| `think` | jobs that need more reasoning |
+| `vision` | jobs with images |
+| `comments` | work on comments |
+| `current` | the model picked in the picker (personal only) |
+
+The level is `off`, `low`, `medium` or `high`, or none, which leaves it to the provider. It
+decides how much the model reasons before it answers, for the providers that support that.
+
+Each person sets their own roles on the Models page. The picker in the gallery's header and the
+viewer's top bar sets `current`; it shows only when there is a model to pick. An admin sets
+defaults for everyone in **Default roles for everyone** or with `folio-admin models default-role`,
+for example:
+
+```
+folio-admin models default-role think local/my-model:high
+```
+
+A model id may itself hold `/` and `:`; only a trailing `:off`, `:low`, `:medium` or `:high` counts
+as the level. A default can name only the instance's providers, never anyone's personal key. The
+model need not be in the provider's list.
+
+For a role, TraceFolio uses the first of these that is set:
+
+1. the person's own choice for that role;
+2. the admin's default for that role;
+3. the person's own `default`;
+4. the admin's `default`.
+
+If none is set, whatever needed a model says that no model is set. For `current` the order is the
+person's `current`, then their `default`, then the admin's `default`. Under each role the Models page
+shows which of these it comes to and where it came from.
+
+### Testing
+
+**Test**, next to each role, sends one short fixed question ("Reply with the single word: ready")
+to the model that role uses and shows the answer, or the reason it failed. A test of a model that
+does not answer in 15 seconds says so, and nothing stored changes.
+
+### The key file
+
+Saved keys are stored encrypted (AES-256-GCM), under a secret that is not in the database: the file
+`model-secrets.key` in the data folder, made at first start like `token-secret` and `id-secret`, or
+the value of `FOLIO_MODEL_SECRET`. See [Settings](#settings) and [Backups](#backups).
+
+- **Back it up with the database.** A database restored without its `model-secrets.key` still has
+  the providers, roles and models, but no readable keys.
+- **If the file is lost or replaced**, TraceFolio starts anyway and a new file is made if there is
+  none. Each provider with a saved key then answers that its key cannot be read and must be entered
+  again; save it again on the Models page. Providers without a key, and every other part of
+  TraceFolio, are not affected.
+- **If the file is empty or shorter than 32 bytes**, TraceFolio will not start. The message names
+  the file.
+- Never copy the file into a repository or share it. Anyone who holds both it and the database can
+  read every saved key.
+
+Beside the encrypted value, TraceFolio keeps the last four characters of a key, to show which one is
+saved, and only for a key of 8 or more characters. The Models page, the API, `folio-admin` and the
+logs never show more than that. What a request to a provider carries, and which providers count as
+remote, is in [Security](../SECURITY.md#model-keys-and-providers).
+
 ## The folio command
 
 `folio` publishes, reads, shares and exports from a terminal, for people and for agents. From the

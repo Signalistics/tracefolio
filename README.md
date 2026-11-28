@@ -9,6 +9,10 @@ A page can ask for a few abilities, such as shared records, uploaded files and t
 and gets only what that viewer is allowed. People sign in with a name and password kept by
 TraceFolio, or through a login proxy you already run.
 
+TraceFolio also keeps connections to AI models: the providers an admin sets up, a person's own API
+keys, and the model each kind of work should use. This version stores them and can test them; see
+[Connecting models](docs/install.md#connecting-models).
+
 TraceFolio is an independent project. It is not affiliated with, endorsed by or sponsored by
 Anthropic. Claude and claude.ai are trademarks of Anthropic, PBC.
 
@@ -103,13 +107,21 @@ The server makes requests of its own in these cases, and no others:
   release is out, admins see a notice. To turn the weekly check off, clear the weekly switch in the
   Updates section of the account page, or run `folio-admin update checks off`; **Check now** still
   works.
+- **When someone lists or tests a model provider, a request to that provider.** Saving a provider or
+  a personal key, **Refresh** and **Test** on the Models page each send one request to the
+  provider's address: a plain `GET` for its list of models, or, for **Test**, one short fixed
+  question, "Reply with the single word: ready". Both carry the provider's API key, when it has one. Nothing else
+  sends anything to a model. The Models page marks a provider **remote** when its address is outside
+  the local network. See [Connecting models](docs/install.md#connecting-models) and
+  [Security](SECURITY.md#model-keys-and-providers).
 - **When an admin installs an update**, and only then: git fetches the release from the clone's
   `origin`, and `bun install --frozen-lockfile` fetches the packages its `bun.lock` names. Nothing
   is installed unless an admin says so. See [Updating](docs/install.md#updating).
 
 ## Documentation
 
-- [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, backups, updates
+- [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, connecting models,
+  backups, updates
 - [Signing in through a proxy](docs/proxy-sign-in.md): gateway mode
 - [Using TraceFolio](docs/README.md): the gallery, sharing, exports, the `folio` command, limits
 - [The page API](docs/page-api.md), with TypeScript declarations in `runtime/types/`
