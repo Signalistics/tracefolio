@@ -541,7 +541,6 @@ export function appHandler(
   const addProvider = async (req: Request): Promise<Response> => {
     const usage = 'send {"name": "...", "baseUrl": "...", "api": "...", "key"?: "...", "manualModels"?: ["..."]}';
     const { name, baseUrl, api, key, manualModels } = await readFields(req, ["name", "baseUrl", "api", "key", "manualModels"], usage);
-    if (typeof name !== "string" || typeof baseUrl !== "string" || typeof api !== "string") throw badRequest(usage);
     const input = { name, baseUrl, api, key, manualModels } as Parameters<typeof addInstanceProvider>[2];
     return json(await saveThenDiscover(db, cfg, () => addInstanceProvider(db, cfg, input), fetch, req.signal), 201);
   };

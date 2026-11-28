@@ -477,8 +477,8 @@ describe("who may refresh a provider's models", () => {
     const own = addPersonalKey(db, cfg, "bob", "openai", BOB_KEY).id;
     db.query("UPDATE model_providers SET base_url = ? WHERE id = ?").run(fake.url, own);
     expect(await refreshModels(db, cfg, "bob", false, own)).toEqual(MODEL_IDS);
-    const missing = await refused(refreshModels(db, cfg, "alice", true, "nope"), "not_found");
-    const foreign = await refused(refreshModels(db, cfg, "alice", true, own), "not_found");
+    const missing = await refused(refreshModels(db, cfg, "alice", true, "nope"), "forbidden");
+    const foreign = await refused(refreshModels(db, cfg, "alice", true, own), "forbidden");
     expect(foreign.message).toBe(missing.message);
   });
 });

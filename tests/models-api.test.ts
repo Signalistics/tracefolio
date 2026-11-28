@@ -119,11 +119,16 @@ describe("who may change what", () => {
   });
 
   test("a bad provider is 400 and a name in use is 400; an unknown id is 404", async () => {
-    await okJson(await addLan(), 201);
+    const { provider } = await okJson(await addLan(), 201);
     expect(await errorCode(await addLan(), 400)).toBe("bad_request"); // the name is taken
     expect(await errorCode(await call("POST", "/providers", as("alice"), { name: "x", baseUrl: "ftp://example.com", api: "openai-chat" }), 400)).toBe("bad_request");
     expect(await errorCode(await call("POST", "/providers", as("alice"), { name: "x", baseUrl: fake.url, api: "smoke-signals" }), 400)).toBe("bad_request");
     expect(await errorCode(await call("POST", "/providers", as("alice"), { name: "x" }), 400)).toBe("bad_request");
+    for (const field of [{ name: 5 }, { baseUrl: [fake.url] }, { baseUrl: 5 }, { api: ["openai-chat"] }]) {
+      const body = { name: "x", baseUrl: fake.url, api: "openai-chat", ...field };
+      expect(await errorCode(await call("POST", "/providers", as("alice"), body), 400), JSON.stringify(field)).toBe("bad_request");
+      expect(await errorCode(await call("PATCH", `/providers/${provider.id}`, as("alice"), field), 400), JSON.stringify(field)).toBe("bad_request");
+    }
     expect(await errorCode(await call("PATCH", "/providers/nope", as("alice"), { name: "y" }), 404)).toBe("not_found");
     expect(await errorCode(await call("DELETE", "/providers/nope", as("alice")), 404)).toBe("not_found");
   });
@@ -271,10 +276,10 @@ describe("refreshing a provider's models", () => {
     const others: string[] = [];
     for (const who of ["alice", "carol"]) others.push(await (await call("POST", `/providers/${provider.id}/refresh`, as(who))).text());
     const missing = await call("POST", "/providers/nope/refresh", as("alice"));
-    expect(missing.status).toBe(404);
+    expect(missing.status).toBe(403);
     const missingText = await missing.text();
     expect(others).toEqual([missingText, missingText]);
-    expect(await errorCode(await call("POST", `/providers/${provider.id}/refresh`, as("alice")), 404)).toBe("not_found");
+    expect(await errorCode(await call("POST", `/providers/${provider.id}/refresh`, as("alice")), 403)).toBe("forbidden");
   });
 
   test("a provider that answers a web page is 502 naming it, and the stored list does not change", async () => {
@@ -314,7 +319,7 @@ describe("saving discovers once, and a failed discovery never blocks the save", 
   });
 
   test("a provider that is refused (400) is not saved and is not asked", async () => {
-    await call("POST", "/providers", as("alice"), { name: "bad name", baseUrl: fake.url, api: "openai-chat" });
+    expect(await errorCode(await call("POST", "/providers", as("alice"), { name: "bad name", baseUrl: fake.url, api: "openai-chat" }), 400)).toBe("bad_request");
     expect(fake.requests).toEqual([]);
     expect((await view("alice")).providers).toEqual([]);
   });

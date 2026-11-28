@@ -11,7 +11,7 @@ import * as openaiChat from "./clients/openai-chat";
 import * as openaiResponses from "./clients/openai-responses";
 import { ProviderFailure, type AskMessage, type Client } from "./clients/wire";
 import { ModelError, type ModelErrorCode } from "./errors";
-import { providerById, providerKey, providersFor, setDiscovered, usableProvider, type Provider } from "./providers";
+import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
 import { checkedChoice, checkedPerson, resolve, type Level, type ModelChoice, type Slot } from "./roles";
 
 export type { AskImage, AskMessage } from "./clients/wire";
@@ -153,14 +153,13 @@ export async function discover(
 }
 
 // Who may refresh a provider's models: an admin for an instance provider; for a personal key its owner
-// and nobody else. Another person's key answers as an id that does not exist, so the answer never says
-// whether it is there. `admin` is the caller's answer to whether this person is an admin.
+// and nobody else. Another person's key answers as an id that does not exist (forbidden, as when saving
+// a role), so the answer never says whether it is there. `admin` is the caller's answer to whether this person is an admin.
 export async function refreshModels(
   db: Database, cfg: Pick<Config, "modelSecret">, person: string, admin: boolean, providerId: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
 ): Promise<string[]> {
   checkedPerson(person);
-  const provider = providersFor(db, person).find((p) => p.id === providerId);
-  if (provider === undefined) throw new ModelError("not_found", "no such provider");
+  const provider = usableProvider(db, person, providerId); // a missing id and another person's key answer alike
   if (provider.owner === null && !admin) throw new ModelError("forbidden", "only an admin can refresh an instance provider's models");
   return discover(db, cfg, provider.id, fetchImpl, signal);
 }

@@ -161,6 +161,13 @@ describe("instance providers", () => {
     expect(p.manualModels).toEqual(["b", "a"]);
   });
 
+  test("pickable is what was found then what was typed in, an id in both once", () => {
+    const p = addInstanceProvider(db, cfg, { ...input, manualModels: ["typed", "both"] });
+    expect(p.pickable).toEqual(["typed", "both"]);
+    setDiscovered(db, p.id, ["found", "both"], new Date("2026-11-27T10:00:00Z"));
+    expect(providersFor(db, "alice").find((x) => x.id === p.id)!.pickable).toEqual(["found", "both", "typed"]);
+  });
+
   test("an update changes what it names and leaves the rest, the key included", () => {
     const p = addInstanceProvider(db, cfg, { ...input, key: KEY, manualModels: ["m"] });
     setDiscovered(db, p.id, ["m", "n"], new Date("2026-11-27T10:00:00Z"));

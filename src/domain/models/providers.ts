@@ -21,6 +21,7 @@ export type Provider = {
   keyLast4: string | null;
   models: string[]; // found by asking the provider
   manualModels: string[]; // typed in by hand, for providers that list nothing
+  pickable: string[]; // every model id to offer when choosing: found and typed in, each once
   discoveredAt: string | null;
   remote: boolean; // whether a request leaves the local network
 };
@@ -34,20 +35,25 @@ type Row = {
 const COLUMNS = "id, owner, catalog_id, name, base_url, api, key_enc, key_last4, models, manual_models, discovered_at";
 const LAST4_MIN_KEY = 8; // a shorter key would show most of itself
 
-const toProvider = (r: Row): Provider => ({
-  id: r.id,
-  owner: r.owner,
-  catalogId: r.catalog_id,
-  name: r.name,
-  baseUrl: r.base_url,
-  api: r.api,
-  hasKey: r.key_enc !== null,
-  keyLast4: r.key_last4,
-  models: JSON.parse(r.models) as string[],
-  manualModels: JSON.parse(r.manual_models) as string[],
-  discoveredAt: r.discovered_at,
-  remote: r.owner !== null || isRemote(r.base_url), // a personal key always goes to a cloud service
-});
+const toProvider = (r: Row): Provider => {
+  const models = JSON.parse(r.models) as string[];
+  const manualModels = JSON.parse(r.manual_models) as string[];
+  return {
+    id: r.id,
+    owner: r.owner,
+    catalogId: r.catalog_id,
+    name: r.name,
+    baseUrl: r.base_url,
+    api: r.api,
+    hasKey: r.key_enc !== null,
+    keyLast4: r.key_last4,
+    models,
+    manualModels,
+    pickable: modelIdsAmong([...models, ...manualModels]),
+    discoveredAt: r.discovered_at,
+    remote: r.owner !== null || isRemote(r.base_url), // a personal key always goes to a cloud service
+  };
+};
 
 const rowOf = (db: Database, id: string): Row | null => db.query(`SELECT ${COLUMNS} FROM model_providers WHERE id = ?`).get(id) as Row | null;
 
@@ -75,7 +81,8 @@ function checkedApi(api: unknown): ApiStyle {
 function checkedBaseUrl(value: unknown): string {
   let url: URL;
   try {
-    url = new URL(String(value));
+    if (typeof value !== "string") throw new TypeError("not text");
+    url = new URL(value);
   } catch {
     throw new ModelError("bad_request", "base_url must be an http or https address");
   }
