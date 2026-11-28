@@ -279,7 +279,9 @@ Right after a provider or key is saved, TraceFolio asks the provider which model
 (`GET <base URL>/models`, or `<base URL>/v1/models` for `anthropic`) and stores the list. If that
 fails, the provider is saved anyway and the reason is shown; the list it already had stays. A provider
 that lists nothing, or lists too few, can be given model ids by hand: `--model <id>` (repeat it), or
-one per line in the form. **Refresh** asks again. Listing waits at most 15 seconds for a provider,
+one per line in the form. A personal key takes them the same way, for a service that will not list
+models for that key: in the key's form when it is saved, or later with **Edit models** on its row,
+which changes the list without the key being entered again. **Refresh** asks again. Listing waits at most 15 seconds for a provider,
 and a provider that answers with a redirect is treated as a failure.
 
 The other commands:

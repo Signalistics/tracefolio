@@ -235,6 +235,54 @@ describe("a personal key is a catalog service and nothing else (RF4)", () => {
     expect(stored()).toBe(1);
   });
 
+  test("a key may carry models typed by hand; a bad one is 400 and nothing is stored", async () => {
+    expect(await errorCode(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY, manualModels: ["has space"] }), 400)).toBe("bad_request");
+    expect(await errorCode(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY, manualModels: "gpt-x" }), 400)).toBe("bad_request");
+    expect(stored()).toBe(0);
+    const saved = await okJson(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] }));
+    expect(saved.provider).toMatchObject({ owner: "bob", baseUrl: "https://api.openai.com/v1", manualModels: ["gpt-x"], pickable: ["gpt-x"] });
+    expect((await view("bob")).providers[0].pickable).toEqual(["gpt-x"]);
+  });
+
+  test("the owner changes a key's typed models with PATCH, without the key; it can then be picked for a role", async () => {
+    const { provider } = await okJson(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY }));
+    const keyBefore = r.srv.db.query("SELECT key_enc FROM model_providers WHERE id = ?").get(provider.id);
+    const changed = await okJson(await call("PATCH", `/keys/${provider.id}`, as("bob"), { manualModels: ["gpt-x", "gpt-y"] }));
+    expect(changed.provider).toMatchObject({ id: provider.id, manualModels: ["gpt-x", "gpt-y"], keyLast4: BOB_KEY.slice(-4) });
+    expect(r.srv.db.query("SELECT key_enc FROM model_providers WHERE id = ?").get(provider.id)).toEqual(keyBefore);
+    const roles = await okJson(await call("PUT", "/roles/default", as("bob"), { providerId: provider.id, model: "gpt-y", level: null }));
+    expect(roles.roles.find((x: { slot: string }) => x.slot === "default").resolved).toMatchObject({ choice: { model: "gpt-y" }, provider: { name: "OpenAI" } });
+  });
+
+  test("PATCH of a key carries typed models only: a key, an address, a style or a bad list is 400 and nothing changes", async () => {
+    const { provider } = await okJson(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] }));
+    const before = r.srv.db.query("SELECT * FROM model_providers WHERE id = ?").get(provider.id);
+    for (const body of [
+      { manualModels: ["gpt-y"], key: CAROL_KEY }, { manualModels: ["gpt-y"], baseUrl: "https://example.com/v1" },
+      { manualModels: ["gpt-y"], base_url: "https://example.com/v1" }, { manualModels: ["gpt-y"], api: "anthropic" },
+      { manualModels: ["has space"] }, { manualModels: "gpt-y" }, {}, null,
+    ]) {
+      expect(await errorCode(await call("PATCH", `/keys/${provider.id}`, as("bob"), body), 400), JSON.stringify(body)).toBe("bad_request");
+    }
+    expect(r.srv.db.query("SELECT * FROM model_providers WHERE id = ?").get(provider.id)).toEqual(before);
+  });
+
+  test("another person's key, an instance provider and a missing id answer PATCH alike, and nothing changes", async () => {
+    const { provider } = await okJson(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] }));
+    const lan = (await okJson(await addLan(), 201)).provider;
+    const answers: string[] = [];
+    for (const [who, id] of [["carol", provider.id], ["alice", provider.id], ["alice", lan.id], ["bob", "nope"]]) {
+      const res = await call("PATCH", `/keys/${id}`, as(who!), { manualModels: ["gpt-y"] });
+      expect(res.status).toBe(404);
+      answers.push(await res.text());
+    }
+    expect(new Set(answers).size).toBe(1);
+    const removeAnswer = await call("DELETE", `/keys/${provider.id}`, as("carol"));
+    expect(await removeAnswer.text()).toBe(answers[0]!); // the answer the other owner-checked key route gives
+    expect((await view("bob")).providers.find((p: { owner: string | null }) => p.owner === "bob").manualModels).toEqual(["gpt-x"]);
+    expect((await view("alice")).providers.find((p: { id: string }) => p.id === lan.id).manualModels).toEqual([]);
+  });
+
   test("saving a key again for the same service replaces the key and keeps the provider", async () => {
     const first = await okJson(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: BOB_KEY }));
     const second = await okJson(await call("POST", "/keys", as("bob"), { catalogId: "openai", key: "sk-live-bob-0123456789-ZZZZZZ" }));
@@ -296,7 +344,7 @@ describe("an agent token is not a person", () => {
   test("every /api/models route answers 403 needs_person", async () => {
     const agent = { Authorization: `Bearer ${createAgentToken(r.srv.db, "bobs-bot", "bob")}` };
     const routes: [string, string, unknown?][] = [
-      ["GET", ""], ["POST", "/keys", { catalogId: "openai", key: BOB_KEY }], ["DELETE", "/keys/x"],
+      ["GET", ""], ["POST", "/keys", { catalogId: "openai", key: BOB_KEY }], ["DELETE", "/keys/x"], ["PATCH", "/keys/x", { manualModels: [] }],
       ["POST", "/providers", { name: "x", baseUrl: fake.url, api: "openai-chat" }], ["PATCH", "/providers/x", {}], ["DELETE", "/providers/x"],
       ["POST", "/providers/x/refresh"], ["PUT", "/roles/default", null], ["PUT", "/defaults/default", null], ["POST", "/test/default"],
     ];

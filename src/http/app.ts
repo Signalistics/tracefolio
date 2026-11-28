@@ -30,7 +30,9 @@ import { currentThumbs, thumbOf } from "../domain/thumbnails";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
 import { applyUpdate } from "../domain/selfupdate";
 import { refreshModels, saveThenDiscover, testRole } from "../domain/models/ask";
-import { addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, updateInstanceProvider } from "../domain/models/providers";
+import {
+  addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, setPersonalModels, updateInstanceProvider,
+} from "../domain/models/providers";
 import { setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
 import { defaultsShown, modelsView, rolesShown } from "../domain/models/view";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
@@ -526,10 +528,17 @@ export function appHandler(
   };
 
   const saveKey = async (req: Request, name: string): Promise<Response> => {
-    const usage = 'send {"catalogId": "...", "key": "..."}: the address and API style come from the catalog';
-    const { catalogId, key } = await readFields(req, ["catalogId", "key"], usage);
+    const usage = 'send {"catalogId": "...", "key": "...", "manualModels"?: ["..."]}: the address and API style come from the catalog';
+    const { catalogId, key, manualModels } = await readFields(req, ["catalogId", "key", "manualModels"], usage);
     if (typeof catalogId !== "string" || typeof key !== "string") throw badRequest(usage);
-    return json(await saveThenDiscover(db, cfg, () => addPersonalKey(db, cfg, name, catalogId, key), fetch, req.signal));
+    const save = () => addPersonalKey(db, cfg, name, catalogId, key, manualModels as string[] | undefined); // the domain checks the list
+    return json(await saveThenDiscover(db, cfg, save, fetch, req.signal));
+  };
+
+  // A key's typed models only: the key itself and its address are never sent again here.
+  const changeKeyModels = async (req: Request, name: string, id: string): Promise<Response> => {
+    const { manualModels } = await readFields(req, ["manualModels"], 'send {"manualModels": ["..."]}');
+    return json({ provider: setPersonalModels(db, name, id, manualModels as string[]) });
   };
 
   const addProvider = async (req: Request): Promise<Response> => {
@@ -560,6 +569,7 @@ export function appHandler(
     if (kind === "keys" && id === undefined) return byMethod(req, { POST: () => saveKey(req, name) });
     if (kind === "keys" && action === undefined) {
       return byMethod(req, {
+        PATCH: () => changeKeyModels(req, name, id!),
         DELETE: () => {
           removePersonalKey(db, name, id!);
           return json({ removed: true });

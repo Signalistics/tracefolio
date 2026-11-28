@@ -47,11 +47,11 @@ an agent, even one made by a member of that group. Share with the person instead
 
 The gallery's **Models** link opens the Models page. There you choose a model for each kind of work
 (a provider, a model and, if you like, how much it should think: low, medium or high), save a key
-of your own for a cloud service such as OpenAI or Anthropic, and press **Test** to check that a
-choice works. A model that does not take a thinking level answers with its provider's error; leave
-the level unset for it. The
-picker in the gallery's header and the viewer's top bar sets the model you are using right now.
-A **remote** mark means requests to that provider leave your network. Only you can use your own
+of your own for a cloud service such as OpenAI or Anthropic (with model names typed by hand when the
+service will not list them for your key), and press **Test** to check that a choice works. A model
+that does not take a thinking level answers with its provider's error; leave the level unset for it.
+The picker in the gallery's header and the viewer's top bar, with its search box, sets the model you
+are using right now. A **remote** mark means requests to that provider leave your network. Only you can use your own
 keys. Nothing in TraceFolio sends your pages to a model yet: the settings are for later versions.
 The roles and what each falls back to when you leave it unset are in
 [Connecting models](install.md#connecting-models).

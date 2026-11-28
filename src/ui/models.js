@@ -24,9 +24,13 @@ const status = $("folio-models-status");
 const roleList = $("folio-roles");
 const keyList = $("folio-keys");
 const keyForm = $("folio-key-add");
+const keyFormTitle = $("folio-key-form-title");
+const keyFields = $("folio-key-fields");
 const keyService = $("folio-key-service");
 const keyField = $("folio-key-value");
+const keyModels = $("folio-key-models");
 const keyError = $("folio-key-error");
+const keyCancel = $("folio-key-cancel");
 const keyNote = $("folio-key-note");
 const providersSection = $("folio-providers-section");
 const providerList = $("folio-providers");
@@ -205,10 +209,14 @@ function keyRow(p) {
   const controls = el("div", "row-controls");
   const refresh = button("Refresh models", "refresh");
   refresh.addEventListener("click", () => refreshModels(p, refresh, keyNote));
+  const edit = button("Edit models", "edit");
+  edit.addEventListener("click", () => keyEdit.start(p, `Models for ${p.name}`));
   const remove = button("Remove", "remove");
-  remove.addEventListener("click", () =>
-    change([remove], keyNote, () => api(`/api/models/keys/${encodeURIComponent(p.id)}`, { method: "DELETE" })));
-  controls.append(refresh, remove);
+  remove.addEventListener("click", async () => {
+    const done = await change([remove], keyNote, () => api(`/api/models/keys/${encodeURIComponent(p.id)}`, { method: "DELETE" }));
+    if (done !== null && keyEdit.editing()?.id === p.id) keyEdit.stop();
+  });
+  controls.append(refresh, edit, remove);
   li.append(text, controls);
   return li;
 }
@@ -227,6 +235,26 @@ function savedNote(note, saved) {
   say(note, saved.discoveryError ? `Saved. ${saved.discoveryError}` : `Saved ${saved.provider.name}: ${modelCount(saved.provider.pickable.length)}.`);
 }
 
+// Editing a key changes only its typed models: the service and the key are put away (and, disabled, are
+// not required) until the form goes back to adding a key.
+const setKeyFields = (shown) => {
+  keyFields.hidden = !shown;
+  keyService.disabled = keyField.disabled = !shown;
+};
+const keyEdit = editForm({
+  form: keyForm,
+  title: keyFormTitle,
+  cancel: keyCancel,
+  error: keyError,
+  fill(p) {
+    setKeyFields(false);
+    keyModels.value = p.manualModels.join("\n");
+    keyModels.focus();
+  },
+  clear: () => setKeyFields(true),
+});
+
+// A new key sends typed models only when some are typed, so saving a key again keeps the ones it had.
 keyForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   say(keyError, "");
@@ -234,8 +262,14 @@ keyForm.addEventListener("submit", async (event) => {
   const submit = keyForm.querySelector("button[type=submit]");
   submit.disabled = true;
   try {
-    const saved = await api("/api/models/keys", { method: "POST", body: { catalogId: keyService.value, key: keyField.value } });
-    keyField.value = "";
+    const editing = keyEdit.editing();
+    const manualModels = typedModels(keyModels);
+    const saved = editing === null
+      ? await api("/api/models/keys", {
+        method: "POST", body: { catalogId: keyService.value, key: keyField.value, ...(manualModels.length > 0 ? { manualModels } : {}) },
+      })
+      : await api(`/api/models/keys/${encodeURIComponent(editing.id)}`, { method: "PATCH", body: { manualModels } });
+    keyEdit.stop();
     savedNote(keyNote, saved);
     await reload();
   } catch (err) {

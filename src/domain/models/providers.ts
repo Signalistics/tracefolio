@@ -201,27 +201,41 @@ export function removeProvider(db: Database, id: string): void {
 }
 
 // One key per service per person: saving again replaces the key and keeps the provider, so roles that
-// use it carry on.
-export function addPersonalKey(db: Database, cfg: Secret, owner: string, catalogId: string, key: string): Provider {
+// use it carry on. Models typed by hand (for a service that will not list them for this key) replace the
+// ones typed before; left out, those stay.
+export function addPersonalKey(db: Database, cfg: Secret, owner: string, catalogId: string, key: string, manualModels?: string[]): Provider {
   checkedOwner(owner);
   const entry = CATALOG.find((c) => c.id === catalogId);
   if (entry === undefined) throw new ModelError("bad_request", `catalog_id must be one of ${CATALOG.map((c) => c.id).join(", ")}`);
+  const manual = manualModels === undefined ? null : JSON.stringify(checkedModels(manualModels));
   const existing = db.query("SELECT id FROM model_providers WHERE owner = ? AND catalog_id = ?").get(owner, catalogId) as { id: string } | null;
   const id = existing?.id ?? newId();
   const sealed = seal(cfg, id, key);
   if (existing === null) {
     refuseClash(() => db.query(
-      `INSERT INTO model_providers (id, owner, catalog_id, name, base_url, api, key_enc, key_last4, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, owner, catalogId, entry.name, entry.baseUrl, entry.api, sealed.enc, sealed.last4, new Date().toISOString()), "that key was just saved: try again");
+      `INSERT INTO model_providers (id, owner, catalog_id, name, base_url, api, key_enc, key_last4, manual_models, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, owner, catalogId, entry.name, entry.baseUrl, entry.api, sealed.enc, sealed.last4, manual ?? "[]", new Date().toISOString()), "that key was just saved: try again");
   } else {
-    db.query("UPDATE model_providers SET key_enc = ?, key_last4 = ? WHERE id = ?").run(sealed.enc, sealed.last4, id);
+    db.query("UPDATE model_providers SET key_enc = ?, key_last4 = ?, manual_models = COALESCE(?, manual_models) WHERE id = ?").run(sealed.enc, sealed.last4, manual, id);
   }
+  return toProvider(rowOf(db, id)!);
+}
+
+// The one answer for another person's key and for an id that is not there, so a refusal never says
+// whether someone else's key exists.
+const NO_SUCH_KEY = "no such key";
+
+// The models typed by hand for a person's own key, changed without the key being entered again.
+export function setPersonalModels(db: Database, owner: string, id: string, manualModels: string[]): Provider {
+  const manual = JSON.stringify(checkedModels(manualModels));
+  const result = db.query("UPDATE model_providers SET manual_models = ? WHERE id = ? AND owner = ?").run(manual, id, owner);
+  if (result.changes === 0) throw new ModelError("not_found", NO_SUCH_KEY);
   return toProvider(rowOf(db, id)!);
 }
 
 export function removePersonalKey(db: Database, owner: string, id: string): void {
   const result = db.query("DELETE FROM model_providers WHERE id = ? AND owner = ?").run(id, owner);
-  if (result.changes === 0) throw new ModelError("not_found", "no such key");
+  if (result.changes === 0) throw new ModelError("not_found", NO_SUCH_KEY);
 }
 
 // The instance's providers, then the person's own.

@@ -26,15 +26,23 @@
     <h2 id="folio-keys-heading" class="pane-title">Your cloud keys</h2>
     <p class="muted">A key of your own for a cloud service. Only you can use it, and what you send with it leaves this network.</p>
     <ul id="folio-keys" class="rows"></ul>
-    <form id="folio-key-add" class="inline-form" method="post" action="/api/models/keys">
-      <label class="signin-label" for="folio-key-service">Service</label>
-      <select id="folio-key-service" class="field" required></select>
-      <label class="signin-label" for="folio-key-value">Key</label>
-      <input id="folio-key-value" class="field" type="password" autocomplete="off" spellcheck="false" required>
-      <button class="button primary" type="submit">Save</button>
-    </form>
-    <p id="folio-key-error" class="error" role="alert" hidden></p>
     <p id="folio-key-note" class="muted" role="status" hidden></p>
+    <form id="folio-key-add" class="stack model-form" method="post" action="/api/models/keys">
+      <h3 id="folio-key-form-title" class="form-title">Add a key</h3>
+      <div id="folio-key-fields" class="stack">
+        <label class="signin-label" for="folio-key-service">Service</label>
+        <select id="folio-key-service" class="field" required></select>
+        <label class="signin-label" for="folio-key-value">Key</label>
+        <input id="folio-key-value" class="field" type="password" autocomplete="off" spellcheck="false" required>
+      </div>
+      <label class="signin-label" for="folio-key-models">Models typed by hand (optional, one per line)</label>
+      <textarea id="folio-key-models" class="field" rows="3" autocapitalize="none" spellcheck="false"></textarea>
+      <p id="folio-key-error" class="error" role="alert" hidden></p>
+      <div class="inline-form">
+        <button class="button primary" type="submit">Save</button>
+        <button id="folio-key-cancel" class="button" type="button" hidden>Cancel</button>
+      </div>
+    </form>
   </section>
 
   <section id="folio-providers-section" class="pane" aria-labelledby="folio-providers-heading" hidden>
@@ -42,7 +50,7 @@
     <p class="muted">The instance's model providers, which everyone here can use.</p>
     <ul id="folio-providers" class="rows"></ul>
     <p id="folio-provider-note" class="muted" role="status" hidden></p>
-    <form id="folio-provider-form" class="stack provider-form" method="post" action="/api/models/providers">
+    <form id="folio-provider-form" class="stack model-form" method="post" action="/api/models/providers">
       <h3 id="folio-provider-form-title" class="form-title">Add a provider</h3>
       <label class="signin-label" for="folio-provider-name">Name</label>
       <input id="folio-provider-name" class="field" autocapitalize="none" spellcheck="false" required>

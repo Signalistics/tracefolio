@@ -9,7 +9,7 @@ import { decryptKey, encryptKey } from "../src/domain/models/crypto";
 import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
 import {
   addInstanceProvider, addPersonalKey, instanceProviders, providerKey, providersFor, removePersonalKey, removeProvider,
-  setDiscovered, updateInstanceProvider,
+  setDiscovered, setPersonalModels, updateInstanceProvider,
 } from "../src/domain/models/providers";
 import { toResponse } from "../src/http/errors";
 import { openDb } from "../src/store/db";
@@ -228,6 +228,59 @@ describe("personal keys", () => {
     expect(second.keyLast4).toBe("9999");
     expect(providerKey(db, cfg, first.id)).toBe("sk-replacement-9999");
     expect(providersFor(db, "alice")).toHaveLength(1);
+  });
+
+  test("a personal key takes models typed by hand, which are offered with the ones found", () => {
+    const p = addPersonalKey(db, cfg, "alice", "openai", KEY, ["typed-one", "typed-two", "typed-one"]);
+    expect(p).toMatchObject({ manualModels: ["typed-one", "typed-two"], pickable: ["typed-one", "typed-two"] });
+    setDiscovered(db, p.id, ["found", "typed-two"], new Date());
+    expect(providersFor(db, "alice")[0]!.pickable).toEqual(["found", "typed-two", "typed-one"]);
+  });
+
+  test("saving the key again keeps the typed models unless new ones are given", () => {
+    const first = addPersonalKey(db, cfg, "alice", "openai", KEY, ["typed-one"]);
+    expect(addPersonalKey(db, cfg, "alice", "openai", "sk-replacement-9999").manualModels).toEqual(["typed-one"]);
+    const third = addPersonalKey(db, cfg, "alice", "openai", KEY, ["typed-two"]);
+    expect(third).toMatchObject({ id: first.id, manualModels: ["typed-two"], keyLast4: "WXYZ" });
+  });
+
+  test("typed models that are not model ids are refused, and nothing is stored or changed", () => {
+    refused(() => addPersonalKey(db, cfg, "alice", "openai", KEY, ["has space"]));
+    refused(() => addPersonalKey(db, cfg, "alice", "openai", KEY, "typed-one" as never));
+    expect(providersFor(db, "alice")).toEqual([]);
+    const p = addPersonalKey(db, cfg, "alice", "openai", KEY, ["typed-one"]);
+    refused(() => addPersonalKey(db, cfg, "alice", "openai", "sk-replacement-9999", ["has space"]));
+    expect(providersFor(db, "alice")[0]).toMatchObject({ manualModels: ["typed-one"], keyLast4: "WXYZ" });
+    expect(providerKey(db, cfg, p.id)).toBe(KEY);
+  });
+
+  test("the owner changes a key's typed models without the key; the key stays", () => {
+    const p = addPersonalKey(db, cfg, "alice", "openai", KEY);
+    const changed = setPersonalModels(db, "alice", p.id, ["typed-one", "typed-one", "typed-two"]);
+    expect(changed).toMatchObject({ id: p.id, manualModels: ["typed-one", "typed-two"], keyLast4: "WXYZ" });
+    expect(providerKey(db, cfg, p.id)).toBe(KEY);
+    expect(setPersonalModels(db, "alice", p.id, []).manualModels).toEqual([]);
+    refused(() => setPersonalModels(db, "alice", p.id, ["has space"]));
+    refused(() => setPersonalModels(db, "alice", p.id, undefined as never));
+  });
+
+  test("nobody else changes a key's typed models, and another's key answers as a missing one", () => {
+    const shared = addInstanceProvider(db, cfg, { name: "shared", baseUrl: "http://10.0.0.2:4000", api: "openai-chat" }); // test address
+    const p = addPersonalKey(db, cfg, "alice", "openai", KEY, ["typed-one"]);
+    const messageOf = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (e) {
+        return `${(e as ModelError).code}: ${(e as ModelError).message}`;
+      }
+      throw new Error("expected a refusal");
+    };
+    const missing = messageOf(() => setPersonalModels(db, "bob", "no-such-id", ["x"]));
+    expect(missing).toStartWith("not_found");
+    expect(messageOf(() => setPersonalModels(db, "bob", p.id, ["x"]))).toBe(missing);
+    expect(messageOf(() => setPersonalModels(db, "alice", shared.id, ["x"]))).toBe(missing);
+    expect(messageOf(() => removePersonalKey(db, "bob", p.id))).toBe(missing); // the answer the other owner-checked change gives
+    expect(providersFor(db, "alice").map((x) => x.manualModels)).toEqual([[], ["typed-one"]]);
   });
 
   test("providersFor shows the instance's providers and the person's own, never another's", () => {

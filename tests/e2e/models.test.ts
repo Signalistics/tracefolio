@@ -180,9 +180,13 @@ describe("the Models page", () => {
 
       await page.select("#folio-key-service", "openai");
       await page.type("#folio-key-value", BOB_KEY);
+      await page.type("#folio-key-models", "gpt-typed");
       await page.click("#folio-key-add button[type=submit]");
       await waitForText(page, "#folio-keys", `…${BOB_KEY.slice(-4)}`);
       expect(await textOf(page, "#folio-keys")).toContain("OpenAI");
+      expect(await textOf(page, "#folio-keys")).toContain("1 model");
+      await waitForGroup(page, `${role("default")} .model-select`, "OpenAI");
+      expect(await page.$eval("#folio-key-models", (e) => (e as HTMLTextAreaElement).value)).toBe("");
       await visible(page, "#folio-key-note"); // offline: the cloud service could not be asked for its models
       expect(await page.$eval("#folio-key-value", (e) => (e as HTMLInputElement).value)).toBe("");
       expect(await page.evaluate(() => document.body.innerHTML)).not.toContain(BOB_KEY);
@@ -191,6 +195,38 @@ describe("the Models page", () => {
       await page.click('#folio-keys button[data-action="remove"]');
       await page.waitForFunction(() => !document.querySelector("#folio-keys")?.textContent?.includes("OpenAI"), { timeout: WAIT_MS });
       expect((r.srv.db.query("SELECT COUNT(*) AS n FROM model_providers WHERE owner = 'bob'").get() as { n: number }).n).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("when a service will not list models for a key, a model typed by hand can be picked for a role", async () => {
+    const { provider } = await callApi("bob", "POST", "/keys", { catalogId: "openai", key: BOB_KEY });
+    r.srv.db.query("UPDATE model_providers SET base_url = ? WHERE id = ?").run(fake.url, provider.id); // aim the cloud entry at the fake
+    const sealed = () => r.srv.db.query("SELECT key_enc FROM model_providers WHERE id = ?").get(provider.id);
+    const keyBefore = sealed();
+    fake.setMode("html"); // the service answers a web page, not a model list
+    const page = await openAs("bob", "/models");
+    try {
+      await waitForText(page, "#folio-keys", "0 models");
+      await page.click('#folio-keys button[data-action="refresh"]');
+      await visible(page, "#folio-key-note");
+      await page.waitForFunction(() => document.querySelector("#folio-key-note")?.classList.contains("error"), { timeout: WAIT_MS });
+      expect(await textOf(page, "#folio-key-note")).toContain("OpenAI");
+
+      await page.click('#folio-keys button[data-action="edit"]');
+      expect(await textOf(page, "#folio-key-form-title")).toBe("Models for OpenAI");
+      expect(await isHidden(page, "#folio-key-fields")).toBe(true);
+      await page.type("#folio-key-models", "typed-model");
+      await page.click("#folio-key-add button[type=submit]");
+      await waitForText(page, "#folio-keys", "1 model");
+      expect(r.srv.db.query("SELECT manual_models FROM model_providers WHERE id = ?").get(provider.id)).toEqual({ manual_models: JSON.stringify(["typed-model"]) });
+      expect(sealed()).toEqual(keyBefore);
+      expect(await textOf(page, "#folio-key-form-title")).toBe("Add a key");
+      expect(await isHidden(page, "#folio-key-fields")).toBe(false);
+
+      await chooseModel(page, `${role("default")} .model-select`, "typed-model", "OpenAI");
+      expect(await storedRole("bob", "default", { model: "typed-model" })).toEqual({ model: "typed-model", level: null });
     } finally {
       await page.close();
     }
@@ -280,8 +316,7 @@ describe("changing and refusing on the Models page", () => {
 
   test("the defaults offer the instance's providers, never the admin's own key", async () => {
     await addProvider("lan");
-    const own = await callApi("alice", "POST", "/keys", { catalogId: "openai", key: BOB_KEY });
-    r.srv.db.query("UPDATE model_providers SET models = ? WHERE id = ?").run(JSON.stringify(["gpt-x"]), own.provider.id);
+    await callApi("alice", "POST", "/keys", { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] });
     const page = await openAs("alice", "/models");
     try {
       await waitForText(page, `${role("default")} .model-select`, "gpt-x"); // a role of her own may use it
@@ -334,8 +369,7 @@ describe("the model picker", () => {
   test("the gallery picker changes current, the change survives a reload, and the viewer bar shows the same", async () => {
     const lan = await addProvider("lan");
     await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
-    const own = await callApi("bob", "POST", "/keys", { catalogId: "openai", key: BOB_KEY });
-    r.srv.db.query("UPDATE model_providers SET models = ? WHERE id = ?").run(JSON.stringify(["gpt-x"]), own.provider.id);
+    await callApi("bob", "POST", "/keys", { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] });
 
     const page = await openAs("bob", "/");
     try {
