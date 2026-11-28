@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Models · TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script type="module" src="/ui/models.js"></script>
+</head>
+<body>
+<header class="gallery-head">
+  <a class="wordmark" href="/">TraceFolio</a>
+  <a class="button" href="/account">Account</a>
+</header>
+<main class="panes">
+  <p id="folio-models-status" class="muted" role="status">Loading…</p>
+
+  <section id="folio-roles-section" class="pane" aria-labelledby="folio-roles-heading">
+    <h1 id="folio-roles-heading" class="pane-title">Your models</h1>
+    <p class="muted">The model TraceFolio uses for each kind of work. A role you leave unset uses the fallback shown under it.</p>
+    <ul id="folio-roles" class="rows"></ul>
+  </section>
+
+  <section id="folio-keys-section" class="pane" aria-labelledby="folio-keys-heading">
+    <h2 id="folio-keys-heading" class="pane-title">Your cloud keys</h2>
+    <p class="muted">A key of your own for a cloud service. Only you can use it, and what you send with it leaves this network.</p>
+    <ul id="folio-keys" class="rows"></ul>
+    <form id="folio-key-add" class="inline-form" method="post" action="/api/models/keys">
+      <label class="signin-label" for="folio-key-service">Service</label>
+      <select id="folio-key-service" class="field" required></select>
+      <label class="signin-label" for="folio-key-value">Key</label>
+      <input id="folio-key-value" class="field" type="password" autocomplete="off" spellcheck="false" required>
+      <button class="button primary" type="submit">Save</button>
+    </form>
+    <p id="folio-key-error" class="error" role="alert" hidden></p>
+    <p id="folio-key-note" class="muted" role="status" hidden></p>
+  </section>
+
+  <section id="folio-providers-section" class="pane" aria-labelledby="folio-providers-heading" hidden>
+    <h2 id="folio-providers-heading" class="pane-title">Providers</h2>
+    <p class="muted">The instance's model providers, which everyone here can use.</p>
+    <ul id="folio-providers" class="rows"></ul>
+    <p id="folio-provider-note" class="muted" role="status" hidden></p>
+    <form id="folio-provider-form" class="stack provider-form" method="post" action="/api/models/providers">
+      <h3 id="folio-provider-form-title" class="form-title">Add a provider</h3>
+      <label class="signin-label" for="folio-provider-name">Name</label>
+      <input id="folio-provider-name" class="field" autocapitalize="none" spellcheck="false" required>
+      <label class="signin-label" for="folio-provider-url">Base URL</label>
+      <input id="folio-provider-url" class="field" inputmode="url" autocapitalize="none" spellcheck="false" required>
+      <label class="signin-label" for="folio-provider-api">API style</label>
+      <select id="folio-provider-api" class="field" required></select>
+      <label class="signin-label" for="folio-provider-key">Key (optional)</label>
+      <input id="folio-provider-key" class="field" type="password" autocomplete="off" spellcheck="false">
+      <label id="folio-provider-forget-row" class="switch" hidden>
+        <input id="folio-provider-forget" type="checkbox">
+        Remove the saved key
+      </label>
+      <label class="signin-label" for="folio-provider-models">Models typed by hand (optional, one per line)</label>
+      <textarea id="folio-provider-models" class="field" rows="3" autocapitalize="none" spellcheck="false"></textarea>
+      <p id="folio-provider-error" class="error" role="alert" hidden></p>
+      <div class="inline-form">
+        <button class="button primary" type="submit">Save</button>
+        <button id="folio-provider-cancel" class="button" type="button" hidden>Cancel</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="folio-defaults-section" class="pane" aria-labelledby="folio-defaults-heading" hidden>
+    <h2 id="folio-defaults-heading" class="pane-title">Default roles for everyone</h2>
+    <p class="muted">What a role uses for someone who has not chosen a model for it.</p>
+    <ul id="folio-defaults" class="rows"></ul>
+    <p id="folio-defaults-error" class="error" role="alert" hidden></p>
+  </section>
+</main>
+</body>
+</html>

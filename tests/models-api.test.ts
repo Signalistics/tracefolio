@@ -68,6 +68,12 @@ describe("what a person sees", () => {
     expect(bob.roles.every((x: { own: unknown; resolved: unknown }) => x.own === null && x.resolved === null)).toBe(true);
   });
 
+  test("the view names the thinking levels and the API styles, so a page offers only those", async () => {
+    const bob = await view("bob");
+    expect(bob.levels).toEqual(["off", "low", "medium", "high"]);
+    expect(bob.apiStyles).toEqual(["openai-chat", "openai-responses", "anthropic"]);
+  });
+
   test("an admin gets admin:true and the defaults, one per role", async () => {
     const alice = await view("alice");
     expect(alice.admin).toBe(true);

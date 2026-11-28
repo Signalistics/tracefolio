@@ -1,5 +1,5 @@
-// HTTP for the app port's own pages: the gallery, the viewer shell, the account, people, sign-in and
-// welcome pages and their static files in src/ui.
+// HTTP for the app port's own pages: the gallery, the viewer shell, the account, models, people, sign-in
+// and welcome pages and their static files in src/ui.
 // The pages only display what the API returns. Their headers keep them unframeable and free of
 // inline code, and the viewer's iframe sandbox comes from the one shared token list.
 import { readFileSync } from "node:fs";
@@ -40,6 +40,7 @@ export type UiPages = {
   signin: (next: string) => Response;
   welcome: () => Response;
   account: () => Response;
+  models: () => Response;
   people: () => Response;
   unauthorized: () => Response;
   file: (name: string) => Promise<Response | null>;
@@ -57,6 +58,7 @@ export function uiPages(cfg: Config): UiPages {
   if (!signin.includes(NEXT_PLACEHOLDER)) throw new Error(`signin.html must carry ${NEXT_PLACEHOLDER}`);
   const welcome = readFileSync(join(UI_DIR, "welcome.html"), "utf8");
   const account = readFileSync(join(UI_DIR, "account.html"), "utf8");
+  const models = readFileSync(join(UI_DIR, "models.html"), "utf8");
   const people = readFileSync(join(UI_DIR, "people.html"), "utf8");
   const html = (body: string, status = 200) => new Response(body, { status, headers: { ...headers, "Content-Type": HTML } });
 
@@ -66,6 +68,7 @@ export function uiPages(cfg: Config): UiPages {
     signin: (next) => html(signin.replaceAll(NEXT_PLACEHOLDER, escapeHtml(next))),
     welcome: () => html(welcome),
     account: () => html(account),
+    models: () => html(models),
     people: () => html(people),
     unauthorized: () =>
       html("<!doctype html><meta charset=utf-8><title>Sign in</title><p>Sign in to TraceFolio to see this page.</p>", 401),

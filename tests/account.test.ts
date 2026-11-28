@@ -227,9 +227,9 @@ describe("the account API (builtin)", () => {
     }
   });
 
-  test("the account and people pages are served to a signed-in person, with their titles", async () => {
+  test("the account, models and people pages are served to a signed-in person, with their titles", async () => {
     const asBob = await signedIn(r, "bob");
-    for (const [path, title] of [["/account", "Account · TraceFolio"], ["/people", "People · TraceFolio"]] as const) {
+    for (const [path, title] of [["/account", "Account · TraceFolio"], ["/models", "Models · TraceFolio"], ["/people", "People · TraceFolio"]] as const) {
       const res = await call(r, "GET", path, asBob);
       expect(res.status).toBe(200);
       expect(await res.text()).toContain(`<title>${title}</title>`);

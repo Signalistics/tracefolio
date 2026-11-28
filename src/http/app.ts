@@ -1,7 +1,7 @@
 // HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account,
-// people and update routes, plus the gallery, viewer, account, people, sign-in and welcome pages
-// (http/ui.ts). Each route parses the request, asks the domain modules, and writes the answer; the
-// rules (levels, limits, conflicts, scopes) live in the domain.
+// people, models and update routes, plus the gallery, viewer, account, models, people, sign-in and
+// welcome pages (http/ui.ts). Each route parses the request, asks the domain modules, and writes the
+// answer; the rules (levels, limits, conflicts, scopes) live in the domain.
 import type { Database } from "bun:sqlite";
 import { dispatch, initFor, parseCall, serveList } from "../bridge/dispatch";
 import type { Config } from "../config";
@@ -30,11 +30,11 @@ import { currentThumbs, thumbOf } from "../domain/thumbnails";
 import { createAgentToken, listAgentTokensFor, revokeAgentToken } from "../domain/tokens";
 import { applyUpdate } from "../domain/selfupdate";
 import { refreshModels, saveThenDiscover, testRole } from "../domain/models/ask";
-import { CATALOG } from "../domain/models/catalog";
+import { API_STYLES, CATALOG } from "../domain/models/catalog";
 import {
   addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, providersFor, updateInstanceProvider,
 } from "../domain/models/providers";
-import { defaultsView, roleView, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
+import { LEVELS, defaultsView, roleView, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
@@ -518,8 +518,10 @@ export function appHandler(
 
   // ---- models: each person's providers, keys and model roles; an admin's instance providers and defaults ----
 
+  // The lists of allowed levels and API styles come with the view, so a page offers only what the domain accepts.
   const modelsView = (name: string, admin: boolean) => ({
-    admin, catalog: CATALOG, providers: providersFor(db, name), roles: roleView(db, name), ...(admin ? { defaults: defaultsView(db) } : {}),
+    admin, catalog: CATALOG, levels: LEVELS, apiStyles: API_STYLES, providers: providersFor(db, name), roles: roleView(db, name),
+    ...(admin ? { defaults: defaultsView(db) } : {}),
   });
 
   // A choice of provider, model and level, or null to clear the role.
@@ -891,6 +893,7 @@ export function appHandler(
     const page = path === "/" ? ui.gallery
       : /^\/a\/[^/]+$/.test(path) ? ui.viewer
       : path === "/account" ? ui.account
+      : path === "/models" ? ui.models
       : path === "/people" ? ui.people
       : null;
     if (page) {

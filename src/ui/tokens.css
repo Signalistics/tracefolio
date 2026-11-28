@@ -82,7 +82,8 @@ a {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -438,6 +439,27 @@ a.wordmark {
   max-width: min(22rem, 100%);
 }
 
+/* The model picker, in the gallery header and the viewer bar: as narrow as its longest model allows. */
+.picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Two classes, so the gallery header's rule for its search field does not stretch it. */
+.picker .picker-select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(16rem, 100%);
+}
+
+.picker-error {
+  font-size: 13px;
+}
+
 .bar-status {
   flex-basis: 100%;
   margin: 0;
@@ -750,4 +772,36 @@ a.wordmark {
 
 .confirm p {
   margin: 0 0 8px;
+}
+
+/* ---- models page ---- */
+
+/* A role's controls take their own line under its name: a search box, the model, the level, Test. */
+.role-row .choice-controls {
+  flex: 1 1 100%;
+  min-width: 0;
+  align-items: center;
+}
+
+.choice-controls .model-select {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.choice-controls .level-select {
+  min-width: 0;
+}
+
+.role-answer {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.form-title {
+  margin: 20px 0 4px;
+  font-size: 15px;
+}
+
+.provider-form textarea {
+  resize: vertical;
 }

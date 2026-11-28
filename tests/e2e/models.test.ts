@@ -1,0 +1,273 @@
+// End-to-end: the Models page and the model picker in real headless Chrome, against the fake provider on
+// this machine. An admin adds a provider, refreshes it, picks a model for a role and tests it; a member
+// sees no admin sections and saves a cloud key that never comes back into the page; the picker in the
+// gallery and the viewer bar changes the person's current model; a removed provider's roles show their
+// fallback; and the pages fit a phone's width.
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import { fakeProvider } from "../support/fake-provider";
+import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
+
+const WAIT_MS = 10_000;
+setDefaultTimeout(60_000); // several browser round trips plus WAIT_MS of polling
+
+const BOB_KEY = "sk-live-bob-0123456789-QRST";
+const as = (name: string) => ({ ...GATEWAY, "Remote-User": name });
+
+const fake = fakeProvider();
+let r: Running;
+let browser: Browser;
+
+beforeAll(async () => {
+  r = await start({ FOLIO_ADMINS: "alice" });
+  browser = await puppeteer.launch({ executablePath: r.cfg.chromePath!, headless: true });
+});
+
+afterAll(async () => {
+  await browser?.close();
+  await stop(r);
+  fake.stop();
+});
+
+afterEach(() => {
+  r.srv.db.run("DELETE FROM model_roles");
+  r.srv.db.run("DELETE FROM model_providers");
+  fake.reset();
+});
+
+// A fresh tab signed in as `name` through the gateway. Identity goes on app-origin requests only, as the
+// gateway adds it (see shell.test.ts for why not setExtraHTTPHeaders).
+async function openAs(name: string, path: string, width?: number): Promise<Page> {
+  const page = await browser.newPage();
+  if (width !== undefined) await page.setViewport({ width, height: 844 });
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    if (req.isInterceptResolutionHandled()) return;
+    const toApp = req.url().startsWith(`${r.app}/`);
+    void req.continue(toApp ? { headers: { ...req.headers(), ...as(name) } } : undefined);
+  });
+  await page.goto(`${r.app}${path}`);
+  return page;
+}
+
+async function callApi(name: string, method: string, path: string, body?: unknown): Promise<any> {
+  const res = await fetch(`${r.app}/api/models${path}`, {
+    method,
+    headers: body === undefined ? as(name) : { ...as(name), "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  expect(res.ok, text).toBe(true);
+  return JSON.parse(text);
+}
+
+const addProvider = async (name: string): Promise<string> =>
+  (await callApi("alice", "POST", "/providers", { name, baseUrl: fake.url, api: "openai-chat" })).provider.id;
+
+const visible = (page: Page, selector: string) => page.waitForSelector(`${selector}:not([hidden])`, { timeout: WAIT_MS });
+const isHidden = (page: Page, selector: string) => page.$eval(selector, (e) => (e as HTMLElement).hidden);
+const textOf = (page: Page, selector: string) => page.$eval(selector, (e) => e.textContent ?? "");
+const waitForText = (page: Page, selector: string, want: string) =>
+  page.waitForFunction((s, w) => document.querySelector(s)?.textContent?.includes(w), { timeout: WAIT_MS }, selector, want);
+
+// Picks the option whose label starts with `model` in the select at `selector`.
+async function chooseModel(page: Page, selector: string, model: string): Promise<void> {
+  await page.waitForFunction(
+    (s, m) => [...((document.querySelector(s) as HTMLSelectElement | null)?.options ?? [])].some((o) => o.textContent?.startsWith(m)),
+    { timeout: WAIT_MS }, selector, model,
+  );
+  const value = await page.$eval(selector, (s, m) => [...(s as HTMLSelectElement).options].find((o) => o.textContent?.startsWith(m))!.value, model);
+  await page.select(selector, value);
+}
+
+const selectedLabel = (page: Page, selector: string) =>
+  page.$eval(selector, (s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent ?? "");
+
+type StoredRole = { model: string; level: string | null };
+
+// The role row once it matches `want` (or as it is when WAIT_MS runs out): a change is saved after the
+// page's request, so the test waits for it.
+async function storedRole(owner: string, role: string, want: Partial<StoredRole>): Promise<StoredRole | null> {
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    const row = r.srv.db.query("SELECT model, level FROM model_roles WHERE owner = ? AND role = ?").get(owner, role) as StoredRole | null;
+    const matches = row !== null && Object.entries(want).every(([k, v]) => row[k as keyof StoredRole] === v);
+    if (matches || Date.now() > deadline) return row;
+    await Bun.sleep(50);
+  }
+}
+
+const role = (slot: string) => `#folio-roles [data-slot="${slot}"]`;
+const fitsWidth = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+describe("the Models page", () => {
+  test("an admin adds a provider, refreshes it, sets default and a default for everyone, and Test shows ready", async () => {
+    const page = await openAs("alice", "/models");
+    try {
+      expect(await page.title()).toBe("Models · TraceFolio");
+      await visible(page, "#folio-providers-section");
+      await visible(page, "#folio-defaults-section");
+      await page.type("#folio-provider-name", "lan");
+      await page.type("#folio-provider-url", fake.url);
+      await page.select("#folio-provider-api", "openai-chat");
+      await page.click("#folio-provider-form button[type=submit]");
+      await waitForText(page, "#folio-providers", "lan");
+      await waitForText(page, "#folio-providers", "2 models");
+
+      fake.reset();
+      await page.click('#folio-providers button[data-action="refresh"]');
+      await waitForText(page, "#folio-provider-note", "2 models");
+      expect(fake.requests.at(-1)).toMatchObject({ method: "GET", path: "/models" });
+
+      await chooseModel(page, `${role("default")} .model-select`, "model-one");
+      expect(await storedRole("alice", "default", { model: "model-one" })).toEqual({ model: "model-one", level: null });
+      await page.waitForFunction((s) => (document.querySelector(s) as HTMLSelectElement | null)?.disabled === false, { timeout: WAIT_MS }, `${role("default")} .level-select`);
+      await page.select(`${role("default")} .level-select`, "high");
+      expect(await storedRole("alice", "default", { level: "high" })).toEqual({ model: "model-one", level: "high" });
+
+      await chooseModel(page, '#folio-defaults [data-role="smol"] .model-select', "model-two");
+      expect((await storedRole("", "smol", { model: "model-two" }))?.model).toBe("model-two");
+
+      fake.reset();
+      await page.click(`${role("default")} button.role-test`);
+      await waitForText(page, `${role("default")} .role-answer`, "Ready");
+      expect(fake.requests.at(-1)).toMatchObject({ method: "POST", path: "/chat/completions" });
+      expect(fake.requests.at(-1)!.body.model).toBe("model-one");
+
+      // Edit fills the form; saving renames the provider.
+      await page.click('#folio-providers button[data-action="edit"]');
+      expect(await page.$eval("#folio-provider-name", (e) => (e as HTMLInputElement).value)).toBe("lan");
+      await page.$eval("#folio-provider-name", (e) => ((e as HTMLInputElement).value = ""));
+      await page.type("#folio-provider-name", "gateway");
+      await page.click("#folio-provider-form button[type=submit]");
+      await waitForText(page, "#folio-providers", "gateway");
+      expect(await textOf(page, "#folio-providers")).not.toContain("lan");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a member sees no admin sections, and a saved cloud key shows only its last four", async () => {
+    await addProvider("lan");
+    const page = await openAs("bob", "/models");
+    try {
+      await visible(page, "#folio-keys-section");
+      await page.waitForFunction(() => document.querySelector("#folio-models-status")?.hasAttribute("hidden"), { timeout: WAIT_MS });
+      expect(await isHidden(page, "#folio-providers-section")).toBe(true);
+      expect(await isHidden(page, "#folio-defaults-section")).toBe(true);
+
+      await page.select("#folio-key-service", "openai");
+      await page.type("#folio-key-value", BOB_KEY);
+      await page.click("#folio-key-add button[type=submit]");
+      await waitForText(page, "#folio-keys", `…${BOB_KEY.slice(-4)}`);
+      expect(await textOf(page, "#folio-keys")).toContain("OpenAI");
+      await visible(page, "#folio-key-note"); // offline: the cloud service could not be asked for its models
+      expect(await page.$eval("#folio-key-value", (e) => (e as HTMLInputElement).value)).toBe("");
+      expect(await page.evaluate(() => document.body.innerHTML)).not.toContain(BOB_KEY);
+      expect(await page.evaluate(() => document.body.innerHTML)).not.toContain(BOB_KEY.slice(0, -4));
+
+      await page.click('#folio-keys button[data-action="remove"]');
+      await page.waitForFunction(() => !document.querySelector("#folio-keys")?.textContent?.includes("OpenAI"), { timeout: WAIT_MS });
+      expect((r.srv.db.query("SELECT COUNT(*) AS n FROM model_providers WHERE owner = 'bob'").get() as { n: number }).n).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a role on a removed provider shows its fallback, not a broken entry (RF2)", async () => {
+    const lan = await addProvider("lan");
+    const lan2 = await addProvider("lan2");
+    await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
+    await callApi("bob", "PUT", "/roles/smol", { providerId: lan2, model: "model-two", level: null });
+
+    const admin = await openAs("alice", "/models");
+    try {
+      await waitForText(admin, "#folio-providers", "lan2");
+      await admin.$$eval("#folio-providers li", (rows) => {
+        const row = rows.find((li) => li.textContent?.includes("lan2"))!;
+        (row.querySelector('button[data-action="remove"]') as HTMLButtonElement).click();
+      });
+      await admin.waitForFunction(() => !document.querySelector("#folio-providers")?.textContent?.includes("lan2"), { timeout: WAIT_MS });
+    } finally {
+      await admin.close();
+    }
+
+    const page = await openAs("bob", "/models");
+    try {
+      await waitForText(page, `${role("smol")} .role-note`, "model-one");
+      expect(await textOf(page, `${role("smol")} .role-note`)).toContain("from the admin's defaults");
+      expect(await page.$eval(`${role("smol")} .model-select`, (s) => (s as HTMLSelectElement).value)).toBe("");
+      expect(await textOf(page, `${role("smol")} .model-select`)).not.toContain("lan2");
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+describe("the model picker", () => {
+  test("the gallery picker changes current, the change survives a reload, and the viewer bar shows the same", async () => {
+    const lan = await addProvider("lan");
+    await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
+    const own = await callApi("bob", "POST", "/keys", { catalogId: "openai", key: BOB_KEY });
+    r.srv.db.query("UPDATE model_providers SET models = ? WHERE id = ?").run(JSON.stringify(["gpt-x"]), own.provider.id);
+
+    const page = await openAs("bob", "/");
+    try {
+      await visible(page, "#folio-picker");
+      await page.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
+      expect(await selectedLabel(page, "#folio-picker select")).toStartWith("model-one");
+      const labels = await page.$$eval("#folio-picker option", (os) => os.map((o) => o.textContent ?? ""));
+      expect(labels.find((l) => l.startsWith("gpt-x"))).toContain("remote");
+      expect(labels.find((l) => l.startsWith("model-two"))).not.toContain("remote");
+
+      await chooseModel(page, "#folio-picker select", "model-two");
+      expect((await storedRole("bob", "current", { model: "model-two" }))?.model).toBe("model-two");
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
+      expect(await selectedLabel(page, "#folio-picker select")).toStartWith("model-two");
+    } finally {
+      await page.close();
+    }
+
+    const id = await publish(r, "<title>Picked</title><p>p</p>", {}, {}, as("bob"));
+    const viewer = await openAs("bob", `/a/${id}`);
+    try {
+      await viewer.waitForFunction(() => document.querySelector("#folio-bar #folio-picker select") !== null, { timeout: WAIT_MS });
+      expect(await isHidden(viewer, "#folio-picker")).toBe(false);
+      expect(await selectedLabel(viewer, "#folio-picker select")).toStartWith("model-two");
+    } finally {
+      await viewer.close();
+    }
+  });
+
+  test("with no model to pick, the picker stays out of the way", async () => {
+    const page = await openAs("bob", "/");
+    try {
+      await page.waitForNetworkIdle({ idleTime: 300, timeout: WAIT_MS }); // the picker has had its answer from /api/models
+      expect(await isHidden(page, "#folio-picker")).toBe(true);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+describe("phone width", () => {
+  test("at 390 px the Models page, the gallery and the viewer bar have no sideways scroll", async () => {
+    // A long model name, as gateways list them, must not widen a select past the screen.
+    const long = `vendor/${"long-model-name-".repeat(5)}instruct`;
+    const lan = (await callApi("alice", "POST", "/providers", { name: "lan", baseUrl: fake.url, api: "openai-chat", manualModels: [long] })).provider.id;
+    await callApi("alice", "PUT", "/roles/think", { providerId: lan, model: long, level: null });
+    await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
+    const id = await publish(r, "<title>Narrow</title><p>n</p>", {}, {}, as("alice"));
+    // The Models page has its rows; the gallery and the viewer have the picker in their header.
+    for (const [path, ready] of [["/models", "#folio-roles li"], ["/", "#folio-picker select"], [`/a/${id}`, "#folio-picker select"]] as const) {
+      const page = await openAs("alice", path, 390);
+      try {
+        await page.waitForSelector(ready, { timeout: WAIT_MS });
+        expect(await fitsWidth(page), path).toBe(true);
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});

@@ -2,6 +2,7 @@
 // artifacts belong to a scope, and their order, are the API's answer.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
 import { fullTime, timeAgo } from "./format.js";
+import { mountPicker } from "./picker.js";
 
 const SEARCH_DELAY_MS = 250;
 const EMPTY = {
@@ -193,6 +194,9 @@ function showNotice(update) {
   };
   notice.hidden = false;
 }
+
+// The model picker in the header, shown when there is a model to pick (picker.js).
+mountPicker(document.getElementById("folio-picker"));
 
 api("/api/account").then((me) => {
   peopleLink.hidden = !me.canManagePeople;

@@ -344,24 +344,30 @@ describe("viewer shell", () => {
 
 describe("app pages", () => {
   test("headers and identity", async () => {
-    const res = await fetch(`${main.app}/`, { headers: GATEWAY });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(res.headers.get("content-security-policy")).toBe(
-      `default-src 'self'; frame-src ${main.content}; connect-src 'self' ${main.content}; ` +
-        `img-src 'self' data: ${main.content}; style-src 'self'; script-src 'self'; ` +
-        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-    );
-    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    for (const path of ["/", "/models"]) {
+      const res = await fetch(`${main.app}${path}`, { headers: GATEWAY });
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(res.headers.get("content-security-policy")).toBe(
+        `default-src 'self'; frame-src ${main.content}; connect-src 'self' ${main.content}; ` +
+          `img-src 'self' data: ${main.content}; style-src 'self'; script-src 'self'; ` +
+          "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      );
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    }
 
-    const anon = await fetch(`${main.app}/a/anything`);
-    expect(anon.status).toBe(401);
-    expect(anon.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    for (const path of ["/a/anything", "/models"]) {
+      const anon = await fetch(`${main.app}${path}`);
+      expect(anon.status, path).toBe(401);
+      expect(anon.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    }
 
-    const js = await fetch(`${main.app}/ui/shell.js`);
-    expect(js.status).toBe(200);
-    expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    for (const name of ["shell.js", "models.js", "picker.js", "dom.js"]) {
+      const js = await fetch(`${main.app}/ui/${name}`);
+      expect(js.status, name).toBe(200);
+      expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    }
     expect((await fetch(`${main.app}/ui/../config.ts`)).status).toBe(404);
     expect((await fetch(`${main.app}/ui/missing.js`)).status).toBe(404);
     expect((await fetch(`${main.app}/ui/%2e%2e%2fconfig.ts`)).status).toBe(404);
