@@ -1,5 +1,12 @@
-// Domain rule: reading a server-sent event stream, the one line parser the three API clients share.
-import { bodyText, connectionFailed, ProviderFailure, typeOf } from "./wire";
+// Domain rule: reading a server-sent event stream, the one line parser the three API clients share, and
+// what a stream that stops early is. Each client knows its own last event and says so with cutOff()
+// when the stream ends without it.
+import { bodyExcerpt, connectionFailed, ProviderFailure, typeOf } from "./wire";
+
+// Yielded once when the stream sends [DONE], the Chat style's end mark.
+export const DONE = Symbol("[DONE]");
+
+export const cutOff = (): ProviderFailure => new ProviderFailure("the answer was cut off: the stream ended before it finished");
 
 const DATA = /^data: ?/;
 
@@ -20,11 +27,11 @@ async function* chunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Ar
   }
 }
 
-// The data of each event, as JSON, until the stream ends or sends [DONE]. Every style puts the event's
+// The data of each event, as JSON, until the stream ends or sends [DONE] (yielded as DONE). Every style puts the event's
 // kind in the data (`type`, or `choices`), so `event:` lines are not needed and are passed over, as are
 // comments and ids.
 export async function* events(res: Response): AsyncGenerator<unknown> {
-  if (!typeOf(res).includes("text/event-stream")) throw new ProviderFailure(`did not stream: it answered ${typeOf(res)}: ${await bodyText(res)}`);
+  if (!typeOf(res).includes("text/event-stream")) throw new ProviderFailure(`did not stream: it answered ${typeOf(res)}: ${await bodyExcerpt(res)}`);
   if (res.body === null) return;
   let data: string[] = [];
   // One line of the stream; a blank line ends an event. Returns true at [DONE].
@@ -35,7 +42,10 @@ export async function* events(res: Response): AsyncGenerator<unknown> {
     }
     const text = data.join("\n");
     data = [];
-    if (text === "[DONE]") return true;
+    if (text === "[DONE]") {
+      yield DONE;
+      return true;
+    }
     if (text !== "") yield parsed(text);
     return false;
   };

@@ -2,10 +2,9 @@
 // level as reasoning.effort, images as input_image, and store: false so the provider keeps nothing. The answer is the output_text parts of its message
 // items; reasoning items are never the answer. Key header, level rule, data URLs and the model list are
 // the Chat style's (openai-chat.ts).
-import type { AskMessage } from "../ask";
 import { bearer, dataUrl, effortOf } from "./openai-chat";
-import { events } from "./sse";
-import { call, ProviderFailure, readJson, type SendRequest } from "./wire";
+import { cutOff, events } from "./sse";
+import { call, ProviderFailure, readJson, type AskMessage, type SendRequest } from "./wire";
 
 export { models } from "./openai-chat";
 
@@ -14,7 +13,7 @@ function content(m: AskMessage) {
   return [{ type: "input_text", text: m.text }, ...m.images.map((i) => ({ type: "input_image", image_url: dataUrl(i) }))];
 }
 
-type Event = { type?: unknown; delta?: unknown; message?: unknown; response?: { error?: unknown } };
+type Event = { type?: unknown; delta?: unknown; response?: { error?: unknown; incomplete_details?: unknown } };
 type Answer = { output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[] };
 
 function textOf(answer: Answer): string {
@@ -41,10 +40,16 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     yield textOf((await readJson(res)) as Answer);
     return;
   }
+  let finished = false;
   for await (const data of events(res)) {
     const event = data as Event;
     if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event)}`);
     if (event?.type === "response.failed") throw new ProviderFailure(`failed: ${JSON.stringify(event.response?.error ?? event)}`);
+    if (event?.type === "response.incomplete") {
+      throw new ProviderFailure(`the answer was cut off: ${JSON.stringify(event.response?.incomplete_details ?? event)}`);
+    }
     if (event?.type === "response.output_text.delta" && typeof event.delta === "string" && event.delta !== "") yield event.delta;
+    if (event?.type === "response.completed") finished = true;
   }
+  if (!finished) throw cutOff();
 }

@@ -30,7 +30,7 @@ type ChoiceRow = { provider_id: string; model: string; level: Level | null };
 const isLevel = (v: unknown): v is Level => LEVELS.some((l) => l === v);
 const slotsOf = (): Slot[] => [...ROLES, "current"];
 
-function checkedPerson(person: unknown): string {
+export function checkedPerson(person: unknown): string {
   if (typeof person !== "string" || person === ADMIN) throw new ModelError("bad_request", "a person is needed");
   return person;
 }

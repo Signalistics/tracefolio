@@ -8,8 +8,9 @@ import type { ApiStyle } from "../src/domain/models/catalog";
 import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
 import { addInstanceProvider, addPersonalKey, providersFor, setDiscovered } from "../src/domain/models/providers";
 import { setChoice, type Level } from "../src/domain/models/roles";
+import { bodyExcerpt } from "../src/domain/models/clients/wire";
 import { openDb } from "../src/store/db";
-import { fakeProvider, MODEL_IDS, THINKING } from "./support/fake-provider";
+import { fakeProvider, LONG_ERROR, MODEL_IDS, THINKING } from "./support/fake-provider";
 
 const cfg = { modelSecret: new TextEncoder().encode("b".repeat(32)) };
 const KEY = "sk-inst-0123456789abcdef-KEY1";
@@ -76,14 +77,46 @@ describe("asking each API style", () => {
       expect(lastBody().stream).toBe(false);
     });
 
+    test(`${api}: a stream that ends without its end mark is cut off, a provider_error`, async () => {
+      fake.setMode("cut");
+      const seen: string[] = [];
+      const err = await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText: (whole) => seen.push(whole) }), "provider_error");
+      expect(err.message).toContain(`fake-${api}`);
+      expect(err.message).toContain("cut off");
+      expect(seen).toEqual(["Hel", "Hello"]);
+    });
+
+    test(`${api}: a stream that ends in the style's error is a provider_error carrying it`, async () => {
+      fake.setMode("fails-midway");
+      const err = await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText: () => {} }), "provider_error");
+      expect(err.message).toContain(`fake-${api}`);
+      expect(err.message).toContain({ "openai-chat": "the server went away", "openai-responses": "max_output_tokens", anthropic: "Overloaded" }[api]);
+    });
+
+    test(`${api}: discovery leaves out entries that are not model ids and keeps the rest`, async () => {
+      fake.setMode("odd-list");
+      expect(await discover(db, cfg, ids[api])).toEqual(MODEL_IDS);
+      expect(providersFor(db, "alice").find((p) => p.id === ids[api])!.models).toEqual(MODEL_IDS);
+    });
+
     test(`${api}: discovery reads data[].id and stores the list and when`, async () => {
       const before = Date.now();
       expect(await discover(db, cfg, ids[api])).toEqual(MODEL_IDS);
       const req = fake.requests.at(-1)!;
       expect([req.method, req.path]).toEqual(["GET", LIST_PATH[api]]);
+      expect(req.query).toBe(api === "anthropic" ? "?limit=1000" : "");
       const stored = providersFor(db, "alice").find((p) => p.id === ids[api])!;
       expect(stored.models).toEqual(MODEL_IDS);
       expect(Date.parse(stored.discoveredAt!)).toBeGreaterThanOrEqual(before - 1000);
+    });
+  }
+});
+
+describe("how a Chat stream says it finished", () => {
+  for (const mode of ["no-done", "done-only"] as const) {
+    test(`${mode === "no-done" ? "a finish_reason without [DONE]" : "[DONE] without a finish_reason"} is a whole answer`, async () => {
+      fake.setMode(mode);
+      expect((await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello, onText: () => {} })).text).toBe("Hello");
     });
   }
 });
@@ -289,11 +322,26 @@ describe("a provider error that repeats the key (RF3)", () => {
   });
 
   test("a long provider body is cut short in the message", async () => {
-    const huge = addInstanceProvider(db, cfg, { name: "huge", baseUrl: fake.url, api: "openai-chat", key: "x".repeat(2000) }).id;
+    fake.setMode("long-error");
+    const err = await refused(ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello }), "provider_error");
+    expect(err.message.startsWith("fake-openai-chat: answered HTTP 500: eeee")).toBe(true);
+    expect(err.message.endsWith("e...")).toBe(true);
+    expect(err.message.length).toBe("fake-openai-chat: ".length + 500 + "...".length);
+    expect(LONG_ERROR.length).toBeGreaterThan(500);
+  });
+
+  test("a key longer than the part of the body that is read is still taken out where the read cuts it", async () => {
+    const key = "x".repeat(10_000); // the echoed body is cut at 8 KiB, partway into this
+    const huge = addInstanceProvider(db, cfg, { name: "huge", baseUrl: fake.url, api: "openai-chat", key }).id;
     fake.setMode("error-echo");
     const err = await refused(ask(db, cfg, "alice", { choice: { providerId: huge, model: "m", level: null }, messages: hello }), "provider_error");
-    expect(err.message.length).toBeLessThan(700);
-    expect(err.message).not.toContain("xxxxxxxx");
+    expect(err.message).toContain("Bearer [redacted]");
+    expect(err.message).not.toContain("xxxx");
+  });
+
+  test("only the start of an error body is read", async () => {
+    expect(await bodyExcerpt(new Response("a".repeat(100_000)))).toBe("a".repeat(8192));
+    expect(await bodyExcerpt(new Response("short"))).toBe("short");
   });
 });
 
@@ -327,6 +375,17 @@ describe("cancelling", () => {
       const err = await work().then(() => null, (e: unknown) => e);
       expect(err).toBeInstanceOf(TypeError);
       expect(err).not.toBeInstanceOf(ModelError);
+    }
+  });
+
+  test("discover and testRole stop on the caller's signal too", async () => {
+    setChoice(db, "alice", "default", choice("anthropic"));
+    fake.setMode("slow");
+    for (const work of [(s: AbortSignal) => discover(db, cfg, ids.anthropic, fetch, s), (s: AbortSignal) => testRole(db, cfg, "alice", "default", fetch, s)]) {
+      const cancel = new AbortController();
+      const pending = work(cancel.signal).then(() => null, (e: unknown) => e);
+      setTimeout(() => cancel.abort(), 50);
+      expect(await pending).toBe(cancel.signal.reason);
     }
   });
 
@@ -392,6 +451,11 @@ describe("what ask refuses before sending anything", () => {
     ["an image that is not an image", { slot: "default", messages: [{ role: "user", text: "hi", images: [{ mediaType: "text/html", base64: "AAAA" }] }] }],
     ["an image that is not base64", { slot: "default", messages: [{ role: "user", text: "hi", images: [{ mediaType: "image/png", base64: "not base64!" }] }] }],
   ];
+  test("no person, even with a choice of the instance's provider", async () => {
+    await refused(ask(db, cfg, "", { choice: choice("openai-chat"), messages: hello }), "bad_request");
+    expect(fake.requests).toEqual([]);
+  });
+
   for (const [what, input] of cases) {
     test(what, async () => {
       setChoice(db, "alice", "default", choice("openai-chat"));

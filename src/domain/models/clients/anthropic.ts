@@ -3,10 +3,9 @@
 // turns on extended thinking with its budget (off and none send none), and max_tokens leaves room for
 // the answer after it. The answer is the text blocks; thinking blocks are never the answer.
 // Model list: GET <base>/v1/models.
-import type { AskMessage } from "../ask";
 import type { Level } from "../roles";
-import { events } from "./sse";
-import { call, modelIds, ProviderFailure, readJson, type ListRequest, type SendRequest } from "./wire";
+import { cutOff, events } from "./sse";
+import { call, listedModels, ProviderFailure, readJson, type AskMessage, type ListRequest, type SendRequest } from "./wire";
 
 const VERSION = "2023-06-01";
 const BUDGETS = { low: 2048, medium: 8192, high: 24576 } as const;
@@ -49,15 +48,18 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     yield textOf((await readJson(res)) as Answer);
     return;
   }
+  let finished = false;
   for await (const data of events(res)) {
     const event = data as Event;
     if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event.error ?? event)}`);
     const delta = event?.delta;
     if (event?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string" && delta.text !== "") yield delta.text;
+    if (event?.type === "message_stop") finished = true;
   }
+  if (!finished) throw cutOff();
 }
 
 export async function models(req: ListRequest): Promise<string[]> {
   const url = `${req.baseUrl}/v1/models?limit=${MAX_LISTED}`;
-  return modelIds(await readJson(await call({ fetchImpl: req.fetchImpl, signal: req.signal, url, method: "GET", headers: headers(req.key) })));
+  return listedModels(await readJson(await call({ fetchImpl: req.fetchImpl, signal: req.signal, url, method: "GET", headers: headers(req.key) })));
 }

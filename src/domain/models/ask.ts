@@ -9,13 +9,12 @@ import type { ApiStyle } from "./catalog";
 import * as anthropic from "./clients/anthropic";
 import * as openaiChat from "./clients/openai-chat";
 import * as openaiResponses from "./clients/openai-responses";
-import { ProviderFailure, type Client } from "./clients/wire";
+import { ProviderFailure, type AskMessage, type Client } from "./clients/wire";
 import { ModelError } from "./errors";
 import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
-import { checkedChoice, resolve, type Level, type ModelChoice, type Slot } from "./roles";
+import { checkedChoice, checkedPerson, resolve, type Level, type ModelChoice, type Slot } from "./roles";
 
-export type AskImage = { mediaType: string; base64: string };
-export type AskMessage = { role: "user" | "assistant" | "system"; text: string; images?: AskImage[] };
+export type { AskImage, AskMessage } from "./clients/wire";
 export type AskInput = {
   slot?: Slot;
   choice?: ModelChoice;
@@ -34,6 +33,7 @@ const IMAGE_TYPE = /^image\/[a-z0-9.+-]+$/;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const EXCERPT = 500; // characters of a provider's own words kept in an error message
 const REDACTED = "[redacted]";
+const PARTIAL_KEY = 4; // the shortest end of a key worth taking out: fewer characters say nothing of it
 const TEST_PROMPT = "Reply with the single word: ready";
 
 // An error thrown by the caller's own onText, carried past the provider-error handling unchanged.
@@ -68,12 +68,22 @@ function target(db: Database, person: string, input: AskInput): { provider: Prov
   return { provider: usableProvider(db, person, choice.providerId), choice };
 }
 
-// The key, in every form a provider might echo it back in, taken out of its words.
+// The key, in every form a provider might echo it back in, taken out of its words. A provider's body is
+// read only in part (wire.ts) and comes last in the message, so the message may also end partway into a
+// key: that start of a key goes too.
 function redact(text: string, key: string | null): string {
   if (key === null) return text;
   const forms = new Set([key, JSON.stringify(key).slice(1, -1), key.replaceAll("/", "\\/"), encodeURIComponent(key)]);
   let out = text;
   for (const form of forms) out = out.replaceAll(form, REDACTED);
+  for (const form of forms) {
+    for (let n = Math.min(form.length - 1, out.length); n >= PARTIAL_KEY; n--) {
+      if (out.endsWith(form.slice(0, n))) {
+        out = out.slice(0, -n) + REDACTED;
+        break;
+      }
+    }
+  }
   return out;
 }
 
@@ -102,6 +112,7 @@ async function exchange<T>(provider: Provider, key: string | null, ms: number, c
 }
 
 async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: string, input: AskInput, fetchImpl: typeof fetch, ms: number): Promise<Answer> {
+  checkedPerson(person);
   const messages = checkedMessages(input.messages);
   const { provider, choice } = target(db, person, input);
   const key = providerKey(db, cfg, provider.id);
@@ -130,17 +141,21 @@ export function ask(db: Database, cfg: Pick<Config, "modelSecret">, person: stri
 
 // Asks the provider which models it has and stores the list; when that fails, nothing is stored. Not done
 // for a person: the caller decides who may refresh which provider's list.
-export async function discover(db: Database, cfg: Pick<Config, "modelSecret">, providerId: string, fetchImpl: typeof fetch = fetch): Promise<string[]> {
+export async function discover(
+  db: Database, cfg: Pick<Config, "modelSecret">, providerId: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
+): Promise<string[]> {
   const provider = providerById(db, providerId);
   const key = providerKey(db, cfg, provider.id);
-  const models = await exchange(provider, key, TIMEOUTS.discoveryMs, undefined, (signal) =>
-    CLIENTS[provider.api].models({ baseUrl: provider.baseUrl, key, signal, fetchImpl }));
+  const models = await exchange(provider, key, TIMEOUTS.discoveryMs, signal, (combined) =>
+    CLIENTS[provider.api].models({ baseUrl: provider.baseUrl, key, signal: combined, fetchImpl }));
   setDiscovered(db, provider.id, models, new Date());
   return models;
 }
 
 // One short question to the model a role comes to, to show the role works.
-export async function testRole(db: Database, cfg: Pick<Config, "modelSecret">, person: string, slot: Slot, fetchImpl: typeof fetch = fetch): Promise<{ text: string; model: string }> {
-  const answer = await run(db, cfg, person, { slot, messages: [{ role: "user", text: TEST_PROMPT }] }, fetchImpl, TIMEOUTS.testMs);
+export async function testRole(
+  db: Database, cfg: Pick<Config, "modelSecret">, person: string, slot: Slot, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
+): Promise<{ text: string; model: string }> {
+  const answer = await run(db, cfg, person, { slot, messages: [{ role: "user", text: TEST_PROMPT }], signal }, fetchImpl, TIMEOUTS.testMs);
   return { text: answer.text, model: answer.model };
 }

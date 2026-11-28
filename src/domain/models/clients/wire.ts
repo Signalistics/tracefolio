@@ -4,9 +4,12 @@
 // becomes. Nothing else is turned into one, so a bug of ours still surfaces as itself. Nothing here knows
 // an API style: each client owns what goes into a request and what it reads out of the answer. A
 // ProviderFailure's message may hold whatever the provider sent, the key included; ask.ts redacts it
-// before it goes anywhere.
-import type { AskMessage } from "../ask";
+// before it goes anywhere. The message type lives here, beside the requests that carry it.
+import { modelIdsAmong } from "../providers";
 import type { Level } from "../roles";
+
+export type AskImage = { mediaType: string; base64: string };
+export type AskMessage = { role: "user" | "assistant" | "system"; text: string; images?: AskImage[] };
 
 export type SendRequest = {
   baseUrl: string;
@@ -36,12 +39,38 @@ export const connectionFailed = (err: unknown): ProviderFailure =>
 
 export const typeOf = (res: Response): string => res.headers.get("content-type") || "no content type";
 
+const EXCERPT_BYTES = 8192; // of an error or a wrong-kind body: enough to say what went wrong
+
 export async function bodyText(res: Response): Promise<string> {
   try {
     return await res.text();
   } catch (err) {
     throw connectionFailed(err);
   }
+}
+
+// The start of a body that is only going into an error message; the rest is never read.
+export async function bodyExcerpt(res: Response): Promise<string> {
+  if (res.body === null) return "";
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  let ended = false;
+  try {
+    while (size < EXCERPT_BYTES) {
+      const next = await reader.read();
+      if (next.done) {
+        ended = true;
+        break;
+      }
+      parts.push(next.value);
+      size += next.value.length;
+    }
+  } catch (err) {
+    throw connectionFailed(err);
+  }
+  if (!ended) await reader.cancel();
+  return new TextDecoder().decode(Buffer.concat(parts).subarray(0, EXCERPT_BYTES));
 }
 
 export async function call(req: {
@@ -66,7 +95,7 @@ export async function call(req: {
   } catch (err) {
     throw connectionFailed(err);
   }
-  if (!res.ok) throw new ProviderFailure(`answered HTTP ${res.status}: ${await bodyText(res)}`);
+  if (!res.ok) throw new ProviderFailure(`answered HTTP ${res.status}: ${await bodyExcerpt(res)}`);
   return res;
 }
 
@@ -79,10 +108,10 @@ export async function readJson(res: Response): Promise<unknown> {
   }
 }
 
-export function modelIds(json: unknown): string[] {
+// The ids in a model list (data[].id). An entry that is not a usable model id is left out (providers.ts
+// owns that rule); an answer with no list at all is the provider's failure.
+export function listedModels(json: unknown): string[] {
   const data = (json as { data?: unknown } | null)?.data;
-  if (!Array.isArray(data) || !data.every((m) => typeof m?.id === "string" && m.id !== "")) {
-    throw new ProviderFailure(`answered without a model list (data[].id): ${JSON.stringify(json)}`);
-  }
-  return [...new Set(data.map((m: { id: string }) => m.id))];
+  if (!Array.isArray(data)) throw new ProviderFailure(`answered without a model list (data[].id): ${JSON.stringify(json)}`);
+  return modelIdsAmong(data.map((m) => (m as { id?: unknown } | null)?.id));
 }

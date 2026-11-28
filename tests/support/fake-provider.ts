@@ -7,8 +7,16 @@
 //   drip        streams up to the first piece of text, then goes quiet (for cancelling mid-stream)
 //   redirect    302 elsewhere
 //   garbage     200 JSON of the wrong shape, to every path
+//   odd-list    a model list holding entries that are not usable model ids among the good ones
+//   long-error  500 with a long body that holds no key
+//   cut         streams up to the last piece of text, then ends cleanly without the style's end mark
+//   no-done     a Chat stream without [DONE] (its finish_reason still says it finished)
+//   done-only   a Chat stream without a finish_reason ([DONE] still says it finished)
+//   fails-midway the stream's end mark is replaced by the style's error (or, for Responses, incomplete)
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
-export type FakeMode = "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage";
+export type FakeMode =
+  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway";
+export const LONG_ERROR = "e".repeat(5000);
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
 export const THINKING = "thinking hard";
@@ -21,6 +29,7 @@ const STREAMS: Record<string, string[]> = {
     event({ choices: [{ delta: { role: "assistant", reasoning_content: THINKING } }] }),
     event({ choices: [{ delta: { content: "Hel" } }] }),
     event({ choices: [{ delta: { content: "lo" } }] }),
+    event({ choices: [{ delta: {}, finish_reason: "stop" }] }),
     "data: [DONE]\n\n",
   ],
   "/responses": [
@@ -51,6 +60,14 @@ const ANSWERS: Record<string, unknown> = {
   },
   "/v1/messages": { content: [{ type: "thinking", thinking: THINKING }, { type: "text", text: "Hello" }] },
 };
+
+// What a stream sends in place of its end mark in fails-midway.
+const FAILURES: Record<string, string> = {
+  "/chat/completions": event({ error: { message: "the server went away" } }),
+  "/responses": event({ type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }, "response.incomplete"),
+  "/v1/messages": event({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, "error"),
+};
+const ODD_LIST = [{ id: "model-one" }, { id: "x".repeat(300) }, {}, null, { id: "" }, { id: 7 }, { id: "model-one" }, { id: "model-two" }];
 
 const MODEL_PATHS = new Set(["/models", "/v1/models"]);
 const PIECE = 7; // bytes per chunk of a stream
@@ -91,6 +108,8 @@ export function fakeProvider() {
         return new Response(null, { status: 504 });
       }
       if (mode === "html") return new Response("<html><body>Please sign in</body></html>", { headers: { "content-type": "text/html" } });
+      if (mode === "long-error") return new Response(LONG_ERROR, { status: 500 });
+      if (mode === "odd-list" && MODEL_PATHS.has(url.pathname)) return Response.json({ data: ODD_LIST });
       if (mode === "garbage") return Response.json({ data: "nope", choices: "nope", output: "nope", content: "nope" });
       if (mode === "redirect") return new Response(null, { status: 302, headers: { location: "/elsewhere" } });
       if (mode === "error-echo") {
@@ -102,6 +121,11 @@ export function fakeProvider() {
       if (req.method !== "POST" || events === undefined) return new Response("not found", { status: 404 });
       if (body?.stream !== true) return Response.json(ANSWERS[url.pathname]);
       if (mode === "drip") return stream(req, events.slice(0, events.findIndex((e) => e.includes('"Hel"')) + 1), true);
+      const lastText = events.findLastIndex((e) => e.includes('"lo"'));
+      if (mode === "cut") return stream(req, events.slice(0, lastText + 1), false);
+      if (mode === "no-done") return stream(req, events.filter((e) => !e.includes("[DONE]")), false);
+      if (mode === "done-only") return stream(req, events.filter((e) => !e.includes("finish_reason")), false);
+      if (mode === "fails-midway") return stream(req, [...events.slice(0, lastText + 1), FAILURES[url.pathname]!], false);
       return stream(req, events, false);
     },
   });

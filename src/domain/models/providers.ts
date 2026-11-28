@@ -91,11 +91,19 @@ function checkedKey(key: unknown): string {
   return key;
 }
 
+// The one rule for a model id, whether typed in or found by asking a provider.
+const isModelId = (v: unknown): v is string => typeof v === "string" && v !== "" && v.length <= MAX_MODEL_ID;
+
+// The model ids among these values, each once, in the order given; anything else is left out. For a
+// provider's own list, which is read rather than typed in: one odd entry does not lose the rest.
+export function modelIdsAmong(values: unknown[]): string[] {
+  return [...new Set(values.filter(isModelId))];
+}
+
+// Typed in by hand: anything that is not a model id is refused, not dropped.
 function checkedModels(models: unknown): string[] {
-  if (!Array.isArray(models) || models.some((m) => typeof m !== "string" || m === "" || m.length > MAX_MODEL_ID)) {
-    throw new ModelError("bad_request", "models must be a list of model ids");
-  }
-  return [...new Set(models as string[])];
+  if (!Array.isArray(models) || !models.every(isModelId)) throw new ModelError("bad_request", "models must be a list of model ids");
+  return modelIdsAmong(models);
 }
 
 // The key as stored: sealed under the provider's id (so a copy of the value on another row is unreadable)
