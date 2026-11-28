@@ -7,6 +7,7 @@ import { AccountError, type AccountErrorCode } from "../domain/accounts";
 import { AssetError } from "../domain/assets";
 import { CapabilityError } from "../domain/capabilities";
 import { CdnError } from "../domain/cdn";
+import { ModelError, type ModelErrorCode } from "../domain/models/errors";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
 import { UpdateError } from "../domain/updates";
 import { BadBundleError } from "../export/bundle";
@@ -46,6 +47,10 @@ const ACCOUNT_STATUS: Partial<Record<AccountErrorCode, number>> = {
   not_found: 404, needs_person: 403, taken: 409, owns_data: 409, last_admin: 409, throttled: 429,
 };
 
+const MODEL_STATUS: Record<ModelErrorCode, number> = {
+  bad_request: 400, not_found: 404, forbidden: 403, key_unreadable: 409, no_model: 409, provider_error: 502, provider_timeout: 504,
+};
+
 export function toResponse(e: unknown): Response {
   if (e instanceof HttpError) return errorResponse(e.status, e.code, e.message, e.headers);
   if (e instanceof CallError) return errorResponse(400, e.code, e.message, {}, e.extra); // the page reads the code, not the status
@@ -56,6 +61,7 @@ export function toResponse(e: unknown): Response {
   }
   if (e instanceof LimitError) return errorResponse(400, e.code, e.message, {}, { max: e.max });
   if (e instanceof AccountError) return errorResponse(ACCOUNT_STATUS[e.code] ?? 400, e.code, e.message);
+  if (e instanceof ModelError) return errorResponse(MODEL_STATUS[e.code], e.code, e.message);
   if (e instanceof DuplicateTokenError) return errorResponse(409, e.code, e.message);
   if (e instanceof UpdateError) return errorResponse(e.code === "update_running" ? 409 : 400, e.code, e.message);
   if (e instanceof InvalidNameError) return errorResponse(400, e.code, e.message);

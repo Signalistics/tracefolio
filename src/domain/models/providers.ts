@@ -1,0 +1,214 @@
+// Domain rule: model providers and the keys saved for them. Owns the model_providers table: the
+// instance's providers (owner null, set by an admin, any address) and each person's own keys (owner
+// set, a service from the cloud list). A key is stored sealed (crypto.ts) and leaves this module only
+// through providerKey, which the ask path alone calls; a Provider carries its last four characters.
+import type { Database } from "bun:sqlite";
+import type { Config } from "../../config";
+import { newId } from "../ids";
+import { NAME } from "../tokens";
+import { API_STYLES, CATALOG, isRemote, type ApiStyle } from "./catalog";
+import { decryptKey, encryptKey } from "./crypto";
+import { ModelError } from "./errors";
+
+export type Provider = {
+  id: string;
+  owner: string | null; // null: the instance's, shared by everyone
+  catalogId: string | null; // set exactly when owner is
+  name: string;
+  baseUrl: string;
+  api: ApiStyle;
+  keyLast4: string | null;
+  models: string[]; // found by asking the provider
+  manualModels: string[]; // typed in by hand, for providers that list nothing
+  discoveredAt: string | null;
+  remote: boolean; // whether a request leaves the local network
+};
+
+type Secret = Pick<Config, "modelSecret">;
+type Row = {
+  id: string; owner: string | null; catalog_id: string | null; name: string; base_url: string; api: ApiStyle;
+  key_enc: string | null; key_last4: string | null; models: string; manual_models: string; discovered_at: string | null;
+};
+
+const COLUMNS = "id, owner, catalog_id, name, base_url, api, key_enc, key_last4, models, manual_models, discovered_at";
+const LAST4_MIN_KEY = 8; // a shorter key would show most of itself
+const MAX_MODEL_ID = 256;
+
+const toProvider = (r: Row): Provider => ({
+  id: r.id,
+  owner: r.owner,
+  catalogId: r.catalog_id,
+  name: r.name,
+  baseUrl: r.base_url,
+  api: r.api,
+  keyLast4: r.key_last4,
+  models: JSON.parse(r.models) as string[],
+  manualModels: JSON.parse(r.manual_models) as string[],
+  discoveredAt: r.discovered_at,
+  remote: r.owner !== null || isRemote(r.base_url), // a personal key always goes to a cloud service
+});
+
+const rowOf = (db: Database, id: string): Row | null => db.query(`SELECT ${COLUMNS} FROM model_providers WHERE id = ?`).get(id) as Row | null;
+
+function instanceRow(db: Database, id: string): Row {
+  const row = rowOf(db, id);
+  if (row === null || row.owner !== null) throw new ModelError("not_found", "no such provider");
+  return row;
+}
+
+function checkedName(name: unknown): string {
+  if (typeof name !== "string" || !NAME.test(name)) {
+    throw new ModelError("bad_request", `a provider name must match ${NAME.source}`);
+  }
+  return name;
+}
+
+function checkedApi(api: unknown): ApiStyle {
+  const style = API_STYLES.find((a) => a === api);
+  if (style === undefined) throw new ModelError("bad_request", `api must be one of ${API_STYLES.join(", ")}`);
+  return style;
+}
+
+// Requests are made to <base>/<path>, so the address is an http(s) one with no login, query or fragment,
+// stored without trailing slashes. No guessing: anything else is refused, not repaired.
+function checkedBaseUrl(value: unknown): string {
+  let url: URL;
+  try {
+    url = new URL(String(value));
+  } catch {
+    throw new ModelError("bad_request", "base_url must be an http or https address");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new ModelError("bad_request", "base_url must be an http or https address");
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    throw new ModelError("bad_request", "base_url must have no login, query or fragment: the key goes in the key field");
+  }
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}
+
+// Never echoes the key: its message names the field only.
+function checkedKey(key: unknown): string {
+  if (typeof key !== "string" || !/^\S+$/.test(key)) throw new ModelError("bad_request", "an API key is one run of characters with no spaces");
+  return key;
+}
+
+function checkedModels(models: unknown): string[] {
+  if (!Array.isArray(models) || models.some((m) => typeof m !== "string" || m === "" || m.length > MAX_MODEL_ID)) {
+    throw new ModelError("bad_request", "models must be a list of model ids");
+  }
+  return [...new Set(models as string[])];
+}
+
+const last4 = (key: string): string | null => (key.length >= LAST4_MIN_KEY ? key.slice(-4) : null);
+
+function checkedOwner(owner: unknown): string {
+  if (typeof owner !== "string" || owner === "") throw new ModelError("bad_request", "a personal key needs its owner");
+  return owner;
+}
+
+function requireFreeName(db: Database, name: string, exceptId: string | null): void {
+  const taken = db.query("SELECT id FROM model_providers WHERE owner IS NULL AND name = ? AND id IS NOT ?").get(name, exceptId) as { id: string } | null;
+  if (taken !== null) throw new ModelError("bad_request", `a provider named ${name} already exists`);
+}
+
+export function addInstanceProvider(
+  db: Database,
+  cfg: Secret,
+  input: { name: string; baseUrl: string; api: ApiStyle; key?: string; manualModels?: string[] },
+): Provider {
+  const name = checkedName(input.name);
+  const baseUrl = checkedBaseUrl(input.baseUrl);
+  const api = checkedApi(input.api);
+  const key = input.key === undefined ? null : checkedKey(input.key);
+  const manual = input.manualModels === undefined ? [] : checkedModels(input.manualModels);
+  requireFreeName(db, name, null);
+  const id = newId();
+  db.query(
+    `INSERT INTO model_providers (id, name, base_url, api, key_enc, key_last4, manual_models, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, name, baseUrl, api, key === null ? null : encryptKey(cfg.modelSecret, key), key === null ? null : last4(key), JSON.stringify(manual), new Date().toISOString());
+  return toProvider(instanceRow(db, id));
+}
+
+// A field left out stays as it is; `key: null` removes the key. The models found at an old address or
+// under an old style say nothing about the new one, so changing either clears them.
+export function updateInstanceProvider(
+  db: Database,
+  cfg: Secret,
+  id: string,
+  patch: { name?: string; baseUrl?: string; api?: ApiStyle; key?: string | null; manualModels?: string[] },
+): Provider {
+  const row = instanceRow(db, id);
+  const name = patch.name === undefined ? row.name : checkedName(patch.name);
+  const baseUrl = patch.baseUrl === undefined ? row.base_url : checkedBaseUrl(patch.baseUrl);
+  const api = patch.api === undefined ? row.api : checkedApi(patch.api);
+  const manual = patch.manualModels === undefined ? row.manual_models : JSON.stringify(checkedModels(patch.manualModels));
+  let keyEnc = row.key_enc;
+  let keyLast4 = row.key_last4;
+  if (patch.key === null) {
+    keyEnc = keyLast4 = null;
+  } else if (patch.key !== undefined) {
+    const key = checkedKey(patch.key);
+    keyEnc = encryptKey(cfg.modelSecret, key);
+    keyLast4 = last4(key);
+  }
+  if (name !== row.name) requireFreeName(db, name, id);
+  const moved = baseUrl !== row.base_url || api !== row.api;
+  db.query(
+    `UPDATE model_providers SET name = ?, base_url = ?, api = ?, key_enc = ?, key_last4 = ?, manual_models = ?,
+       models = CASE WHEN ? THEN '[]' ELSE models END, discovered_at = CASE WHEN ? THEN NULL ELSE discovered_at END WHERE id = ?`,
+  ).run(name, baseUrl, api, keyEnc, keyLast4, manual, moved ? 1 : 0, moved ? 1 : 0, id);
+  return toProvider(instanceRow(db, id));
+}
+
+// Instance providers only: a person's own key goes through removePersonalKey, so an admin's id never
+// reaches into someone's keys.
+export function removeProvider(db: Database, id: string): void {
+  instanceRow(db, id);
+  db.query("DELETE FROM model_providers WHERE id = ?").run(id); // model_roles rows go with it (ON DELETE CASCADE)
+}
+
+// One key per service per person: saving again replaces the key and keeps the provider, so roles that
+// use it carry on.
+export function addPersonalKey(db: Database, cfg: Secret, owner: string, catalogId: string, key: string): Provider {
+  checkedOwner(owner);
+  const entry = CATALOG.find((c) => c.id === catalogId);
+  if (entry === undefined) throw new ModelError("bad_request", `catalog_id must be one of ${CATALOG.map((c) => c.id).join(", ")}`);
+  const sealed = encryptKey(cfg.modelSecret, checkedKey(key));
+  const tail = last4(key);
+  const existing = db.query("SELECT id FROM model_providers WHERE owner = ? AND catalog_id = ?").get(owner, catalogId) as { id: string } | null;
+  const id = existing?.id ?? newId();
+  if (existing === null) {
+    db.query(
+      `INSERT INTO model_providers (id, owner, catalog_id, name, base_url, api, key_enc, key_last4, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, owner, catalogId, entry.name, entry.baseUrl, entry.api, sealed, tail, new Date().toISOString());
+  } else {
+    db.query("UPDATE model_providers SET key_enc = ?, key_last4 = ? WHERE id = ?").run(sealed, tail, id);
+  }
+  return toProvider(rowOf(db, id)!);
+}
+
+export function removePersonalKey(db: Database, owner: string, id: string): void {
+  const result = db.query("DELETE FROM model_providers WHERE id = ? AND owner = ?").run(id, owner);
+  if (result.changes === 0) throw new ModelError("not_found", "no such key");
+}
+
+// The instance's providers, then the person's own.
+export function providersFor(db: Database, person: string): Provider[] {
+  const rows = db.query(`SELECT ${COLUMNS} FROM model_providers WHERE owner IS NULL OR owner = ? ORDER BY owner IS NOT NULL, rowid`).all(person) as Row[];
+  return rows.map(toProvider);
+}
+
+export function instanceProviders(db: Database): Provider[] {
+  return (db.query(`SELECT ${COLUMNS} FROM model_providers WHERE owner IS NULL ORDER BY rowid`).all() as Row[]).map(toProvider);
+}
+
+// The clear key, for the one place that sends it to its provider. Null when the provider has none.
+export function providerKey(db: Database, cfg: Secret, id: string): string | null {
+  const row = rowOf(db, id);
+  if (row === null) throw new ModelError("not_found", "no such provider");
+  return row.key_enc === null ? null : decryptKey(cfg.modelSecret, row.key_enc);
+}
+
+export function setDiscovered(db: Database, id: string, models: string[], at: Date): void {
+  const result = db.query("UPDATE model_providers SET models = ?, discovered_at = ? WHERE id = ?").run(JSON.stringify(checkedModels(models)), at.toISOString(), id);
+  if (result.changes === 0) throw new ModelError("not_found", "no such provider");
+}

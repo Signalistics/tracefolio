@@ -22,6 +22,7 @@
 #   secrets: keep BACKUP_DIR as private as DATA_DIR. If you set FOLIO_TOKEN_SECRET or
 #   FOLIO_ID_SECRET in the environment instead of using the files, keep those values somewhere
 #   safe yourself; this script cannot see them.
+# - model-secrets.key seals the model API keys saved in the database; without it they must be entered again.
 set -euo pipefail
 umask 077   # the data folder is private (mode 700); so is its copy
 
@@ -56,7 +57,7 @@ find "$DEST/daily" -name 'folio-*.db' -mtime +"$DAYS" -delete
 rsync -a "$DATA/blobs/" "$DEST/blobs/"
 if [[ -d $DATA/import ]]; then rsync -a "$DATA/import/" "$DEST/import/"; fi
 
-for secret in token-secret id-secret; do
+for secret in token-secret id-secret model-secrets.key; do
   if [[ -f $DATA/$secret ]]; then
     cp "$DATA/$secret" "$DEST/$secret"
     chmod 600 "$DEST/$secret"

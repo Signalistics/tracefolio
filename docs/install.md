@@ -95,6 +95,7 @@ settings file (see [Running as a service](#running-as-a-service)), which the ser
 | `FOLIO_DATA` | `$XDG_DATA_HOME/folio`, else `~/.local/share/folio` | The data folder. |
 | `FOLIO_TOKEN_SECRET` | the file `token-secret` in the data folder | Signs page links. At least 32 bytes when set. |
 | `FOLIO_ID_SECRET` | the file `id-secret` in the data folder | Derives the id each person has on each page. At least 32 bytes when set. Never change it (see Backups). |
+| `FOLIO_MODEL_SECRET` | the file `model-secrets.key` in the data folder | Seals the model API keys saved in TraceFolio. At least 32 bytes when set. If it is lost or changed, the saved keys cannot be read and must be entered again; nothing else is affected. |
 | `FOLIO_CHROME` | the first of `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` on the `PATH` | The browser used for exports and thumbnails. |
 | `FOLIO_EXPORT_BROWSER_IDLE_MS` | `60000` | How long the export browser stays open with no exports, in milliseconds. |
 | `FOLIO_VIEW_TOKEN_TTL` | `43200` | How long a page link lasts, in seconds (12 hours). |
@@ -282,11 +283,13 @@ Everything is in the data folder:
 - `blobs/`, every stored file, named by its content hash;
 - `token-secret`, which signs page links;
 - `id-secret`, which derives the id each person has on each page. A page's private data for each
-  person is stored under that id.
+  person is stored under that id;
+- `model-secrets.key`, which seals the model API keys people and admins save. Without it those keys
+  must be entered again.
 
-Back up all of it, both secrets included. Without `id-secret`, a restored database cannot find
+Back up all of it, the secrets included. Without `id-secret`, a restored database cannot find
 anyone's private page data again. Never change or rotate `id-secret`. Replacing `token-secret` only
-ends the page links already handed out. If you set `FOLIO_TOKEN_SECRET` or `FOLIO_ID_SECRET` in the
+ends the page links already handed out. If you set `FOLIO_TOKEN_SECRET`, `FOLIO_ID_SECRET` or `FOLIO_MODEL_SECRET` in the
 environment instead, keep those values safe yourself.
 
 `examples/backup.sh` makes a consistent copy while the server runs:

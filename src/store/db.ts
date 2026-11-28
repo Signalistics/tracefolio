@@ -47,6 +47,18 @@ const MIGRATIONS: string[] = [
   ALTER TABLE versions ADD COLUMN thumb_failed_at TEXT;
   ALTER TABLE versions ADD COLUMN thumb_failed_by TEXT;
   ALTER TABLE versions ADD COLUMN thumb_error TEXT;`,
+  // 12: models by role. A provider is the instance's (owner NULL, an admin's, any address) or one person's key for a service from the cloud list (owner and catalog_id set); the key is sealed (key_enc), only its last four characters are clear. Instance provider names are unique, because roles name them. A role row picks a provider and model for a person (owner ''= the admin's defaults); it goes with its provider.
+  `CREATE TABLE model_providers (id TEXT PRIMARY KEY, owner TEXT, catalog_id TEXT, name TEXT NOT NULL,
+    base_url TEXT NOT NULL, api TEXT NOT NULL CHECK (api IN ('openai-chat','openai-responses','anthropic')),
+    key_enc TEXT, key_last4 TEXT, models TEXT NOT NULL DEFAULT '[]', manual_models TEXT NOT NULL DEFAULT '[]',
+    discovered_at TEXT, created_at TEXT NOT NULL,
+    CHECK ((owner IS NULL AND catalog_id IS NULL) OR (owner IS NOT NULL AND catalog_id IS NOT NULL)));
+  CREATE INDEX model_providers_owner ON model_providers (owner);
+  CREATE UNIQUE INDEX model_providers_instance_name ON model_providers (name) WHERE owner IS NULL;
+  CREATE TABLE model_roles (owner TEXT NOT NULL, role TEXT NOT NULL
+      CHECK (role IN ('default','smol','think','vision','comments','current')),
+    provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE, model TEXT NOT NULL,
+    level TEXT CHECK (level IN ('off','low','medium','high')), PRIMARY KEY (owner, role));`,
 ];
 
 const BUSY_MS = 5000;

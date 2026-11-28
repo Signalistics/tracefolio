@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { SettingError, loadConfig, secretFor } from "../src/config.ts";
 
 // Both secrets are always set here, so no test writes a token-secret file into the working directory.
-const base = { FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_ID_SECRET: "i".repeat(32) };
+const base = { FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_ID_SECRET: "i".repeat(32), FOLIO_MODEL_SECRET: "m".repeat(32) };
 const gateway = { ...base, FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "k" };
 const noBrowser = { which: () => null };
 
@@ -281,6 +281,21 @@ describe("secretFor", () => {
     expect(cfg.idSecret).toEqual(new TextEncoder().encode("j".repeat(32)));
     expect(existsSync(join(dir, "id-secret"))).toBe(false);
     expect(existsSync(join(dir, "token-secret"))).toBe(true);
+  });
+
+  test("the model secret is made like the others, in its own file, and differs from them", () => {
+    const cfg = loadConfig({ FOLIO_DATA: dir });
+    expect(cfg.modelSecret).toEqual(secretFor(dir, {}, "FOLIO_MODEL_SECRET", "model-secrets.key"));
+    expect(statSync(join(dir, "model-secrets.key")).mode & 0o777).toBe(0o600);
+    expect(cfg.modelSecret).not.toEqual(cfg.idSecret);
+    expect(cfg.modelSecret).not.toEqual(cfg.tokenSecret);
+  });
+
+  test("an env model secret wins and no file is written; a short one is refused", () => {
+    const cfg = loadConfig({ FOLIO_DATA: dir, FOLIO_MODEL_SECRET: "k".repeat(32) });
+    expect(cfg.modelSecret).toEqual(new TextEncoder().encode("k".repeat(32)));
+    expect(existsSync(join(dir, "model-secrets.key"))).toBe(false);
+    expect(() => loadConfig({ ...base, FOLIO_MODEL_SECRET: "x" })).toThrow(/FOLIO_MODEL_SECRET/);
   });
 
   test("a short FOLIO_ID_SECRET is refused", () => {
