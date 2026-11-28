@@ -98,17 +98,30 @@ function checkedModels(models: unknown): string[] {
   return [...new Set(models as string[])];
 }
 
-const last4 = (key: string): string | null => (key.length >= LAST4_MIN_KEY ? key.slice(-4) : null);
+// The key as stored: sealed under the provider's id (so a copy of the value on another row is unreadable)
+// and its last four characters, which are all that is ever shown.
+function seal(cfg: Secret, id: string, key: unknown): { enc: string; last4: string | null } {
+  const clear = checkedKey(key);
+  return { enc: encryptKey(cfg.modelSecret, clear, id), last4: clear.length >= LAST4_MIN_KEY ? clear.slice(-4) : null };
+}
+
+// The unique indexes are the rule (instance names, one key per service per person); a clash, even one a
+// second process wins a moment after this one looked, is a refusal and never a server error.
+function refuseClash<T>(write: () => T, message: string): T {
+  try {
+    return write();
+  } catch (err) {
+    if ((err as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") throw new ModelError("bad_request", message);
+    throw err;
+  }
+}
 
 function checkedOwner(owner: unknown): string {
   if (typeof owner !== "string" || owner === "") throw new ModelError("bad_request", "a personal key needs its owner");
   return owner;
 }
 
-function requireFreeName(db: Database, name: string, exceptId: string | null): void {
-  const taken = db.query("SELECT id FROM model_providers WHERE owner IS NULL AND name = ? AND id IS NOT ?").get(name, exceptId) as { id: string } | null;
-  if (taken !== null) throw new ModelError("bad_request", `a provider named ${name} already exists`);
-}
+const nameTaken = (name: string): string => `a provider named ${name} already exists`;
 
 export function addInstanceProvider(
   db: Database,
@@ -118,13 +131,12 @@ export function addInstanceProvider(
   const name = checkedName(input.name);
   const baseUrl = checkedBaseUrl(input.baseUrl);
   const api = checkedApi(input.api);
-  const key = input.key === undefined ? null : checkedKey(input.key);
   const manual = input.manualModels === undefined ? [] : checkedModels(input.manualModels);
-  requireFreeName(db, name, null);
   const id = newId();
-  db.query(
+  const key = input.key === undefined ? null : seal(cfg, id, input.key);
+  refuseClash(() => db.query(
     `INSERT INTO model_providers (id, name, base_url, api, key_enc, key_last4, manual_models, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, name, baseUrl, api, key === null ? null : encryptKey(cfg.modelSecret, key), key === null ? null : last4(key), JSON.stringify(manual), new Date().toISOString());
+  ).run(id, name, baseUrl, api, key?.enc ?? null, key?.last4 ?? null, JSON.stringify(manual), new Date().toISOString()), nameTaken(name));
   return toProvider(instanceRow(db, id));
 }
 
@@ -146,16 +158,15 @@ export function updateInstanceProvider(
   if (patch.key === null) {
     keyEnc = keyLast4 = null;
   } else if (patch.key !== undefined) {
-    const key = checkedKey(patch.key);
-    keyEnc = encryptKey(cfg.modelSecret, key);
-    keyLast4 = last4(key);
+    const sealed = seal(cfg, id, patch.key);
+    keyEnc = sealed.enc;
+    keyLast4 = sealed.last4;
   }
-  if (name !== row.name) requireFreeName(db, name, id);
   const moved = baseUrl !== row.base_url || api !== row.api;
-  db.query(
+  refuseClash(() => db.query(
     `UPDATE model_providers SET name = ?, base_url = ?, api = ?, key_enc = ?, key_last4 = ?, manual_models = ?,
        models = CASE WHEN ? THEN '[]' ELSE models END, discovered_at = CASE WHEN ? THEN NULL ELSE discovered_at END WHERE id = ?`,
-  ).run(name, baseUrl, api, keyEnc, keyLast4, manual, moved ? 1 : 0, moved ? 1 : 0, id);
+  ).run(name, baseUrl, api, keyEnc, keyLast4, manual, moved ? 1 : 0, moved ? 1 : 0, id), nameTaken(name));
   return toProvider(instanceRow(db, id));
 }
 
@@ -172,16 +183,15 @@ export function addPersonalKey(db: Database, cfg: Secret, owner: string, catalog
   checkedOwner(owner);
   const entry = CATALOG.find((c) => c.id === catalogId);
   if (entry === undefined) throw new ModelError("bad_request", `catalog_id must be one of ${CATALOG.map((c) => c.id).join(", ")}`);
-  const sealed = encryptKey(cfg.modelSecret, checkedKey(key));
-  const tail = last4(key);
   const existing = db.query("SELECT id FROM model_providers WHERE owner = ? AND catalog_id = ?").get(owner, catalogId) as { id: string } | null;
   const id = existing?.id ?? newId();
+  const sealed = seal(cfg, id, key);
   if (existing === null) {
-    db.query(
+    refuseClash(() => db.query(
       `INSERT INTO model_providers (id, owner, catalog_id, name, base_url, api, key_enc, key_last4, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, owner, catalogId, entry.name, entry.baseUrl, entry.api, sealed, tail, new Date().toISOString());
+    ).run(id, owner, catalogId, entry.name, entry.baseUrl, entry.api, sealed.enc, sealed.last4, new Date().toISOString()), "that key was just saved: try again");
   } else {
-    db.query("UPDATE model_providers SET key_enc = ?, key_last4 = ? WHERE id = ?").run(sealed, tail, id);
+    db.query("UPDATE model_providers SET key_enc = ?, key_last4 = ? WHERE id = ?").run(sealed.enc, sealed.last4, id);
   }
   return toProvider(rowOf(db, id)!);
 }
@@ -205,7 +215,7 @@ export function instanceProviders(db: Database): Provider[] {
 export function providerKey(db: Database, cfg: Secret, id: string): string | null {
   const row = rowOf(db, id);
   if (row === null) throw new ModelError("not_found", "no such provider");
-  return row.key_enc === null ? null : decryptKey(cfg.modelSecret, row.key_enc);
+  return row.key_enc === null ? null : decryptKey(cfg.modelSecret, row.key_enc, id);
 }
 
 export function setDiscovered(db: Database, id: string, models: string[], at: Date): void {

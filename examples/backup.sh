@@ -18,7 +18,7 @@
 #   The database is copied first, so every file it names is already on disk when files are copied.
 # - token-secret signs the links to pages; id-secret derives the ids under which people's private
 #   page data is stored. Without id-secret, a restored database cannot find that data again
-#   (it is orphaned, not readable by anyone), so both files are copied with the database. They are
+#   (it is orphaned, not readable by anyone), so the secret files are copied with the database. They are
 #   secrets: keep BACKUP_DIR as private as DATA_DIR. If you set FOLIO_TOKEN_SECRET or
 #   FOLIO_ID_SECRET in the environment instead of using the files, keep those values somewhere
 #   safe yourself; this script cannot see them.

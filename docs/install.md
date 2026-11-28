@@ -299,7 +299,7 @@ examples/backup.sh /home/<user>/.local/share/folio /path/to/backups/folio
 ```
 
 It copies the database with SQLite's online backup, keeps one dated copy per day for 14 days, copies
-`blobs/` without deleting anything, and copies both secrets. Run it from cron or a systemd timer as
+`blobs/` without deleting anything, and copies the secret files. Run it from cron or a systemd timer as
 the user that owns the data folder. Keep the backup folder as private as the data folder.
 
 ## Updating

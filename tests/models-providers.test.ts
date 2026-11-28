@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { newId } from "../src/domain/ids";
 import { CATALOG, isRemote } from "../src/domain/models/catalog";
 import { decryptKey, encryptKey } from "../src/domain/models/crypto";
 import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
@@ -15,6 +16,7 @@ import { openDb } from "../src/store/db";
 
 const SECRET = new TextEncoder().encode("a".repeat(32));
 const OTHER_SECRET = new TextEncoder().encode("b".repeat(32));
+const ROW = "row-one"; // what a stored key is bound to: its provider id
 const KEY = "sk-live-0123456789abcdef-WXYZ";
 const cfg = { modelSecret: SECRET };
 
@@ -44,33 +46,37 @@ const refused = (fn: () => unknown, code: ModelErrorCode = "bad_request") => {
 
 describe("encryptKey and decryptKey", () => {
   test("a key comes back as it went in", () => {
-    expect(decryptKey(SECRET, encryptKey(SECRET, KEY))).toBe(KEY);
+    expect(decryptKey(SECRET, encryptKey(SECRET, KEY, ROW), ROW)).toBe(KEY);
   });
 
   test("two sealings of one key differ, and neither shows the key", () => {
-    const [a, b] = [encryptKey(SECRET, KEY), encryptKey(SECRET, KEY)];
+    const [a, b] = [encryptKey(SECRET, KEY, ROW), encryptKey(SECRET, KEY, ROW)];
     expect(a).not.toBe(b);
     expect(a).not.toContain(KEY);
     expect(Buffer.from(a, "base64url").toString("latin1")).not.toContain(KEY);
   });
 
   test("a different secret cannot open it (RF5)", () => {
-    refused(() => decryptKey(OTHER_SECRET, encryptKey(SECRET, KEY)), "key_unreadable");
+    refused(() => decryptKey(OTHER_SECRET, encryptKey(SECRET, KEY, ROW), ROW), "key_unreadable");
+  });
+
+  test("a value sealed for one row does not open for another", () => {
+    refused(() => decryptKey(SECRET, encryptKey(SECRET, KEY, ROW), "row-two"), "key_unreadable");
   });
 
   test("a damaged or truncated value is unreadable, not a crash", () => {
-    const sealed = encryptKey(SECRET, KEY);
-    refused(() => decryptKey(SECRET, sealed.slice(0, 10)), "key_unreadable");
-    refused(() => decryptKey(SECRET, ""), "key_unreadable");
-    refused(() => decryptKey(SECRET, `${sealed.slice(0, -2)}AA`), "key_unreadable");
+    const sealed = encryptKey(SECRET, KEY, ROW);
+    refused(() => decryptKey(SECRET, sealed.slice(0, 10), ROW), "key_unreadable");
+    refused(() => decryptKey(SECRET, "", ROW), "key_unreadable");
+    refused(() => decryptKey(SECRET, `${sealed.slice(0, -2)}AA`, ROW), "key_unreadable");
   });
 });
 
 describe("isRemote", () => {
   test.each([
     "http://127.0.0.1:4000", "http://localhost:11434", "http://[::1]:1", "http://10.0.0.5", "http://172.16.0.1", // test address
-    "http://172.31.255.255", "http://192.168.1.6:4000", "http://169.254.1.1", "http://[fd12:3456::1]:80", // test address
-    "http://[fe80::1]", "http://[::ffff:192.168.1.6]", `http://gpu.${"local"}:8000`, "http://box.internal/v1", // test address
+    "http://172.31.255.255", "http://192.168.50.10:4000", "http://169.254.1.1", "http://[fd12:3456::1]:80", // test address
+    "http://[fe80::1]", "http://[::ffff:192.168.50.10]", `http://gpu.${"local"}:8000`, "http://box.internal/v1", // test address
     "http://nas.lan", "http://pi.home.arpa", `http://gpu.${"local"}./v1`,
   ])("%s is on this network", (url) => expect(isRemote(url)).toBe(false));
 
@@ -93,7 +99,7 @@ describe("the cloud list", () => {
 });
 
 describe("instance providers", () => {
-  const input = { name: "gpu-box", baseUrl: "http://192.168.1.6:4000/v1/", api: "openai-chat" as const }; // test address
+  const input = { name: "gpu-box", baseUrl: "http://192.168.50.10:4000/v1/", api: "openai-chat" as const }; // test address
 
   test("the key is stored sealed: no column holds it, the last four are kept, and it can be read back", () => {
     const p = addInstanceProvider(db, cfg, { ...input, key: KEY });
@@ -112,7 +118,7 @@ describe("instance providers", () => {
   });
 
   test("the base URL loses its trailing slash and is marked remote by where it points", () => {
-    expect(addInstanceProvider(db, cfg, input).baseUrl).toBe("http://192.168.1.6:4000/v1"); // test address
+    expect(addInstanceProvider(db, cfg, input).baseUrl).toBe("http://192.168.50.10:4000/v1"); // test address
     expect(addInstanceProvider(db, cfg, { ...input, name: "cloud", baseUrl: "https://example.org//" }).baseUrl).toBe("https://example.org");
     const all = instanceProviders(db);
     expect(all.map((p) => [p.name, p.remote])).toEqual([["gpu-box", false], ["cloud", true]]);
@@ -170,15 +176,15 @@ describe("instance providers", () => {
   test("a new address or style drops the models found at the old one", () => {
     const p = addInstanceProvider(db, cfg, input);
     setDiscovered(db, p.id, ["m"], new Date("2026-11-27T10:00:00Z"));
-    const moved = updateInstanceProvider(db, cfg, p.id, { baseUrl: "http://192.168.1.7:4000/" }); // test address
-    expect(moved).toMatchObject({ baseUrl: "http://192.168.1.7:4000", models: [], discoveredAt: null }); // test address
+    const moved = updateInstanceProvider(db, cfg, p.id, { baseUrl: "http://192.168.50.11:4000/" }); // test address
+    expect(moved).toMatchObject({ baseUrl: "http://192.168.50.11:4000", models: [], discoveredAt: null }); // test address
   });
 
   test("an update of nothing, or of a provider that is not there, is refused", () => {
     const p = addInstanceProvider(db, cfg, input);
     refused(() => updateInstanceProvider(db, cfg, p.id, { baseUrl: "ftp://x" }));
     refused(() => updateInstanceProvider(db, cfg, "nope", { name: "x" }), "not_found");
-    expect(providersFor(db, "alice")[0]!.baseUrl).toBe("http://192.168.1.6:4000/v1"); // test address
+    expect(providersFor(db, "alice")[0]!.baseUrl).toBe("http://192.168.50.10:4000/v1"); // test address
   });
 
   test("setDiscovered records the list and when", () => {
@@ -240,6 +246,31 @@ describe("personal keys", () => {
     refused(() => removeProvider(db, mine.id), "not_found");
     refused(() => updateInstanceProvider(db, cfg, mine.id, { name: "x" }), "not_found");
     expect(providersFor(db, "alice")).toHaveLength(2);
+  });
+});
+
+describe("a stored key belongs to its row", () => {
+  test("a key_enc copied onto another provider is unreadable there", () => {
+    const a = addInstanceProvider(db, cfg, { name: "first", baseUrl: "http://10.0.0.2:4000", api: "openai-chat", key: KEY }); // test address
+    const b = addInstanceProvider(db, cfg, { name: "second", baseUrl: "http://10.0.0.3:4000", api: "openai-chat", key: "other-key-123456" }); // test address
+    const mine = addPersonalKey(db, cfg, "alice", "openai", "alice-key-123456");
+    const enc = (id: string) => (db.query("SELECT key_enc FROM model_providers WHERE id = ?").get(id) as { key_enc: string }).key_enc;
+    db.query("UPDATE model_providers SET key_enc = ? WHERE id = ?").run(enc(a.id), b.id);
+    db.query("UPDATE model_providers SET key_enc = ? WHERE id = ?").run(enc(a.id), mine.id);
+    refused(() => providerKey(db, cfg, b.id), "key_unreadable");
+    refused(() => providerKey(db, cfg, mine.id), "key_unreadable");
+    expect(providerKey(db, cfg, a.id)).toBe(KEY);
+  });
+
+  test("the database itself allows one name per instance provider and one key per service per person", () => {
+    const put = (owner: string | null, catalog: string | null, name: string) =>
+      db.query("INSERT INTO model_providers (id, owner, catalog_id, name, base_url, api, created_at) VALUES (?, ?, ?, ?, 'https://x.example', 'openai-chat', 'now')").run(newId(), owner, catalog, name);
+    put(null, null, "same");
+    expect(() => put(null, null, "same")).toThrow();
+    put("alice", "openai", "OpenAI");
+    expect(() => put("alice", "openai", "OpenAI")).toThrow();
+    expect(() => put("bob", "openai", "OpenAI")).not.toThrow();
+    expect(() => put("alice", "groq", "Groq")).not.toThrow();
   });
 });
 
