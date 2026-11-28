@@ -5,7 +5,7 @@ import { SettingError, loadConfig, type Config } from "./config";
 import { invite, issueLink, listAccounts, personExists, updateAccount, welcomeLink, type Account, type Role } from "./domain/accounts";
 import { transferArtifacts } from "./domain/access";
 import { saveThenDiscover } from "./domain/models/ask";
-import type { ApiStyle } from "./domain/models/catalog";
+import { API_STYLES, type ApiStyle } from "./domain/models/catalog";
 import { addInstanceProvider, instanceProviderByName, instanceProviders, removeProvider, type Provider } from "./domain/models/providers";
 import { choiceFromText, defaultsView, formatChoice, setDefaultChoice, type RoleName } from "./domain/models/roles";
 import { purgeTrash } from "./domain/artifacts";
@@ -35,7 +35,7 @@ const USAGE = `usage:
   folio-admin models remove-provider <name>
   folio-admin models default-role <role> <provider/model[:level]>
   folio-admin models default-role <role> --clear
-models: <api> is openai-chat, openai-responses or anthropic; a provider's key is read from the file named by --key-file, or from stdin
+models: <api> is one of ${API_STYLES.join(", ")}; a provider's key is read from the file named by --key-file, or from stdin
   with "--key-file -", never from the command line
 settings: the same FOLIO_* environment as the server (FOLIO_DATA, by default ~/.local/share/folio)`;
 

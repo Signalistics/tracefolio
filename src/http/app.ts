@@ -33,7 +33,7 @@ import { refreshModels, saveThenDiscover, testRole } from "../domain/models/ask"
 import {
   addInstanceProvider, addPersonalKey, removePersonalKey, removeProvider, setPersonalModels, updateInstanceProvider,
 } from "../domain/models/providers";
-import { setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
+import { LEVELS as MODEL_LEVELS, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
 import { defaultsShown, modelsView, rolesShown } from "../domain/models/view";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
 import { isObject } from "../domain/values";
@@ -520,7 +520,7 @@ export function appHandler(
 
   // A choice of provider, model and level, or null to clear the role.
   const readChoice = async (req: Request): Promise<ModelChoice | null> => {
-    const usage = 'send {"providerId": "...", "model": "...", "level": "low" | "medium" | "high" | null}, or null to clear';
+    const usage = `send {"providerId": "...", "model": "...", "level": ${[...MODEL_LEVELS.map((l) => `"${l}"`), "null"].join(" | ")}}, or null to clear`;
     const body = await readJson(req, SIGNIN_JSON_BYTES);
     if (body === null) return null;
     const { providerId, model, level } = fieldsOf(body, ["providerId", "model", "level"], usage);
