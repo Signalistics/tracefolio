@@ -47,7 +47,6 @@ const defaultList = $("folio-defaults");
 const defaultsError = $("folio-defaults-error");
 
 let view = null; // GET /api/models
-let editing = null; // the instance provider the form is changing, or null when it adds one
 
 function say(node, message) {
   node.textContent = message;
@@ -59,6 +58,36 @@ function button(label, action) {
   b.type = "button";
   b.dataset.action = action;
   return b;
+}
+
+// The models typed into a textarea, one per line: blank lines left out; the server judges each line.
+const typedModels = (textarea) => textarea.value.split(/\r?\n/).map((m) => m.trim()).filter((m) => m !== "");
+
+// A form that adds by default and, after Edit on a row, changes that row's item until it is saved or
+// Cancel is pressed. `fill` puts the item into the fields; `clear` undoes what `fill` changed beyond the
+// fields' values, which form.reset() puts back.
+function editForm({ form, title, cancel, error, fill, clear }) {
+  const adding = title.textContent;
+  let item = null;
+  const stop = () => {
+    item = null;
+    form.reset();
+    title.textContent = adding;
+    cancel.hidden = true;
+    clear();
+  };
+  cancel.addEventListener("click", stop);
+  return {
+    editing: () => item,
+    start(next, heading) {
+      item = next;
+      title.textContent = heading;
+      cancel.hidden = false;
+      say(error, "");
+      fill(next);
+    },
+    stop,
+  };
 }
 
 const remoteMark = () => {
@@ -230,63 +259,58 @@ function providerRow(p) {
   const refresh = button("Refresh", "refresh");
   refresh.addEventListener("click", () => refreshModels(p, refresh, providerNote));
   const edit = button("Edit", "edit");
-  edit.addEventListener("click", () => startEdit(p));
+  edit.addEventListener("click", () => providerEdit.start(p, `Change ${p.name}`));
   const remove = button("Remove", "remove");
   remove.addEventListener("click", async () => {
     const done = await change([remove], providerNote, () => api(`/api/models/providers/${encodeURIComponent(p.id)}`, { method: "DELETE" }));
-    if (done !== null && editing?.id === p.id) stopEdit();
+    if (done !== null && providerEdit.editing()?.id === p.id) providerEdit.stop();
   });
   controls.append(refresh, edit, remove);
   li.append(text, controls);
   return li;
 }
 
-function startEdit(p) {
-  editing = p;
-  providerFormTitle.textContent = `Change ${p.name}`;
-  providerName.value = p.name;
-  providerUrl.value = p.baseUrl;
-  providerApi.value = p.api;
-  providerKey.value = "";
-  providerKey.placeholder = p.hasKey ? "Leave empty to keep the saved key" : "";
-  forgetKey.checked = false;
-  forgetRow.hidden = !p.hasKey;
-  providerModels.value = p.manualModels.join("\n");
-  providerCancel.hidden = false;
-  say(providerError, "");
-  providerName.focus();
-}
+const providerEdit = editForm({
+  form: providerForm,
+  title: providerFormTitle,
+  cancel: providerCancel,
+  error: providerError,
+  fill(p) {
+    providerName.value = p.name;
+    providerUrl.value = p.baseUrl;
+    providerApi.value = p.api;
+    providerKey.value = "";
+    providerKey.placeholder = p.hasKey ? "Leave empty to keep the saved key" : "";
+    forgetKey.checked = false;
+    forgetRow.hidden = !p.hasKey;
+    providerModels.value = p.manualModels.join("\n");
+    providerName.focus();
+  },
+  clear() {
+    providerKey.placeholder = "";
+    forgetRow.hidden = true;
+  },
+});
 
-function stopEdit() {
-  editing = null;
-  providerForm.reset();
-  providerFormTitle.textContent = "Add a provider";
-  providerKey.placeholder = "";
-  forgetRow.hidden = true;
-  providerCancel.hidden = true;
-}
-
-providerCancel.addEventListener("click", stopEdit);
-
-// Sends the form as typed: the models one per line (blank lines left out; the server judges each line),
-// a key only when one is typed (or "" to remove it).
+// Sends the form as typed: the models one per line, a key only when one is typed (or "" to remove it).
 providerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   say(providerError, "");
   say(providerNote, "");
   const body = {
     name: providerName.value, baseUrl: providerUrl.value, api: providerApi.value,
-    manualModels: providerModels.value.split(/\r?\n/).map((m) => m.trim()).filter((m) => m !== ""),
+    manualModels: typedModels(providerModels),
   };
   if (forgetKey.checked) body.key = "";
   else if (providerKey.value !== "") body.key = providerKey.value;
   const submit = providerForm.querySelector("button[type=submit]");
   submit.disabled = true;
   try {
+    const editing = providerEdit.editing();
     const saved = editing === null
       ? await api("/api/models/providers", { method: "POST", body })
       : await api(`/api/models/providers/${encodeURIComponent(editing.id)}`, { method: "PATCH", body });
-    stopEdit();
+    providerEdit.stop();
     savedNote(providerNote, saved);
     await reload();
   } catch (err) {

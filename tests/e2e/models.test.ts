@@ -298,6 +298,15 @@ describe("changing and refusing on the Models page", () => {
     try {
       await waitForText(page, "#folio-providers", "key …WXYZ");
       expect(await isHidden(page, "#folio-provider-forget-row")).toBe(true);
+      // Cancel puts the form back to adding a provider.
+      await page.click('#folio-providers button[data-action="edit"]');
+      expect(await textOf(page, "#folio-provider-form-title")).toBe("Change lan");
+      await page.click("#folio-provider-cancel");
+      expect(await textOf(page, "#folio-provider-form-title")).toBe("Add a provider");
+      expect(await page.$eval("#folio-provider-name", (e) => (e as HTMLInputElement).value)).toBe("");
+      expect(await isHidden(page, "#folio-provider-forget-row")).toBe(true);
+      expect(await isHidden(page, "#folio-provider-cancel")).toBe(true);
+
       await page.click('#folio-providers button[data-action="edit"]');
       await visible(page, "#folio-provider-forget-row");
 
