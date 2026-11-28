@@ -2,7 +2,7 @@
 // save-then-discover answer. The providers are the fake provider on this machine; the domain's own rules
 // are pinned in models-providers, models-roles and models-ask, so this file checks the routes' shape,
 // their gating and the refusals (RF4).
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { CATALOG } from "../src/domain/models/catalog";
 import { createAgentToken } from "../src/domain/tokens";
 import { fakeProvider, MODEL_IDS } from "./support/fake-provider";
@@ -444,6 +444,27 @@ describe("testing a role", () => {
     expect(await okJson(await call("POST", "/test/default", as("bob")))).toEqual({ text: "Hello", model: "model-one" });
     expect(fake.requests.at(-1)).toMatchObject({ method: "POST", path: "/chat/completions" });
     expect(fake.requests.at(-1)!.body.model).toBe("model-one");
+  });
+
+  test("a browser that leaves mid-request stops the provider request and is not logged as an internal error", async () => {
+    const { provider } = await okJson(await addLan(), 201);
+    await okJson(await call("PUT", "/roles/default", as("bob"), { providerId: provider.id, model: "model-one", level: null }));
+    fake.setMode("slow");
+    const logged = spyOn(console, "error");
+    try {
+      const leave = new AbortController();
+      const req = fetch(`${r.app}/api/models/test/default`, { method: "POST", headers: as("bob"), signal: leave.signal }).catch(() => null);
+      while (fake.requests.length === 0) await Bun.sleep(10);
+      leave.abort();
+      await req;
+      const deadline = Date.now() + 5000;
+      while (fake.hungUp() === 0 && Date.now() < deadline) await Bun.sleep(10);
+      expect(fake.hungUp()).toBe(1); // the server gave up on the provider at once, not at the time limit
+      await Bun.sleep(100); // the server's answer to nobody is written after its request to the provider ends
+      expect(logged.mock.calls.filter((c) => String(c[0]).includes("internal error"))).toEqual([]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   test("a role that comes to nothing is 409 no_model; a bad slot is 400", async () => {

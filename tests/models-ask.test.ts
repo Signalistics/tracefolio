@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ask, discover, refreshModels, saveThenDiscover, testRole, TIMEOUTS, type AskMessage } from "../src/domain/models/ask";
 import type { ApiStyle } from "../src/domain/models/catalog";
+import { ClientGoneError } from "../src/domain/clientgone";
 import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
 import { addInstanceProvider, addPersonalKey, providersFor, setDiscovered } from "../src/domain/models/providers";
 import { setChoice, type Level } from "../src/domain/models/roles";
@@ -367,7 +368,7 @@ describe("a provider error that repeats the key (RF3)", () => {
 });
 
 describe("cancelling", () => {
-  test("the caller's signal stops the stream and its abort comes back, not a provider error", async () => {
+  test("the caller's signal stops the stream and comes back as ClientGoneError, not a provider error", async () => {
     fake.setMode("drip");
     const cancel = new AbortController();
     const seen: string[] = [];
@@ -382,7 +383,7 @@ describe("cancelling", () => {
       },
     });
     const err = await work.then(() => null, (e: unknown) => e);
-    expect(err).toBe(cancel.signal.reason);
+    expect(err).toBeInstanceOf(ClientGoneError);
     expect(err).not.toBeInstanceOf(ModelError);
     expect(seen).toEqual(["Hel"]);
     expect(Date.now() - started).toBeLessThan(2000);
@@ -406,8 +407,13 @@ describe("cancelling", () => {
       const cancel = new AbortController();
       const pending = work(cancel.signal).then(() => null, (e: unknown) => e);
       setTimeout(() => cancel.abort(), 50);
-      expect(await pending).toBe(cancel.signal.reason);
+      expect(await pending).toBeInstanceOf(ClientGoneError);
     }
+  });
+
+  test("a signal aborted before the call is ClientGoneError too", async () => {
+    const err = await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello, signal: AbortSignal.abort() }).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(ClientGoneError);
   });
 
   test("an error thrown by onText comes back as it is", async () => {

@@ -5,6 +5,7 @@
 // in clients/.
 import type { Database } from "bun:sqlite";
 import type { Config } from "../../config";
+import { ClientGoneError } from "../clientgone";
 import type { ApiStyle } from "./catalog";
 import * as anthropic from "./clients/anthropic";
 import * as openaiChat from "./clients/openai-chat";
@@ -94,7 +95,7 @@ function excerpt(text: string, key: string | null): string {
 }
 
 // Runs one exchange with a provider under its time limit and the caller's signal. A caller's abort comes
-// back as the caller's abort reason. A provider's failure (clients/wire.ts says what counts: the network
+// back as ClientGoneError: nobody is waiting for the answer. A provider's failure (clients/wire.ts says what counts: the network
 // refusing, a non-2xx answer, an answer of the wrong shape) is provider_timeout when the limit ran out,
 // else provider_error with the provider's words, key redacted. Anything else is ours and comes back as
 // it is.
@@ -104,7 +105,7 @@ async function exchange<T>(provider: Provider, key: string | null, ms: number, c
     return await work(caller === undefined ? timeout : AbortSignal.any([timeout, caller]));
   } catch (err) {
     if (err instanceof CallerFault) throw err.error;
-    if (caller?.aborted) throw caller.reason;
+    if (caller?.aborted) throw new ClientGoneError();
     if (!(err instanceof ProviderFailure)) throw err;
     if (timeout.aborted) throw new ModelError("provider_timeout", `${provider.name} did not answer within ${ms / 1000} s`);
     throw new ModelError("provider_error", `${provider.name}: ${excerpt(err.message, key)}`);

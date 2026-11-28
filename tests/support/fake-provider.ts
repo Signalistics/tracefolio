@@ -72,8 +72,14 @@ const ODD_LIST = [{ id: "model-one" }, { id: "x".repeat(300) }, {}, null, { id: 
 const MODEL_PATHS = new Set(["/models", "/v1/models"]);
 const PIECE = 7; // bytes per chunk of a stream
 
+// How many requests the client gave up on while this provider was still answering them.
+let hungUp = 0;
+
 // Resolves when the client goes away, so nothing is left waiting once a test is done with it.
-const gone = (req: Request) => new Promise<void>((done) => req.signal.addEventListener("abort", () => done(), { once: true }));
+const gone = (req: Request) => new Promise<void>((done) => req.signal.addEventListener("abort", () => {
+  hungUp++;
+  done();
+}, { once: true }));
 
 function stream(req: Request, events: string[], hang: boolean): Response {
   const text = events.join("");
@@ -132,12 +138,14 @@ export function fakeProvider() {
   return {
     url: `http://127.0.0.1:${server.port}`,
     requests,
+    hungUp: () => hungUp,
     setMode(next: FakeMode) {
       mode = next;
     },
     reset() {
       requests.length = 0;
       mode = "normal";
+      hungUp = 0;
     },
     stop: () => server.stop(true),
   };
