@@ -163,8 +163,12 @@ export function addInstanceProvider(
   return toProvider(instanceRow(db, id));
 }
 
+const serverOf = (baseUrl: string): string => new URL(baseUrl).origin;
+
 // A field left out stays as it is; `key: null` removes the key. The models found at an old address or
-// under an old style say nothing about the new one, so changing either clears them.
+// under an old style say nothing about the new one, so changing either clears them. A saved key was
+// given for the server it was saved with: an address on another server (scheme, host or port) takes
+// the key again or its removal, or the next request would hand the old server's key to the new one.
 export function updateInstanceProvider(
   db: Database,
   cfg: Secret,
@@ -176,6 +180,9 @@ export function updateInstanceProvider(
   const baseUrl = patch.baseUrl === undefined ? row.base_url : checkedBaseUrl(patch.baseUrl);
   const api = patch.api === undefined ? row.api : checkedApi(patch.api);
   const manual = patch.manualModels === undefined ? row.manual_models : JSON.stringify(checkedModels(patch.manualModels));
+  if (row.key_enc !== null && patch.key === undefined && serverOf(baseUrl) !== serverOf(row.base_url)) {
+    throw new ModelError("bad_request", "the address is on another server: enter the key again for it, or remove the key");
+  }
   let keyEnc = row.key_enc;
   let keyLast4 = row.key_last4;
   if (patch.key === null) {

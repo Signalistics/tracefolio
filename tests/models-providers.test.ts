@@ -189,6 +189,31 @@ describe("instance providers", () => {
     expect(moved).toMatchObject({ baseUrl: "http://192.168.50.11:4000", models: [], discoveredAt: null }); // test address
   });
 
+  test("a saved key never follows the provider to another server: that move takes the key again, or its removal", () => {
+    const p = addInstanceProvider(db, cfg, { ...input, key: KEY });
+    const stored = () => providersFor(db, "alice")[0]!;
+    for (const elsewhere of [
+      "http://192.168.50.11:4000/v1", // test address: another host
+      "http://192.168.50.10:4001/v1", // test address: another port
+      "https://192.168.50.10:4000/v1", // test address: another scheme
+    ]) {
+      refused(() => updateInstanceProvider(db, cfg, p.id, { baseUrl: elsewhere }));
+      refused(() => updateInstanceProvider(db, cfg, p.id, { baseUrl: elsewhere, name: "renamed" }));
+    }
+    expect(stored()).toMatchObject({ name: "gpu-box", baseUrl: "http://192.168.50.10:4000/v1", keyLast4: "WXYZ" }); // test address
+    expect(providerKey(db, cfg, p.id)).toBe(KEY);
+
+    // Another path on the same server is the same server: the key stays.
+    expect(updateInstanceProvider(db, cfg, p.id, { baseUrl: "http://192.168.50.10:4000/v2" })).toMatchObject({ baseUrl: "http://192.168.50.10:4000/v2", keyLast4: "WXYZ" }); // test address
+    expect(providerKey(db, cfg, p.id)).toBe(KEY);
+
+    const newKey = "another-key-123456";
+    expect(updateInstanceProvider(db, cfg, p.id, { baseUrl: "http://192.168.50.11:4000/v1", key: newKey }).keyLast4).toBe("3456"); // test address
+    expect(providerKey(db, cfg, p.id)).toBe(newKey);
+    expect(updateInstanceProvider(db, cfg, p.id, { baseUrl: "http://192.168.50.12:4000/v1", key: null })).toMatchObject({ hasKey: false }); // test address
+    expect(providerKey(db, cfg, p.id)).toBeNull();
+  });
+
   test("an update of nothing, or of a provider that is not there, is refused", () => {
     const p = addInstanceProvider(db, cfg, input);
     refused(() => updateInstanceProvider(db, cfg, p.id, { baseUrl: "ftp://x" }));
