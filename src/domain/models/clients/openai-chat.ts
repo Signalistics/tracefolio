@@ -1,15 +1,11 @@
 // Domain rule: the OpenAI Chat Completions style. POST <base>/chat/completions, the key as a bearer
-// token, the level as reasoning_effort (left out for off and none), images as data URLs. Model list:
-// GET <base>/models. The Responses style shares the key header, the level rule, data URLs and the model
-// list with this one, and takes them from here.
-import type { Level } from "../roles";
+// token, the level as reasoning_effort (left out when none is set), images as data URLs. Model list:
+// GET <base>/models. The Responses style shares the key header, data URLs and the model list with this
+// one, and takes them from here.
 import { cutOff, DONE, events } from "./sse";
 import { call, listedModels, ProviderFailure, readJson, type AskMessage, type ListRequest, type SendRequest } from "./wire";
 
 export const bearer = (key: string | null): Record<string, string> => (key === null ? {} : { authorization: `Bearer ${key}` });
-
-// The effort to ask for: none when the level is off or not set (the provider's own default).
-export const effortOf = (level: Level | null): Exclude<Level, "off"> | null => (level === null || level === "off" ? null : level);
 
 export const dataUrl = (image: NonNullable<AskMessage["images"]>[number]): string => `data:${image.mediaType};base64,${image.base64}`;
 
@@ -22,12 +18,11 @@ type Chunk = { choices?: { delta?: { content?: unknown }; finish_reason?: unknow
 type Answer = { choices?: { message?: { content?: unknown } }[] };
 
 export async function* send(req: SendRequest): AsyncIterable<string> {
-  const effort = effortOf(req.level);
   const body = {
     model: req.model,
     messages: req.messages.map((m) => ({ role: m.role, content: content(m) })),
     stream: req.stream,
-    ...(effort === null ? {} : { reasoning_effort: effort }),
+    ...(req.level === null ? {} : { reasoning_effort: req.level }),
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/chat/completions`, method: "POST", headers: bearer(req.key), body });
   if (!req.stream) {

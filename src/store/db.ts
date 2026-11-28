@@ -59,7 +59,7 @@ const MIGRATIONS: string[] = [
   CREATE TABLE model_roles (owner TEXT NOT NULL, role TEXT NOT NULL
       CHECK (role IN ('default','smol','think','vision','comments','current')),
     provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE, model TEXT NOT NULL,
-    level TEXT CHECK (level IN ('off','low','medium','high')), PRIMARY KEY (owner, role));`,
+    level TEXT CHECK (level IN ('low','medium','high')), PRIMARY KEY (owner, role));`,
 ];
 
 const BUSY_MS = 5000;

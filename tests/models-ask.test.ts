@@ -145,40 +145,61 @@ describe("what each style sends", () => {
     expect(fake.requests.at(-1)!.headers.authorization).toBeUndefined();
   });
 
-  test("Anthropic levels: thinking budget and max_tokens; off and none send no thinking", async () => {
-    const expected: [Level | null, unknown, number][] = [
-      ["high", { type: "enabled", budget_tokens: 24576 }, 32768],
-      ["medium", { type: "enabled", budget_tokens: 8192 }, 16384],
-      ["low", { type: "enabled", budget_tokens: 2048 }, 10240],
-      ["off", undefined, 8192],
-      [null, undefined, 8192],
-    ];
-    for (const [level, thinking, maxTokens] of expected) {
+  test("Anthropic, a level: adaptive thinking, the level as output_config.effort, max_tokens 32768", async () => {
+    for (const level of ["low", "medium", "high"] as const) {
       await ask(db, cfg, "alice", { choice: choice("anthropic", level), messages: hello });
-      expect(lastBody().thinking).toEqual(thinking);
-      expect(lastBody().max_tokens).toBe(maxTokens);
+      expect(lastBody()).toEqual({
+        model: "the-model",
+        messages: [{ role: "user", content: "Say hello" }],
+        stream: false,
+        max_tokens: 32768,
+        thinking: { type: "adaptive" },
+        output_config: { effort: level },
+      });
     }
   });
 
-  test("Chat levels: reasoning_effort is the level; off and none leave it out", async () => {
+  test("Anthropic, no level: neither thinking nor output_config, max_tokens 8192", async () => {
+    await ask(db, cfg, "alice", { choice: choice("anthropic", null), messages: hello });
+    expect(lastBody()).toEqual({ model: "the-model", messages: [{ role: "user", content: "Say hello" }], stream: false, max_tokens: 8192 });
+  });
+
+  test("Chat levels: reasoning_effort is the level; none leaves it out", async () => {
     for (const level of ["low", "medium", "high"] as const) {
       await ask(db, cfg, "alice", { choice: choice("openai-chat", level), messages: hello });
       expect(lastBody().reasoning_effort).toBe(level);
     }
-    for (const level of ["off", null] as const) {
-      await ask(db, cfg, "alice", { choice: choice("openai-chat", level), messages: hello });
-      expect("reasoning_effort" in lastBody()).toBe(false);
-    }
+    await ask(db, cfg, "alice", { choice: choice("openai-chat", null), messages: hello });
+    expect("reasoning_effort" in lastBody()).toBe(false);
   });
 
-  test("Responses levels: reasoning.effort is the level; off and none leave it out", async () => {
+  test("Responses levels: reasoning.effort is the level; none leaves it out", async () => {
     await ask(db, cfg, "alice", { choice: choice("openai-responses", "medium"), messages: hello });
     expect(lastBody().reasoning).toEqual({ effort: "medium" });
     expect(lastBody().store).toBe(false);
-    for (const level of ["off", null] as const) {
-      await ask(db, cfg, "alice", { choice: choice("openai-responses", level), messages: hello });
-      expect("reasoning" in lastBody()).toBe(false);
+    await ask(db, cfg, "alice", { choice: choice("openai-responses", null), messages: hello });
+    expect("reasoning" in lastBody()).toBe(false);
+  });
+
+  test("no request on any style, at any level, carries off, budget_tokens or enabled", async () => {
+    for (const api of STYLES) {
+      for (const level of [null, "low", "medium", "high"] as const) {
+        await ask(db, cfg, "alice", { choice: choice(api, level), messages: hello });
+        await ask(db, cfg, "alice", { choice: choice(api, level), messages: hello, onText: () => {} });
+      }
     }
+    expect(fake.requests).toHaveLength(STYLES.length * 8);
+    for (const req of fake.requests) {
+      const body = JSON.stringify(req.body);
+      expect(body).not.toContain('"off"');
+      expect(body).not.toContain("budget_tokens");
+      expect(body).not.toContain('"enabled"');
+    }
+  });
+
+  test("off is not a level", async () => {
+    await refused(ask(db, cfg, "alice", { choice: choice("anthropic", "off" as Level), messages: hello }), "bad_request");
+    expect(fake.requests).toEqual([]);
   });
 
   const withImage: AskMessage[] = [
@@ -418,7 +439,7 @@ describe("whose model and whose key", () => {
     const req = fake.requests.at(-1)!;
     expect(meantFor).toEqual(["api.anthropic.com"]);
     expect(req.headers["x-api-key"]).toBe(ALICE_KEY);
-    expect(req.body).toMatchObject({ model: "alice-thinker", thinking: { budget_tokens: 24576 } });
+    expect(req.body).toMatchObject({ model: "alice-thinker", thinking: { type: "adaptive" }, output_config: { effort: "high" } });
   });
 
   test("a choice naming another person's provider, or none that exists, is forbidden alike and sends nothing", async () => {

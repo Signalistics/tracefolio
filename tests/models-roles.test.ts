@@ -44,7 +44,7 @@ const refused = (fn: () => unknown, code: ModelErrorCode) => {
   }
   throw new Error("expected a ModelError");
 };
-const pick = (providerId: string, model: string, level: "off" | "low" | "medium" | "high" | null = null) => ({ providerId, model, level });
+const pick = (providerId: string, model: string, level: "low" | "medium" | "high" | null = null) => ({ providerId, model, level });
 const rowCount = () => (db.query("SELECT COUNT(*) AS n FROM model_roles").get() as { n: number }).n;
 
 describe("the fallback order", () => {
@@ -231,7 +231,7 @@ describe("the text form", () => {
     expect(parseChoice("lan/qwen/qwen3:32b:high")).toEqual({ providerName: "lan", model: "qwen/qwen3:32b", level: "high" });
     expect(parseChoice("lan/m:q4")).toEqual({ providerName: "lan", model: "m:q4", level: null });
     expect(parseChoice("lan/m")).toEqual({ providerName: "lan", model: "m", level: null });
-    expect(parseChoice("lan/m:off")).toEqual({ providerName: "lan", model: "m", level: "off" });
+    expect(parseChoice("lan/m:off")).toEqual({ providerName: "lan", model: "m:off", level: null }); // off is not a level: part of the id
     expect(parseChoice("lan/high:low")).toEqual({ providerName: "lan", model: "high", level: "low" });
   });
 
@@ -241,7 +241,7 @@ describe("the text form", () => {
   });
 
   test("formatChoice is the inverse of parseChoice", () => {
-    for (const text of ["lan/qwen/qwen3:32b:high", "lan/m:q4", "cloud/m"]) expect(formatChoice(parseChoice(text))).toBe(text);
+    for (const text of ["lan/qwen/qwen3:32b:high", "lan/m:q4", "cloud/m", "lan/m:off"]) expect(formatChoice(parseChoice(text))).toBe(text);
   });
 
   test("choiceFromText finds the instance provider by name", () => {

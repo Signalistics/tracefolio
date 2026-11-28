@@ -1,23 +1,23 @@
 // Domain rule: the Anthropic Messages style. POST <base>/v1/messages with x-api-key and
 // anthropic-version, system messages apart from the conversation, images as a base64 source. A level
-// turns on extended thinking with its budget (off and none send none), and max_tokens leaves room for
-// the answer after it. The answer is the text blocks; thinking blocks are never the answer.
+// turns on adaptive thinking with the level as its effort, and max_tokens leaves room for the thinking
+// and the answer; no level sends neither (the model's own). The answer is the text blocks; thinking
+// blocks are never the answer.
 // Model list: GET <base>/v1/models.
 import type { Level } from "../roles";
 import { cutOff, events } from "./sse";
 import { call, listedModels, ProviderFailure, readJson, type AskMessage, type ListRequest, type SendRequest } from "./wire";
 
 const VERSION = "2023-06-01";
-const BUDGETS = { low: 2048, medium: 8192, high: 24576 } as const;
-const ANSWER_TOKENS = 8192; // room for the answer itself, thinking or not
+const ANSWER_TOKENS = 8192; // room for the answer when the model does not think
+const THINKING_TOKENS = 32768; // room for the thinking and the answer after it
 const MAX_LISTED = 1000; // the list comes in pages of 20 unless asked for more; 1000 is its largest page
 
 const headers = (key: string | null): Record<string, string> => ({ "anthropic-version": VERSION, ...(key === null ? {} : { "x-api-key": key }) });
 
 function thinking(level: Level | null) {
-  if (level === null || level === "off") return { max_tokens: ANSWER_TOKENS };
-  const budget = BUDGETS[level];
-  return { max_tokens: budget + ANSWER_TOKENS, thinking: { type: "enabled", budget_tokens: budget } };
+  if (level === null) return { max_tokens: ANSWER_TOKENS };
+  return { max_tokens: THINKING_TOKENS, thinking: { type: "adaptive" }, output_config: { effort: level } };
 }
 
 // Images before the text that asks about them, as Anthropic advises.

@@ -12,7 +12,7 @@ const SLOT_LABELS = {
   default: "Default", smol: "Quick (smol)", think: "Thinking", vision: "Vision", comments: "Comments",
   current: "Current (the picker in the top bar)",
 };
-const LEVEL_LABELS = { off: "Thinking off", low: "Thinking low", medium: "Thinking medium", high: "Thinking high" };
+const LEVEL_LABELS = { low: "Thinking low", medium: "Thinking medium", high: "Thinking high" };
 const STYLE_LABELS = { "openai-chat": "OpenAI Chat Completions", "openai-responses": "OpenAI Responses", anthropic: "Anthropic Messages" };
 const FROM_LABELS = {
   you: "your choice", admin: "from the admin's defaults", "your-default": "from your default", "admin-default": "from the admin's defaults",

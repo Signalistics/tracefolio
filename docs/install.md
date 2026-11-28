@@ -309,8 +309,11 @@ A role is a kind of work. Each one can be given a provider, a model and a thinki
 | `comments` | work on comments |
 | `current` | the model picked in the picker (personal only) |
 
-The level is `off`, `low`, `medium` or `high`, or none, which leaves it to the provider. It
-decides how much the model reasons before it answers, for the providers that support that.
+The level is `low`, `medium` or `high`, or none, which leaves it to the provider. It decides how
+much the model reasons before it answers. A level is sent the way each API style takes it
+(`reasoning_effort` for `openai-chat`, `reasoning.effort` for `openai-responses`, adaptive thinking
+with that effort for `anthropic`), and a model that does not take it answers with the provider's
+error: for that model, leave the level unset.
 
 Each person sets their own roles on the Models page. The picker in the gallery's header and the
 viewer's top bar sets `current`; it shows only when there is a model to pick. An admin sets
@@ -321,8 +324,8 @@ for example:
 folio-admin models default-role think local/my-model:high
 ```
 
-A model id may itself hold `/` and `:`; only a trailing `:off`, `:low`, `:medium` or `:high` counts
-as the level. A default can name only the instance's providers, never anyone's personal key. The
+A model id may itself hold `/` and `:`; only a trailing `:low`, `:medium` or `:high` counts as the
+level, and any other ending is part of the model id. A default can name only the instance's providers, never anyone's personal key. The
 model need not be in the provider's list.
 
 For a role, TraceFolio uses the first of these that is set:

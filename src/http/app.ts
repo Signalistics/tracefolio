@@ -527,7 +527,7 @@ export function appHandler(
 
   // A choice of provider, model and level, or null to clear the role.
   const readChoice = async (req: Request): Promise<ModelChoice | null> => {
-    const usage = 'send {"providerId": "...", "model": "...", "level": "off" | "low" | "medium" | "high" | null}, or null to clear';
+    const usage = 'send {"providerId": "...", "model": "...", "level": "low" | "medium" | "high" | null}, or null to clear';
     const body = await readJson(req, SIGNIN_JSON_BYTES);
     if (body === null) return null;
     const { providerId, model, level } = fieldsOf(body, ["providerId", "model", "level"], usage);

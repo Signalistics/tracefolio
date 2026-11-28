@@ -301,7 +301,8 @@ describe("removing a provider", () => {
     const p = addInstanceProvider(db, cfg, { name: "gone", baseUrl: "http://10.0.0.2:4000", api: "openai-chat" }); // test address
     const put = (role: string, level: string | null) =>
       db.prepare("INSERT INTO model_roles (owner, role, provider_id, model, level) VALUES ('alice', ?, ?, 'm', ?)").run(role, p.id, level);
-    expect(() => put("current", "off")).not.toThrow();
+    expect(() => put("current", "high")).not.toThrow();
+    expect(() => put("smol", "off")).toThrow(); // off is not a level
     expect(() => put("boss", null)).toThrow();
     expect(() => put("default", "extreme")).toThrow();
   });

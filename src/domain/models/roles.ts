@@ -13,7 +13,7 @@ import { checkedModelId, instanceProviderByName, instanceProviders, providersFor
 export const ROLES = ["default", "smol", "think", "vision", "comments"] as const;
 export type RoleName = (typeof ROLES)[number];
 export type Slot = RoleName | "current";
-export const LEVELS = ["off", "low", "medium", "high"] as const;
+export const LEVELS = ["low", "medium", "high"] as const; // or none: the provider's own
 export type Level = (typeof LEVELS)[number];
 
 export type ModelChoice = { providerId: string; model: string; level: Level | null };
@@ -49,7 +49,8 @@ export function checkedChoice(choice: ModelChoice): ModelChoice {
 }
 
 // provider/model[:level]. The first "/" ends the provider (a provider name never holds one); a model id
-// may hold "/" and ":", so only a trailing :off|low|medium|high counts as the level.
+// may hold "/" and ":", so only a trailing :low|medium|high counts as the level; any other suffix is
+// part of the model id.
 export function parseChoice(text: string): { providerName: string; model: string; level: Level | null } {
   if (typeof text !== "string") throw new ModelError("bad_request", "a choice is written provider/model or provider/model:level");
   const slash = text.indexOf("/");

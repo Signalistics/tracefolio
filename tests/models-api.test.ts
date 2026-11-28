@@ -71,7 +71,7 @@ describe("what a person sees", () => {
 
   test("the view names the thinking levels and the API styles, so a page offers only those", async () => {
     const bob = await view("bob");
-    expect(bob.levels).toEqual(["off", "low", "medium", "high"]);
+    expect(bob.levels).toEqual(["low", "medium", "high"]);
     expect(bob.apiStyles).toEqual(["openai-chat", "openai-responses", "anthropic"]);
   });
 
@@ -224,6 +224,7 @@ describe("a role names a provider the person may use (RF4)", () => {
     for (const [slot, body] of [
       ["nothing", { providerId: provider.id, model: "m", level: null }],
       ["think", { providerId: provider.id, model: "m", level: "extreme" }],
+      ["think", { providerId: provider.id, model: "m", level: "off" }],
       ["think", { providerId: provider.id, model: "has space", level: null }],
       ["think", { providerId: provider.id, model: "m", level: null, extra: 1 }],
       ["think", { model: "m", level: null }],
