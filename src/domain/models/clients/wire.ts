@@ -49,18 +49,19 @@ export async function bodyText(res: Response): Promise<string> {
   }
 }
 
-// The start of a body that is only going into an error message; the rest is never read.
-export async function bodyExcerpt(res: Response): Promise<string> {
-  if (res.body === null) return "";
+// The start of a body: at least `atLeast` bytes of it when it has that many, and whether that was all
+// of it. When it was not, the rest is never read and the request is dropped.
+async function bodyStart(res: Response, atLeast: number): Promise<{ bytes: Buffer; whole: boolean }> {
+  if (res.body === null) return { bytes: Buffer.alloc(0), whole: true };
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
   let size = 0;
-  let ended = false;
+  let whole = false;
   try {
-    while (size < EXCERPT_BYTES) {
+    while (size < atLeast) {
       const next = await reader.read();
       if (next.done) {
-        ended = true;
+        whole = true;
         break;
       }
       parts.push(next.value);
@@ -69,8 +70,14 @@ export async function bodyExcerpt(res: Response): Promise<string> {
   } catch (err) {
     throw connectionFailed(err);
   }
-  if (!ended) await reader.cancel();
-  return new TextDecoder().decode(Buffer.concat(parts).subarray(0, EXCERPT_BYTES));
+  if (!whole) await reader.cancel();
+  return { bytes: Buffer.concat(parts), whole };
+}
+
+// The start of a body that is only going into an error message; the rest is never read.
+export async function bodyExcerpt(res: Response): Promise<string> {
+  const { bytes } = await bodyStart(res, EXCERPT_BYTES);
+  return new TextDecoder().decode(bytes.subarray(0, EXCERPT_BYTES));
 }
 
 export async function call(req: {
