@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { NAME } from "../tokens";
 import { ModelError } from "./errors";
-import { instanceProviders, providersFor, type Provider } from "./providers";
+import { instanceProviders, providersFor, usableProvider, type Provider } from "./providers";
 
 export const ROLES = ["default", "smol", "think", "vision", "comments"] as const;
 export type RoleName = (typeof ROLES)[number];
@@ -48,7 +48,7 @@ function checkedModel(model: unknown): string {
   return model;
 }
 
-function checkedChoice(choice: ModelChoice): ModelChoice {
+export function checkedChoice(choice: ModelChoice): ModelChoice {
   if (typeof choice !== "object" || choice === null || typeof choice.providerId !== "string" || choice.providerId === "") {
     throw new ModelError("bad_request", "a choice needs a provider");
   }
@@ -98,15 +98,12 @@ function write(db: Database, owner: string, slot: string, choice: ModelChoice | 
   ).run(owner, slot, choice.providerId, choice.model, choice.level);
 }
 
-// A provider that is not the person's to use is "forbidden", whether it belongs to someone else or does
-// not exist: the answer never says whether another person's key is there.
+// The provider must be one the person may use (usableProvider says which, and how a refusal reads).
 export function setChoice(db: Database, person: string, slot: Slot, choice: ModelChoice | null): void {
   checkedPerson(person);
   checkedSlot(slot);
   const checked = choice === null ? null : checkedChoice(choice);
-  if (checked !== null && !providersFor(db, person).some((p) => p.id === checked.providerId)) {
-    throw new ModelError("forbidden", "that provider is not yours to use");
-  }
+  if (checked !== null) usableProvider(db, person, checked.providerId);
   write(db, person, slot, checked);
 }
 

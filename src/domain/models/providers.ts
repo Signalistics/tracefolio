@@ -207,6 +207,22 @@ export function providersFor(db: Database, person: string): Provider[] {
   return rows.map(toProvider);
 }
 
+// A provider the person may use: the instance's or their own. Anything else is "forbidden", whether it
+// belongs to someone else or does not exist: the answer never says whether another person's key is there.
+export function usableProvider(db: Database, person: string, id: string): Provider {
+  const provider = providersFor(db, person).find((p) => p.id === id);
+  if (provider === undefined) throw new ModelError("forbidden", "that provider is not yours to use");
+  return provider;
+}
+
+// Any provider by id, whoever owns it: for the work that is not done for a person (refreshing a model
+// list). Who may ask for that is the caller's check.
+export function providerById(db: Database, id: string): Provider {
+  const row = rowOf(db, id);
+  if (row === null) throw new ModelError("not_found", "no such provider");
+  return toProvider(row);
+}
+
 export function instanceProviders(db: Database): Provider[] {
   return (db.query(`SELECT ${COLUMNS} FROM model_providers WHERE owner IS NULL ORDER BY rowid`).all() as Row[]).map(toProvider);
 }

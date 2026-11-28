@@ -1,0 +1,146 @@
+// Domain rule: talking to model providers. The one place that sends a prompt, or a request for the model
+// list, to a provider: it picks the provider (a person's role, or a choice the person may use), unseals
+// the key, holds the request to its time limit and the caller's signal, and turns anything that went
+// wrong into a ModelError that names the provider and never holds the key. The API styles themselves are
+// in clients/.
+import type { Database } from "bun:sqlite";
+import type { Config } from "../../config";
+import type { ApiStyle } from "./catalog";
+import * as anthropic from "./clients/anthropic";
+import * as openaiChat from "./clients/openai-chat";
+import * as openaiResponses from "./clients/openai-responses";
+import type { Client } from "./clients/sse";
+import { ModelError } from "./errors";
+import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
+import { checkedChoice, resolve, type Level, type ModelChoice, type Slot } from "./roles";
+
+export type AskImage = { mediaType: string; base64: string };
+export type AskMessage = { role: "user" | "assistant" | "system"; text: string; images?: AskImage[] };
+export type AskInput = {
+  slot?: Slot;
+  choice?: ModelChoice;
+  messages: AskMessage[];
+  onText?: (whole: string, delta: string) => void; // given: the answer is streamed and each piece passed on
+  signal?: AbortSignal;
+};
+export type Answer = { text: string; provider: string; model: string; level: Level | null };
+
+// Mutable so tests can shorten them.
+export const TIMEOUTS = { discoveryMs: 15_000, testMs: 15_000, askMs: 300_000 };
+
+const CLIENTS: Record<ApiStyle, Client> = { "openai-chat": openaiChat, "openai-responses": openaiResponses, anthropic };
+const ROLES = ["user", "assistant", "system"] as const;
+const IMAGE_TYPE = /^image\/[a-z0-9.+-]+$/;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const EXCERPT = 500; // characters of a provider's own words kept in an error message
+const REDACTED = "[redacted]";
+const TEST_PROMPT = "Reply with the single word: ready";
+
+// An error thrown by the caller's own onText, carried past the provider-error handling unchanged.
+class CallerFault {
+  constructor(readonly error: unknown) {}
+}
+
+function checkedMessages(messages: unknown): AskMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) throw new ModelError("bad_request", "ask needs at least one message");
+  for (const m of messages as AskMessage[]) {
+    if (typeof m !== "object" || m === null || !ROLES.includes(m.role) || typeof m.text !== "string") {
+      throw new ModelError("bad_request", `a message is a role (${ROLES.join(", ")}) and its text`);
+    }
+    if (m.images === undefined) continue;
+    if (m.role !== "user" || !Array.isArray(m.images)) throw new ModelError("bad_request", "only a user message can carry images");
+    for (const image of m.images) {
+      if (typeof image?.mediaType !== "string" || !IMAGE_TYPE.test(image.mediaType) || typeof image.base64 !== "string" || !BASE64.test(image.base64)) {
+        throw new ModelError("bad_request", "an image is an image/* media type and its bytes in base64");
+      }
+    }
+  }
+  return messages as AskMessage[];
+}
+
+function target(db: Database, person: string, input: AskInput): { provider: Provider; choice: ModelChoice } {
+  if ((input.slot === undefined) === (input.choice === undefined)) throw new ModelError("bad_request", "ask needs a role or a choice, one of the two");
+  if (input.slot !== undefined) {
+    const { provider, choice } = resolve(db, person, input.slot);
+    return { provider, choice };
+  }
+  const choice = checkedChoice(input.choice!);
+  return { provider: usableProvider(db, person, choice.providerId), choice };
+}
+
+// The key, in every form a provider might echo it back in, taken out of its words.
+function redact(text: string, key: string | null): string {
+  if (key === null) return text;
+  const forms = new Set([key, JSON.stringify(key).slice(1, -1), key.replaceAll("/", "\\/"), encodeURIComponent(key)]);
+  let out = text;
+  for (const form of forms) out = out.replaceAll(form, REDACTED);
+  return out;
+}
+
+// Redacted first, then cut short, so a cut never leaves part of a key behind.
+function excerpt(text: string, key: string | null): string {
+  const clean = redact(text, key);
+  return clean.length > EXCERPT ? `${clean.slice(0, EXCERPT)}...` : clean;
+}
+
+// Runs one exchange with a provider under its time limit and the caller's signal. A caller's abort comes
+// back as the caller's abort reason; the limit running out is provider_timeout; anything else the
+// exchange throws (no connection, a redirect, an HTTP error, an answer that cannot be read) is
+// provider_error with the provider's words, key redacted.
+async function exchange<T>(provider: Provider, key: string | null, ms: number, caller: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const timeout = AbortSignal.timeout(ms);
+  try {
+    return await work(caller === undefined ? timeout : AbortSignal.any([timeout, caller]));
+  } catch (err) {
+    if (err instanceof CallerFault) throw err.error;
+    if (caller?.aborted) throw caller.reason;
+    if (err instanceof ModelError) throw err;
+    if (timeout.aborted) throw new ModelError("provider_timeout", `${provider.name} did not answer within ${ms / 1000} s`);
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new ModelError("provider_error", `${provider.name}: ${excerpt(detail, key)}`);
+  }
+}
+
+async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: string, input: AskInput, fetchImpl: typeof fetch, ms: number): Promise<Answer> {
+  const messages = checkedMessages(input.messages);
+  const { provider, choice } = target(db, person, input);
+  const key = providerKey(db, cfg, provider.id);
+  const { onText } = input;
+  const text = await exchange(provider, key, ms, input.signal, async (signal) => {
+    let whole = "";
+    const req = { baseUrl: provider.baseUrl, key, model: choice.model, level: choice.level, messages, stream: onText !== undefined, signal, fetchImpl };
+    for await (const delta of CLIENTS[provider.api].send(req)) {
+      whole += delta;
+      try {
+        onText?.(whole, delta);
+      } catch (err) {
+        throw new CallerFault(err);
+      }
+    }
+    return whole;
+  });
+  return { text, provider: provider.name, model: choice.model, level: choice.level };
+}
+
+// Asks the person's model (by role, or a choice of a provider they may use) and returns the answer;
+// reasoning and thinking text never come back.
+export function ask(db: Database, cfg: Pick<Config, "modelSecret">, person: string, input: AskInput, fetchImpl: typeof fetch = fetch): Promise<Answer> {
+  return run(db, cfg, person, input, fetchImpl, TIMEOUTS.askMs);
+}
+
+// Asks the provider which models it has and stores the list; when that fails, nothing is stored. Not done
+// for a person: the caller decides who may refresh which provider's list.
+export async function discover(db: Database, cfg: Pick<Config, "modelSecret">, providerId: string, fetchImpl: typeof fetch = fetch): Promise<string[]> {
+  const provider = providerById(db, providerId);
+  const key = providerKey(db, cfg, provider.id);
+  const models = await exchange(provider, key, TIMEOUTS.discoveryMs, undefined, (signal) =>
+    CLIENTS[provider.api].models({ baseUrl: provider.baseUrl, key, signal, fetchImpl }));
+  setDiscovered(db, provider.id, models, new Date());
+  return models;
+}
+
+// One short question to the model a role comes to, to show the role works.
+export async function testRole(db: Database, cfg: Pick<Config, "modelSecret">, person: string, slot: Slot, fetchImpl: typeof fetch = fetch): Promise<{ text: string; model: string }> {
+  const answer = await run(db, cfg, person, { slot, messages: [{ role: "user", text: TEST_PROMPT }] }, fetchImpl, TIMEOUTS.testMs);
+  return { text: answer.text, model: answer.model };
+}

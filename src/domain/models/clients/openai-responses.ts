@@ -1,0 +1,48 @@
+// Domain rule: the OpenAI Responses style. POST <base>/responses with the messages as input items, the
+// level as reasoning.effort, images as input_image. The answer is the output_text parts of its message
+// items; reasoning items are never the answer. Key header, level rule, data URLs and the model list are
+// the Chat style's (openai-chat.ts).
+import type { AskMessage } from "../ask";
+import { bearer, dataUrl, effortOf } from "./openai-chat";
+import { call, events, ProviderFailure, readJson, type SendRequest } from "./sse";
+
+export { models } from "./openai-chat";
+
+function content(m: AskMessage) {
+  if (m.images === undefined || m.images.length === 0) return m.text;
+  return [{ type: "input_text", text: m.text }, ...m.images.map((i) => ({ type: "input_image", image_url: dataUrl(i) }))];
+}
+
+type Event = { type?: unknown; delta?: unknown; message?: unknown; response?: { error?: unknown } };
+type Answer = { output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[] };
+
+function textOf(answer: Answer): string {
+  if (!Array.isArray(answer?.output)) throw new ProviderFailure(`answered without output: ${JSON.stringify(answer)}`);
+  return answer.output
+    .filter((item) => item.type === "message" && Array.isArray(item.content))
+    .flatMap((item) => item.content!)
+    .filter((part) => part.type === "output_text" && typeof part.text === "string")
+    .map((part) => part.text as string)
+    .join("");
+}
+
+export async function* send(req: SendRequest): AsyncIterable<string> {
+  const effort = effortOf(req.level);
+  const body = {
+    model: req.model,
+    input: req.messages.map((m) => ({ role: m.role, content: content(m) })),
+    stream: req.stream,
+    ...(effort === null ? {} : { reasoning: { effort } }),
+  };
+  const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/responses`, method: "POST", headers: bearer(req.key), body });
+  if (!req.stream) {
+    yield textOf((await readJson(res)) as Answer);
+    return;
+  }
+  for await (const data of events(res)) {
+    const event = data as Event;
+    if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event)}`);
+    if (event?.type === "response.failed") throw new ProviderFailure(`failed: ${JSON.stringify(event.response?.error ?? event)}`);
+    if (event?.type === "response.output_text.delta" && typeof event.delta === "string" && event.delta !== "") yield event.delta;
+  }
+}

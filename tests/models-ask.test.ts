@@ -1,0 +1,381 @@
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ask, discover, testRole, TIMEOUTS, type AskMessage } from "../src/domain/models/ask";
+import type { ApiStyle } from "../src/domain/models/catalog";
+import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
+import { addInstanceProvider, addPersonalKey, providersFor, setDiscovered } from "../src/domain/models/providers";
+import { setChoice, type Level } from "../src/domain/models/roles";
+import { openDb } from "../src/store/db";
+import { fakeProvider, MODEL_IDS, THINKING } from "./support/fake-provider";
+
+const cfg = { modelSecret: new TextEncoder().encode("b".repeat(32)) };
+const KEY = "sk-inst-0123456789abcdef-KEY1";
+const ALICE_KEY = "sk-ant-alice-0123456789-AAAA";
+const BOB_KEY = "sk-ant-bob-0123456789-BBBBBB";
+const STYLES: ApiStyle[] = ["openai-chat", "openai-responses", "anthropic"];
+const ASK_PATH: Record<ApiStyle, string> = { "openai-chat": "/chat/completions", "openai-responses": "/responses", anthropic: "/v1/messages" };
+const LIST_PATH: Record<ApiStyle, string> = { "openai-chat": "/models", "openai-responses": "/models", anthropic: "/v1/models" };
+const SAVED_TIMEOUTS = { ...TIMEOUTS };
+const SHORT_MS = 300;
+
+const fake = fakeProvider();
+let dir: string;
+let db: Database;
+let ids: Record<ApiStyle, string>; // one instance provider per style, all at the fake, all with KEY
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "folio-ask-"));
+  db = openDb(dir);
+  ids = Object.fromEntries(
+    STYLES.map((api) => [api, addInstanceProvider(db, cfg, { name: `fake-${api}`, baseUrl: fake.url, api, key: KEY }).id]),
+  ) as Record<ApiStyle, string>;
+  fake.reset();
+});
+afterEach(async () => {
+  Object.assign(TIMEOUTS, SAVED_TIMEOUTS);
+  db.close();
+  await rm(dir, { recursive: true, force: true });
+});
+afterAll(() => fake.stop());
+
+const hello: AskMessage[] = [{ role: "user", text: "Say hello" }];
+const choice = (api: ApiStyle, level: Level | null = null, model = "the-model") => ({ providerId: ids[api], model, level });
+const lastBody = () => fake.requests.at(-1)!.body;
+
+async function refused(work: Promise<unknown>, code: ModelErrorCode): Promise<ModelError> {
+  try {
+    await work;
+  } catch (e) {
+    expect(e).toBeInstanceOf(ModelError);
+    expect((e as ModelError).code).toBe(code);
+    return e as ModelError;
+  }
+  throw new Error("expected a ModelError");
+}
+
+describe("asking each API style", () => {
+  for (const api of STYLES) {
+    test(`${api}: a streamed answer arrives in order, onText sees the whole and the piece, reasoning is left out`, async () => {
+      const seen: [string, string][] = [];
+      const answer = await ask(db, cfg, "alice", { choice: choice(api, null), messages: hello, onText: (whole, delta) => seen.push([whole, delta]) });
+      expect(answer).toEqual({ text: "Hello", provider: `fake-${api}`, model: "the-model", level: null });
+      expect(seen).toEqual([["Hel", "Hel"], ["Hello", "lo"]]);
+      expect(answer.text).not.toContain(THINKING);
+      const req = fake.requests.at(-1)!;
+      expect(req.method).toBe("POST");
+      expect(req.path).toBe(ASK_PATH[api]);
+      expect(req.body).toMatchObject({ model: "the-model", stream: true });
+    });
+
+    test(`${api}: without onText the answer comes in one piece, reasoning left out`, async () => {
+      const answer = await ask(db, cfg, "alice", { choice: choice(api), messages: hello });
+      expect(answer.text).toBe("Hello");
+      expect(lastBody().stream).toBe(false);
+    });
+
+    test(`${api}: discovery reads data[].id and stores the list and when`, async () => {
+      const before = Date.now();
+      expect(await discover(db, cfg, ids[api])).toEqual(MODEL_IDS);
+      const req = fake.requests.at(-1)!;
+      expect([req.method, req.path]).toEqual(["GET", LIST_PATH[api]]);
+      const stored = providersFor(db, "alice").find((p) => p.id === ids[api])!;
+      expect(stored.models).toEqual(MODEL_IDS);
+      expect(Date.parse(stored.discoveredAt!)).toBeGreaterThanOrEqual(before - 1000);
+    });
+  }
+});
+
+describe("what each style sends", () => {
+  test("the OpenAI styles send the key as a bearer token; Anthropic as x-api-key with its version", async () => {
+    for (const api of STYLES) {
+      await ask(db, cfg, "alice", { choice: choice(api), messages: hello });
+      await discover(db, cfg, ids[api]);
+    }
+    const [chat, chatList, responses, responsesList, anthropic, anthropicList] = fake.requests.map((r) => r.headers);
+    for (const h of [chat, chatList, responses, responsesList]) {
+      expect(h!.authorization).toBe(`Bearer ${KEY}`);
+      expect(h!["x-api-key"]).toBeUndefined();
+    }
+    for (const h of [anthropic, anthropicList]) {
+      expect(h!["x-api-key"]).toBe(KEY);
+      expect(h!["anthropic-version"]).toBe("2023-06-01");
+      expect(h!.authorization).toBeUndefined();
+    }
+  });
+
+  test("a provider with no key sends no key header", async () => {
+    const open = addInstanceProvider(db, cfg, { name: "open", baseUrl: fake.url, api: "openai-chat" }).id;
+    await ask(db, cfg, "alice", { choice: { providerId: open, model: "m", level: null }, messages: hello });
+    expect(fake.requests.at(-1)!.headers.authorization).toBeUndefined();
+  });
+
+  test("Anthropic levels: thinking budget and max_tokens; off and none send no thinking", async () => {
+    const expected: [Level | null, unknown, number][] = [
+      ["high", { type: "enabled", budget_tokens: 24576 }, 32768],
+      ["medium", { type: "enabled", budget_tokens: 8192 }, 16384],
+      ["low", { type: "enabled", budget_tokens: 2048 }, 10240],
+      ["off", undefined, 8192],
+      [null, undefined, 8192],
+    ];
+    for (const [level, thinking, maxTokens] of expected) {
+      await ask(db, cfg, "alice", { choice: choice("anthropic", level), messages: hello });
+      expect(lastBody().thinking).toEqual(thinking);
+      expect(lastBody().max_tokens).toBe(maxTokens);
+    }
+  });
+
+  test("Chat levels: reasoning_effort is the level; off and none leave it out", async () => {
+    for (const level of ["low", "medium", "high"] as const) {
+      await ask(db, cfg, "alice", { choice: choice("openai-chat", level), messages: hello });
+      expect(lastBody().reasoning_effort).toBe(level);
+    }
+    for (const level of ["off", null] as const) {
+      await ask(db, cfg, "alice", { choice: choice("openai-chat", level), messages: hello });
+      expect("reasoning_effort" in lastBody()).toBe(false);
+    }
+  });
+
+  test("Responses levels: reasoning.effort is the level; off and none leave it out", async () => {
+    await ask(db, cfg, "alice", { choice: choice("openai-responses", "medium"), messages: hello });
+    expect(lastBody().reasoning).toEqual({ effort: "medium" });
+    for (const level of ["off", null] as const) {
+      await ask(db, cfg, "alice", { choice: choice("openai-responses", level), messages: hello });
+      expect("reasoning" in lastBody()).toBe(false);
+    }
+  });
+
+  const withImage: AskMessage[] = [
+    { role: "system", text: "Be brief." },
+    { role: "user", text: "What is this?", images: [{ mediaType: "image/png", base64: "iVBORw0KGgo=" }] },
+    { role: "assistant", text: "A picture." },
+    { role: "user", text: "Sure?" },
+  ];
+
+  test("Chat: roles as given, images as image_url data URLs", async () => {
+    await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: withImage });
+    expect(lastBody().messages).toEqual([
+      { role: "system", content: "Be brief." },
+      { role: "user", content: [{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] },
+      { role: "assistant", content: "A picture." },
+      { role: "user", content: "Sure?" },
+    ]);
+  });
+
+  test("Responses: input items, images as input_image", async () => {
+    await ask(db, cfg, "alice", { choice: choice("openai-responses"), messages: withImage });
+    expect(lastBody().input).toEqual([
+      { role: "system", content: "Be brief." },
+      { role: "user", content: [{ type: "input_text", text: "What is this?" }, { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" }] },
+      { role: "assistant", content: "A picture." },
+      { role: "user", content: "Sure?" },
+    ]);
+  });
+
+  test("Anthropic: system apart, images as a base64 image source", async () => {
+    await ask(db, cfg, "alice", { choice: choice("anthropic"), messages: withImage });
+    expect(lastBody().system).toBe("Be brief.");
+    expect(lastBody().messages).toEqual([
+      { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }, { type: "text", text: "What is this?" }] },
+      { role: "assistant", content: "A picture." },
+      { role: "user", content: "Sure?" },
+    ]);
+  });
+});
+
+describe("a provider that is down, slow or answers something else (RF1)", () => {
+  const seeded = (api: ApiStyle) => {
+    setDiscovered(db, ids[api], ["old-model"], new Date("2026-01-01T00:00:00Z"));
+    return () => providersFor(db, "alice").find((p) => p.id === ids[api])!;
+  };
+
+  test("slow discovery is a provider_timeout within the time limit, and nothing stored changes", async () => {
+    TIMEOUTS.discoveryMs = SHORT_MS;
+    const stored = seeded("openai-chat");
+    fake.setMode("slow");
+    const started = Date.now();
+    const err = await refused(discover(db, cfg, ids["openai-chat"]), "provider_timeout");
+    expect(Date.now() - started).toBeLessThan(SHORT_MS + 2000);
+    expect(err.message).toContain("fake-openai-chat");
+    expect(stored()).toMatchObject({ models: ["old-model"], discoveredAt: "2026-01-01T00:00:00.000Z" });
+  });
+
+  test("a web page instead of a model list is a provider_error naming the provider, and nothing stored changes", async () => {
+    for (const api of STYLES) {
+      const stored = seeded(api);
+      fake.setMode("html");
+      const err = await refused(discover(db, cfg, ids[api]), "provider_error");
+      expect(err.message).toContain(`fake-${api}`);
+      expect(err.message).toContain("text/html");
+      expect(stored()).toMatchObject({ models: ["old-model"], discoveredAt: "2026-01-01T00:00:00.000Z" });
+    }
+  });
+
+  test("a provider that cannot be reached is a provider_error naming it", async () => {
+    const down = addInstanceProvider(db, cfg, { name: "down", baseUrl: "http://127.0.0.1:1", api: "openai-chat" }).id;
+    const err = await refused(discover(db, cfg, down), "provider_error");
+    expect(err.message).toContain("down");
+    expect(providersFor(db, "alice").find((p) => p.id === down)!.discoveredAt).toBeNull();
+  });
+
+  test("a redirect is not followed", async () => {
+    fake.setMode("redirect");
+    await refused(discover(db, cfg, ids.anthropic), "provider_error");
+    expect(fake.requests.map((r) => r.path)).toEqual(["/v1/models"]);
+  });
+
+  test("a slow ask, streamed or not, is a provider_timeout within the time limit", async () => {
+    TIMEOUTS.askMs = SHORT_MS;
+    fake.setMode("slow");
+    for (const api of STYLES) {
+      const started = Date.now();
+      await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello }), "provider_timeout");
+      await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText: () => {} }), "provider_timeout");
+      expect(Date.now() - started).toBeLessThan(2 * SHORT_MS + 2000);
+    }
+  });
+
+  test("a stream that goes quiet halfway is a provider_timeout too", async () => {
+    TIMEOUTS.askMs = SHORT_MS;
+    fake.setMode("drip");
+    const seen: string[] = [];
+    await refused(ask(db, cfg, "alice", { choice: choice("anthropic"), messages: hello, onText: (whole) => seen.push(whole) }), "provider_timeout");
+    expect(seen).toEqual(["Hel"]);
+  });
+
+  test("a web page instead of an answer is a provider_error naming the provider, streamed or not", async () => {
+    fake.setMode("html");
+    for (const api of STYLES) {
+      for (const onText of [undefined, () => {}]) {
+        const err = await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText }), "provider_error");
+        expect(err.message).toContain(`fake-${api}`);
+      }
+    }
+  });
+
+  test("testRole has its own time limit", async () => {
+    TIMEOUTS.testMs = SHORT_MS;
+    setChoice(db, "alice", "default", choice("openai-chat"));
+    fake.setMode("slow");
+    await refused(testRole(db, cfg, "alice", "default"), "provider_timeout");
+  });
+});
+
+describe("a provider error that repeats the key (RF3)", () => {
+  test("the key is redacted from the error, in the bearer form and alone, asking and listing", async () => {
+    fake.setMode("error-echo");
+    for (const api of STYLES) {
+      for (const work of [() => ask(db, cfg, "alice", { choice: choice(api), messages: hello }), () => discover(db, cfg, ids[api])]) {
+        const err = await refused(work(), "provider_error");
+        expect(err.message).toContain(`fake-${api}`);
+        expect(err.message).toContain("401");
+        expect(err.message).toContain("[redacted]");
+        expect(err.message).not.toContain(KEY);
+        expect(err.message).not.toContain(KEY.slice(0, 12));
+      }
+    }
+  });
+
+  test("a long provider body is cut short in the message", async () => {
+    const huge = addInstanceProvider(db, cfg, { name: "huge", baseUrl: fake.url, api: "openai-chat", key: "x".repeat(2000) }).id;
+    fake.setMode("error-echo");
+    const err = await refused(ask(db, cfg, "alice", { choice: { providerId: huge, model: "m", level: null }, messages: hello }), "provider_error");
+    expect(err.message.length).toBeLessThan(700);
+    expect(err.message).not.toContain("xxxxxxxx");
+  });
+});
+
+describe("cancelling", () => {
+  test("the caller's signal stops the stream and its abort comes back, not a provider error", async () => {
+    fake.setMode("drip");
+    const cancel = new AbortController();
+    const seen: string[] = [];
+    const started = Date.now();
+    const work = ask(db, cfg, "alice", {
+      choice: choice("openai-chat"),
+      messages: hello,
+      signal: cancel.signal,
+      onText: (whole) => {
+        seen.push(whole);
+        cancel.abort();
+      },
+    });
+    const err = await work.then(() => null, (e: unknown) => e);
+    expect(err).toBe(cancel.signal.reason);
+    expect(err).not.toBeInstanceOf(ModelError);
+    expect(seen).toEqual(["Hel"]);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test("an error thrown by onText comes back as it is", async () => {
+    const mine = new Error("the reader went away");
+    const err = await ask(db, cfg, "alice", { choice: choice("anthropic"), messages: hello, onText: () => { throw mine; } }).then(() => null, (e: unknown) => e);
+    expect(err).toBe(mine);
+  });
+});
+
+describe("whose model and whose key", () => {
+  // Personal keys go to the cloud services in the catalog; this sends them to the fake instead and keeps
+  // the address they were meant for.
+  const meantFor: string[] = [];
+  const toFake = Object.assign((input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    meantFor.push(url.host);
+    return fetch(`${fake.url}${url.pathname}${url.search}`, init);
+  }, { preconnect: fetch.preconnect }) as typeof fetch;
+
+  test("ask by role uses the person's resolved choice and their own key, never another person's", async () => {
+    const alice = addPersonalKey(db, cfg, "alice", "anthropic", ALICE_KEY).id;
+    const bob = addPersonalKey(db, cfg, "bob", "anthropic", BOB_KEY).id;
+    setChoice(db, "alice", "think", { providerId: alice, model: "alice-thinker", level: "high" });
+    setChoice(db, "bob", "think", { providerId: bob, model: "bob-thinker", level: null });
+    meantFor.length = 0;
+
+    const answer = await ask(db, cfg, "alice", { slot: "think", messages: hello }, toFake);
+    expect(answer).toEqual({ text: "Hello", provider: "Anthropic", model: "alice-thinker", level: "high" });
+    const req = fake.requests.at(-1)!;
+    expect(meantFor).toEqual(["api.anthropic.com"]);
+    expect(req.headers["x-api-key"]).toBe(ALICE_KEY);
+    expect(req.body).toMatchObject({ model: "alice-thinker", thinking: { budget_tokens: 24576 } });
+  });
+
+  test("a choice naming another person's provider, or none that exists, is forbidden alike and sends nothing", async () => {
+    const bob = addPersonalKey(db, cfg, "bob", "anthropic", BOB_KEY).id;
+    const theirs = await refused(ask(db, cfg, "alice", { choice: { providerId: bob, model: "m", level: null }, messages: hello }, toFake), "forbidden");
+    const nobody = await refused(ask(db, cfg, "alice", { choice: { providerId: "no-such-id", model: "m", level: null }, messages: hello }, toFake), "forbidden");
+    expect(theirs.message).toBe(nobody.message);
+    expect(fake.requests).toEqual([]);
+  });
+
+  test("testRole asks the role's model for one word and reports which model answered", async () => {
+    setChoice(db, "alice", "smol", choice("openai-chat", null, "small-one"));
+    expect(await testRole(db, cfg, "alice", "smol")).toEqual({ text: "Hello", model: "small-one" });
+    expect(lastBody()).toMatchObject({ model: "small-one", stream: false, messages: [{ role: "user", content: "Reply with the single word: ready" }] });
+  });
+
+  test("no model for the role is no_model, and nothing is sent", async () => {
+    await refused(ask(db, cfg, "alice", { slot: "vision", messages: hello }), "no_model");
+    expect(fake.requests).toEqual([]);
+  });
+});
+
+describe("what ask refuses before sending anything", () => {
+  const cases: [string, Parameters<typeof ask>[3]][] = [
+    ["neither a role nor a choice", { messages: hello }],
+    ["both a role and a choice", { slot: "default", choice: { providerId: "x", model: "m", level: null }, messages: hello }],
+    ["no messages", { slot: "default", messages: [] }],
+    ["a message with an unknown role", { slot: "default", messages: [{ role: "tool" as "user", text: "hi" }] }],
+    ["an image on an assistant message", { slot: "default", messages: [{ role: "assistant", text: "hi", images: [{ mediaType: "image/png", base64: "AAAA" }] }] }],
+    ["an image that is not an image", { slot: "default", messages: [{ role: "user", text: "hi", images: [{ mediaType: "text/html", base64: "AAAA" }] }] }],
+    ["an image that is not base64", { slot: "default", messages: [{ role: "user", text: "hi", images: [{ mediaType: "image/png", base64: "not base64!" }] }] }],
+  ];
+  for (const [what, input] of cases) {
+    test(what, async () => {
+      setChoice(db, "alice", "default", choice("openai-chat"));
+      await refused(ask(db, cfg, "alice", input), "bad_request");
+      expect(fake.requests).toEqual([]);
+    });
+  }
+});

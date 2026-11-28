@@ -1,0 +1,118 @@
+// Test support: a model provider on this machine that speaks all three API styles. It answers the model
+// lists and the three ask paths with canned JSON or a server-sent event stream (cut into small pieces, so
+// a reader has to put lines back together), records every request, and can misbehave on demand:
+//   slow        never answers (until the client gives up)
+//   html        200 with a web page, as a login wall or a wrong address would
+//   error-echo  401 whose body repeats the key the request carried, as some gateways do
+//   drip        streams up to the first piece of text, then goes quiet (for cancelling mid-stream)
+//   redirect    302 elsewhere
+// Every stream and every model answer carries reasoning text that must never come back as the answer.
+export type FakeMode = "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect";
+export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
+
+export const THINKING = "thinking hard";
+export const MODEL_IDS = ["model-one", "model-two"];
+
+const event = (data: unknown, name?: string) => `${name === undefined ? "" : `event: ${name}\n`}data: ${JSON.stringify(data)}\n\n`;
+
+const STREAMS: Record<string, string[]> = {
+  "/chat/completions": [
+    event({ choices: [{ delta: { role: "assistant", reasoning_content: THINKING } }] }),
+    event({ choices: [{ delta: { content: "Hel" } }] }),
+    event({ choices: [{ delta: { content: "lo" } }] }),
+    "data: [DONE]\n\n",
+  ],
+  "/responses": [
+    event({ type: "response.created" }, "response.created"),
+    event({ type: "response.reasoning_summary_text.delta", delta: THINKING }, "response.reasoning_summary_text.delta"),
+    event({ type: "response.output_text.delta", delta: "Hel" }, "response.output_text.delta"),
+    ": a comment line, ignored\n\n",
+    event({ type: "response.output_text.delta", delta: "lo" }, "response.output_text.delta"),
+    event({ type: "response.completed" }, "response.completed"),
+  ],
+  "/v1/messages": [
+    event({ type: "message_start", message: {} }, "message_start"),
+    event({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }, "content_block_start"),
+    event({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: THINKING } }, "content_block_delta"),
+    event({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Hel" } }, "content_block_delta"),
+    event({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "lo" } }, "content_block_delta"),
+    event({ type: "message_stop" }, "message_stop"),
+  ],
+};
+
+const ANSWERS: Record<string, unknown> = {
+  "/chat/completions": { choices: [{ message: { role: "assistant", content: "Hello", reasoning_content: THINKING } }] },
+  "/responses": {
+    output: [
+      { type: "reasoning", summary: [{ type: "summary_text", text: THINKING }] },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hel" }, { type: "output_text", text: "lo" }] },
+    ],
+  },
+  "/v1/messages": { content: [{ type: "thinking", thinking: THINKING }, { type: "text", text: "Hello" }] },
+};
+
+const MODEL_PATHS = new Set(["/models", "/v1/models"]);
+const PIECE = 7; // bytes per chunk of a stream
+
+// Resolves when the client goes away, so nothing is left waiting once a test is done with it.
+const gone = (req: Request) => new Promise<void>((done) => req.signal.addEventListener("abort", () => done(), { once: true }));
+
+function stream(req: Request, events: string[], hang: boolean): Response {
+  const text = events.join("");
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const bytes = new TextEncoder().encode(text);
+      for (let i = 0; i < bytes.length; i += PIECE) controller.enqueue(bytes.slice(i, i + PIECE));
+      if (hang) await gone(req);
+      try {
+        controller.close();
+      } catch {
+        // already closed because the client went away
+      }
+    },
+  });
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
+export function fakeProvider() {
+  const requests: Recorded[] = [];
+  let mode: FakeMode = "normal";
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const url = new URL(req.url);
+      const text = await req.text();
+      const body = text === "" ? null : JSON.parse(text);
+      requests.push({ method: req.method, path: url.pathname, query: url.search, headers: Object.fromEntries(req.headers), body });
+      if (mode === "slow") {
+        await gone(req);
+        return new Response(null, { status: 504 });
+      }
+      if (mode === "html") return new Response("<html><body>Please sign in</body></html>", { headers: { "content-type": "text/html" } });
+      if (mode === "redirect") return new Response(null, { status: 302, headers: { location: "/elsewhere" } });
+      if (mode === "error-echo") {
+        const echoed = `${req.headers.get("authorization") ?? ""} ${req.headers.get("x-api-key") ?? ""}`;
+        return Response.json({ error: { message: `invalid credentials: ${echoed}` } }, { status: 401 });
+      }
+      if (req.method === "GET" && MODEL_PATHS.has(url.pathname)) return Response.json({ object: "list", data: MODEL_IDS.map((id) => ({ id, object: "model" })) });
+      const events = STREAMS[url.pathname];
+      if (req.method !== "POST" || events === undefined) return new Response("not found", { status: 404 });
+      if (body?.stream !== true) return Response.json(ANSWERS[url.pathname]);
+      if (mode === "drip") return stream(req, events.slice(0, events.findIndex((e) => e.includes('"Hel"')) + 1), true);
+      return stream(req, events, false);
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    requests,
+    setMode(next: FakeMode) {
+      mode = next;
+    },
+    reset() {
+      requests.length = 0;
+      mode = "normal";
+    },
+    stop: () => server.stop(true),
+  };
+}
