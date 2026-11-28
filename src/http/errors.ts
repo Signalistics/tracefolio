@@ -7,11 +7,12 @@ import { AccountError, type AccountErrorCode } from "../domain/accounts";
 import { AssetError } from "../domain/assets";
 import { CapabilityError } from "../domain/capabilities";
 import { CdnError } from "../domain/cdn";
+import { ClientGoneError } from "../domain/clientgone";
 import { ModelError, type ModelErrorCode } from "../domain/models/errors";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
 import { UpdateError } from "../domain/updates";
 import { BadBundleError } from "../export/bundle";
-import { ClientGoneError, ExportBusyError } from "../export/queue";
+import { ExportBusyError } from "../export/queue";
 import { NoBrowserError, RenderFailedError } from "../export/render";
 
 export function errorResponse(
