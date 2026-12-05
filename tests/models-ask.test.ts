@@ -9,7 +9,8 @@ import { ClientGoneError } from "../src/domain/clientgone";
 import { ModelError, type ModelErrorCode } from "../src/domain/models/errors";
 import { addInstanceProvider, addPersonalKey, providersFor, setDiscovered } from "../src/domain/models/providers";
 import { setChoice, type Level } from "../src/domain/models/roles";
-import { bodyExcerpt } from "../src/domain/models/clients/wire";
+import { events } from "../src/domain/models/clients/sse";
+import { bodyExcerpt, LIMITS, ProviderFailure } from "../src/domain/models/clients/wire";
 import { openDb } from "../src/store/db";
 import { fakeProvider, LONG_ERROR, MODEL_IDS, THINKING } from "./support/fake-provider";
 
@@ -21,6 +22,7 @@ const STYLES: ApiStyle[] = ["openai-chat", "openai-responses", "anthropic"];
 const ASK_PATH: Record<ApiStyle, string> = { "openai-chat": "/chat/completions", "openai-responses": "/responses", anthropic: "/v1/messages" };
 const LIST_PATH: Record<ApiStyle, string> = { "openai-chat": "/models", "openai-responses": "/models", anthropic: "/v1/models" };
 const SAVED_TIMEOUTS = { ...TIMEOUTS };
+const SAVED_LIMITS = { ...LIMITS };
 const SHORT_MS = 300;
 
 const fake = fakeProvider();
@@ -38,6 +40,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   Object.assign(TIMEOUTS, SAVED_TIMEOUTS);
+  Object.assign(LIMITS, SAVED_LIMITS);
   db.close();
   await rm(dir, { recursive: true, force: true });
 });
@@ -393,6 +396,92 @@ describe("a provider error that repeats the key (RF3)", () => {
   test("only the start of an error body is read", async () => {
     expect(await bodyExcerpt(new Response("a".repeat(100_000)))).toBe("a".repeat(8192));
     expect(await bodyExcerpt(new Response("short"))).toBe("short");
+  });
+});
+
+describe("a provider that never stops sending", () => {
+  // Bounded in time: without the size limit these would read until the time limit, holding all of it.
+  const BOUND_MS = 4000;
+  const stopped = async () => {
+    const deadline = Date.now() + BOUND_MS;
+    while (fake.hungUp() === 0 && Date.now() < deadline) await Bun.sleep(10);
+    return fake.hungUp() > 0;
+  };
+
+  for (const api of STYLES) {
+    for (const [what, work] of [
+      ["discovery", () => discover(db, cfg, ids[api])],
+      ["a whole answer", () => ask(db, cfg, "alice", { choice: choice(api), messages: hello })],
+      ["a streamed answer that is one endless event", () => ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText: () => {} })],
+    ] as const) {
+      test(`${api}: ${what} stops at 16 MiB with a provider_error naming the provider, and the request is dropped`, async () => {
+        Object.assign(TIMEOUTS, { discoveryMs: BOUND_MS, askMs: BOUND_MS });
+        fake.setMode("endless");
+        const started = Date.now();
+        const err = await refused(work(), "provider_error");
+        expect(Date.now() - started).toBeLessThan(BOUND_MS);
+        expect(err.message).toContain(`fake-${api}`);
+        expect(err.message).toContain("16 MiB");
+        expect(await stopped()).toBe(true);
+      });
+    }
+
+    test(`${api}: a streamed answer whose text never ends stops at the limit too, before the caller is handed more`, async () => {
+      LIMITS.replyMiB = 1 / 1024; // 1 KiB, which the answer reaches three characters at a time
+      TIMEOUTS.askMs = BOUND_MS;
+      fake.setMode("endless-text");
+      const seen: string[] = [];
+      const err = await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText: (whole) => seen.push(whole) }), "provider_error");
+      expect(err.message).toContain(`fake-${api}`);
+      expect(seen.at(-1)!.length).toBeLessThanOrEqual(1024);
+      expect(await stopped()).toBe(true);
+    });
+  }
+
+  // Never meets the limit: only the start of an error body is read, and the request is dropped all the same.
+  test("an error status whose body never ends is a provider_error with the start of the body, and the request is dropped", async () => {
+    TIMEOUTS.askMs = BOUND_MS;
+    fake.setMode("endless-error");
+    const started = Date.now();
+    const err = await refused(ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello }), "provider_error");
+    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+    expect(err.message.startsWith("fake-openai-chat: answered HTTP 500: aaaa")).toBe(true);
+    expect(await stopped()).toBe(true);
+  });
+});
+
+describe("reading a stream", () => {
+  const sse = (parts: string[]) => {
+    let next = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (next < parts.length) controller.enqueue(new TextEncoder().encode(parts[next++]));
+        else controller.close();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  };
+  const all = async (res: Response) => {
+    const seen: unknown[] = [];
+    for await (const data of events(res)) seen.push(data);
+    return seen;
+  };
+
+  test("a \\r\\n cut between two chunks is one line end", async () => {
+    expect(await all(sse(['data: {"n":1}\r', "\n\r", '\ndata: {"n":', '2}\r\n\r\n']))).toEqual([{ n: 1 }, { n: 2 }]);
+  });
+
+  test("a stream longer than the limit, of small events, is read to its end", async () => {
+    LIMITS.replyMiB = 1 / 1024; // 1 KiB; the stream is about 20 KiB
+    const seen = await all(sse(Array.from({ length: 1000 }, (_, n) => `data: {"n":${n}}\n\n`)));
+    expect(seen).toHaveLength(1000);
+  });
+
+  test("one event whose data lines together pass the limit is the provider's failure", async () => {
+    LIMITS.replyMiB = 1 / 1024;
+    const err = await all(sse(Array.from({ length: 100 }, () => `data: ${"a".repeat(20)}\n`))).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderFailure);
+    expect((err as Error).message).toContain("MiB in one reply");
   });
 });
 

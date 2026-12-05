@@ -10,7 +10,7 @@ import type { ApiStyle } from "./catalog";
 import * as anthropic from "./clients/anthropic";
 import * as openaiChat from "./clients/openai-chat";
 import * as openaiResponses from "./clients/openai-responses";
-import { ProviderFailure, type AskMessage, type Client } from "./clients/wire";
+import { ProviderFailure, replyLimit, tooMuch, type AskMessage, type Client } from "./clients/wire";
 import { ModelError, type ModelErrorCode } from "./errors";
 import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
 import { checkedChoice, checkedPerson, resolve, type Level, type ModelChoice, type Slot } from "./roles";
@@ -102,16 +102,23 @@ function excerpt(text: string, key: string | null, baseUrl: string): string {
 // refusing, a non-2xx answer, an answer of the wrong shape) is provider_timeout when the limit ran out,
 // else provider_error with the provider's words, key redacted. Anything else is ours and comes back as
 // it is.
+// The signal handed to `work` also aborts once the exchange is over, however it ended. Cancelling a
+// body in Bun does not stop its request: what the provider still sends goes on arriving, and is thrown
+// away, until the request's signal aborts. So a body left unread (an error excerpt, a reply past its
+// limit, a stream left early) is dropped here.
 async function exchange<T>(provider: Provider, key: string | null, ms: number, caller: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const timeout = AbortSignal.timeout(ms);
+  const over = new AbortController();
   try {
-    return await work(caller === undefined ? timeout : AbortSignal.any([timeout, caller]));
+    return await work(AbortSignal.any(caller === undefined ? [timeout, over.signal] : [timeout, caller, over.signal]));
   } catch (err) {
     if (err instanceof CallerFault) throw err.error;
     if (caller?.aborted) throw new ClientGoneError();
     if (!(err instanceof ProviderFailure)) throw err;
     if (timeout.aborted) throw new ModelError("provider_timeout", `${provider.name} did not answer within ${ms / 1000} s`);
     throw new ModelError("provider_error", `${provider.name}: ${excerpt(err.message, key, provider.baseUrl)}`);
+  } finally {
+    over.abort();
   }
 }
 
@@ -125,6 +132,7 @@ async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: strin
     let whole = "";
     const req = { baseUrl: provider.baseUrl, key, model: choice.model, level: choice.level, messages, stream: onText !== undefined, signal, fetchImpl };
     for await (const delta of CLIENTS[provider.api].send(req)) {
+      if (whole.length + delta.length > replyLimit()) throw tooMuch(); // before the caller is handed more
       whole += delta;
       try {
         onText?.(whole, delta);

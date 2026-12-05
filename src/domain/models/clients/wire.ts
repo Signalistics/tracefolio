@@ -41,16 +41,16 @@ export const typeOf = (res: Response): string => res.headers.get("content-type")
 
 const EXCERPT_BYTES = 8192; // of an error or a wrong-kind body: enough to say what went wrong
 
-export async function bodyText(res: Response): Promise<string> {
-  try {
-    return await res.text();
-  } catch (err) {
-    throw connectionFailed(err);
-  }
-}
+// The most of one reply that is held in memory: a whole body, one event of a stream, or the text of an
+// answer as it is put together. A real reply is nowhere near it; without it a provider that never stops
+// sending is read until the time limit, all of it held. Mutable so tests can shorten it.
+export const LIMITS = { replyMiB: 16 };
+export const replyLimit = (): number => LIMITS.replyMiB * 1024 * 1024;
+export const tooMuch = (): ProviderFailure => new ProviderFailure(`sent more than ${LIMITS.replyMiB} MiB in one reply, so reading it stopped`);
 
 // The start of a body: at least `atLeast` bytes of it when it has that many, and whether that was all
-// of it. When it was not, the rest is never read and the request is dropped.
+// of it. When it was not, the rest is left unread; cancelling the body does not close the connection,
+// so ask.ts drops the request by aborting its signal when the exchange is over.
 async function bodyStart(res: Response, atLeast: number): Promise<{ bytes: Buffer; whole: boolean }> {
   if (res.body === null) return { bytes: Buffer.alloc(0), whole: true };
   const reader = res.body.getReader();
@@ -74,10 +74,17 @@ async function bodyStart(res: Response, atLeast: number): Promise<{ bytes: Buffe
   return { bytes: Buffer.concat(parts), whole };
 }
 
-// The start of a body that is only going into an error message; the rest is never read.
+// The start of a body that is only going into an error message; the rest is left unread.
 export async function bodyExcerpt(res: Response): Promise<string> {
   const { bytes } = await bodyStart(res, EXCERPT_BYTES);
   return new TextDecoder().decode(bytes.subarray(0, EXCERPT_BYTES));
+}
+
+// A whole body, which may not be longer than a reply may be.
+export async function bodyText(res: Response): Promise<string> {
+  const { bytes, whole } = await bodyStart(res, replyLimit() + 1);
+  if (!whole) throw tooMuch();
+  return new TextDecoder().decode(bytes);
 }
 
 export async function call(req: {

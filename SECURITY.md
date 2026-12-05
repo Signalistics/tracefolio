@@ -121,6 +121,10 @@ against it; nothing sends a page or a comment to a model yet.
   `.lan` or `.home.arpa`; anything else, and any address that cannot be read, is remote. Personal
   keys are always remote. The mark judges the address as written, not where a name resolves to,
   so it is not proof that a request stays on your network.
+- **What a faulty provider can cost.** A provider that is slow or never stops sending holds a
+  request only until its time limit (15 seconds to list models or run **Test**, 5 minutes to ask a
+  model), and no more than 16 MiB of one reply is held in memory: past that, reading stops, the
+  request is dropped and the provider's error says so.
 
 ## Update checks and installs
 

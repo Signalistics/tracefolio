@@ -16,9 +16,12 @@
 //   parts       a Chat answer whose content is a list of parts: text parts and a thinking part, as some
 //               services send when the model reasons
 //   null-message a Chat answer whose message is null
+//   endless     200 to every request, a JSON body (or, for a streamed ask, one event line) that never ends
+//   endless-text a stream that repeats its first piece of text without end
+//   endless-error 500 to every request, with a body that never ends
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
 export type FakeMode =
-  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "parts" | "null-message";
+  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error";
 export const LONG_ERROR = "e".repeat(5000);
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
@@ -95,6 +98,42 @@ const gone = (req: Request) => new Promise<void>((done) => req.signal.addEventLi
   done();
 }, { once: true }));
 
+const ENDLESS_FILL = new TextEncoder().encode("a".repeat(64 * 1024));
+// Where a body that "never ends" ends all the same: twice the most a reply may be. A reader with
+// no limit of its own then gets a body that ends and its test fails, instead of the machine's memory
+// filling up.
+const ENDLESS_STOP = 32 * 1024 * 1024;
+
+// A body that sends `head`, then `piece` over and over, until the client goes away or ENDLESS_STOP bytes
+// have gone out. One piece per turn of the event loop: Bun takes all that a stream offers without
+// waiting for the reader, so a pull that never waits fills memory (about 2 GB a second) and lets nothing
+// else in the process run, the reader included.
+function endless(req: Request, type: string, head: string, piece: Uint8Array = ENDLESS_FILL, status = 200): Response {
+  let left = false;
+  void gone(req).then(() => {
+    left = true;
+  });
+  let next = head === "" ? piece : new TextEncoder().encode(head);
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await new Promise<void>((turn) => setImmediate(turn));
+      if (left || sent >= ENDLESS_STOP) {
+        try {
+          controller.close();
+        } catch {
+          // already closed because the client went away
+        }
+        return;
+      }
+      controller.enqueue(next);
+      sent += next.length;
+      next = piece;
+    },
+  });
+  return new Response(body, { status, headers: { "content-type": type } });
+}
+
 function stream(req: Request, events: string[], hang: boolean): Response {
   const text = events.join("");
   const body = new ReadableStream<Uint8Array>({
@@ -127,6 +166,8 @@ export function fakeProvider() {
         await gone(req);
         return new Response(null, { status: 504 });
       }
+      if (mode === "endless-error") return endless(req, "text/plain", "", ENDLESS_FILL, 500);
+      if (mode === "endless") return body?.stream === true ? endless(req, "text/event-stream", "data: ") : endless(req, "application/json", '{"data": "');
       if (mode === "html") return new Response("<html><body>Please sign in</body></html>", { headers: { "content-type": "text/html" } });
       if (mode === "long-error") return new Response(LONG_ERROR, { status: 500 });
       if (mode === "odd-list" && MODEL_PATHS.has(url.pathname)) return Response.json({ data: ODD_LIST });
@@ -139,6 +180,7 @@ export function fakeProvider() {
       if (req.method === "GET" && MODEL_PATHS.has(url.pathname)) return Response.json({ object: "list", data: MODEL_IDS.map((id) => ({ id, object: "model" })) });
       const events = STREAMS[url.pathname];
       if (req.method !== "POST" || events === undefined) return new Response("not found", { status: 404 });
+      if (mode === "endless-text") return endless(req, "text/event-stream", "", new TextEncoder().encode(events.find((e) => e.includes('"Hel"'))!.repeat(512)));
       const chat = url.pathname === "/chat/completions";
       if (mode === "null-message" && chat) return Response.json({ choices: [{ message: null }] });
       if (mode === "parts" && chat) return body?.stream === true ? stream(req, PARTS_STREAM, false) : Response.json(PARTS_ANSWER);
