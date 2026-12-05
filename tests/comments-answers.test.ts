@@ -189,6 +189,41 @@ describe("a new thread sent to the model", () => {
     expect(pieces.map((p) => (p as { text: string }).text).join("")).toBe("Hello");
   });
 
+  // A piece waits on a timer; then, once that timer is due but before it can run, two pieces arrive in
+  // one read. The first goes out at once; the second must wait a whole pieceMs, not ride the old timer.
+  test("no two text events for one answer are closer than pieceMs, even when pieces arrive as a timer comes due", async () => {
+    ANSWERS.pieceMs = 50;
+    const sse = (...texts: string[]) => new TextEncoder().encode(texts.map((t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`).join(""));
+    const scripted = (async () => new Response(new ReadableStream<Uint8Array>({
+      async start(c) {
+        const begun = Date.now();
+        c.enqueue(sse("A")); // goes out at once
+        await Bun.sleep(5);
+        c.enqueue(sse("B")); // waits on a timer due pieceMs after A
+        await Bun.sleep(ANSWERS.pieceMs - 20);
+        while (Date.now() < begun + ANSWERS.pieceMs + 10); // hold the loop past the timer's time, so it cannot run first
+        c.enqueue(sse("C", "D")); // one read: C goes out at once, D must wait
+        await Bun.sleep(ANSWERS.pieceMs * 3);
+        c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`));
+        c.close();
+      },
+    }), { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
+    const at: number[] = [];
+    const stamp = onChange((_, e) => {
+      if (e.type === "comment-text") at.push(Date.now());
+    });
+    try {
+      const id = await make();
+      const t = sendToModel(db, cfg, bob, id, { text: "Go", version: 1 }, scripted);
+      await answersSettled();
+      expect(answer(id, t)).toMatchObject({ text: "ABCD", answer: { state: "done" } });
+    } finally {
+      stamp();
+    }
+    expect(at.length).toBeGreaterThan(2);
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!, `between text events ${i} and ${i + 1}`).toBeGreaterThanOrEqual(ANSWERS.pieceMs - 2);
+  });
+
   test("a reply sent to the model asks in the same thread and reopens it", async () => {
     const id = await make();
     const t = ask(id);

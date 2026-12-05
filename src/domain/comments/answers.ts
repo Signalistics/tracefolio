@@ -79,8 +79,10 @@ function end(job: Job, ending: Ending): void {
 }
 
 // Saves the text so far and announces what is new. Finding no running answer to write to, the answer
-// went (or was ended) meanwhile: the job ends without a word.
+// went (or was ended) meanwhile: the job ends without a word. A timer still pending is cancelled: it was
+// set for the piece this flush sends, and left alone it would send the next one too soon.
 function flush(job: Job): void {
+  if (job.timer !== null) clearTimeout(job.timer);
   job.timer = null;
   if (job.ended || job.text.length === job.sent) return;
   if (!saveAnswerText(job.db, job.commentId, job.text)) {
