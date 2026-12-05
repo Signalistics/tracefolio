@@ -237,38 +237,50 @@ function rangeOver(doc: Document, reading: Reading, start: number, end: number):
   return range;
 }
 
-// The anchor's spot in `doc`, or null when it is not there any more. With a quote: the element the
-// path names when it still holds the quote; otherwise the place in the whole text whose context
-// agrees best with the quote's prefix and suffix (the first, when tied), in the smallest element
-// holding all of it. A quote found nowhere gives null even when the path still names an element: its
-// words changed, so it is not the spot. With no quote, the path alone.
-// One call: one walk of the body building its read text, one indexOf scan of that text for the quote,
-// and up to prefix + suffix character comparisons at each place it is found.
-export function locate(anchor: Anchor, doc: Document): { element: Element; range: Range | null } | null {
-  const named = anchor.path === undefined ? null : elementAt(doc, anchor.path);
-  if (anchor.quote === undefined) return named === null ? null : { element: named, range: null };
-  const quote = { exact: readAs(anchor.quote.exact).replace(/^ | $/g, ""), prefix: readAs(anchor.quote.prefix), suffix: readAs(anchor.quote.suffix) };
-  if (quote.exact === "") return null; // only white space: nothing a person reads
-  const reading = readingOf(doc);
-  const { text } = reading;
-  let best = -1;
-  let bestScore = -1;
-  let inNamed = false;
-  for (let at = text.indexOf(quote.exact); at >= 0; at = text.indexOf(quote.exact, at + 1)) {
-    const end = at + quote.exact.length;
-    const held = named !== null && named.contains(reading.nodes[reading.nodeAt[at]!]!) && named.contains(reading.nodes[reading.nodeAt[end - 1]!]!);
-    const score = agreement(text, at, quote.exact.length, quote);
-    // a place in the named element beats any outside it; among equals, the better context, then the first
-    if ((held && !inNamed) || (held === inNamed && score > bestScore)) {
-      best = at;
-      bestScore = score;
-      inNamed = held;
+export type Spot = { element: Element; range: Range | null };
+
+// A finder for `doc` as it is now: it gives each anchor's spot in the document, or null when it is not
+// there any more, and reads the document's text once, the first time an anchor with a quote asks, for
+// every anchor it is given after that. Make a new one once the document has changed.
+// With a quote: the element the path names when it still holds the quote; otherwise the place in the
+// whole text whose context agrees best with the quote's prefix and suffix (the first, when tied), in the
+// smallest element holding all of it. A quote found nowhere gives null even when the path still names
+// an element: its words changed, so it is not the spot. With no quote, the path alone.
+// Each anchor: one indexOf scan of the read text for the quote, and up to prefix + suffix character
+// comparisons at each place it is found.
+export function finder(doc: Document): (anchor: Anchor) => Spot | null {
+  let reading: Reading | undefined;
+  return (anchor) => {
+    const named = anchor.path === undefined ? null : elementAt(doc, anchor.path);
+    if (anchor.quote === undefined) return named === null ? null : { element: named, range: null };
+    const quote = { exact: readAs(anchor.quote.exact).replace(/^ | $/g, ""), prefix: readAs(anchor.quote.prefix), suffix: readAs(anchor.quote.suffix) };
+    if (quote.exact === "") return null; // only white space: nothing a person reads
+    reading ??= readingOf(doc);
+    const { text } = reading;
+    let best = -1;
+    let bestScore = -1;
+    let inNamed = false;
+    for (let at = text.indexOf(quote.exact); at >= 0; at = text.indexOf(quote.exact, at + 1)) {
+      const end = at + quote.exact.length;
+      const held = named !== null && named.contains(reading.nodes[reading.nodeAt[at]!]!) && named.contains(reading.nodes[reading.nodeAt[end - 1]!]!);
+      const score = agreement(text, at, quote.exact.length, quote);
+      // a place in the named element beats any outside it; among equals, the better context, then the first
+      if ((held && !inNamed) || (held === inNamed && score > bestScore)) {
+        best = at;
+        bestScore = score;
+        inNamed = held;
+      }
     }
-  }
-  if (best < 0) return null;
-  const range = rangeOver(doc, reading, best, best + quote.exact.length);
-  if (inNamed) return { element: named!, range };
-  return { element: elementOf(range.commonAncestorContainer), range };
+    if (best < 0) return null;
+    const range = rangeOver(doc, reading, best, best + quote.exact.length);
+    if (inNamed) return { element: named!, range };
+    return { element: elementOf(range.commonAncestorContainer), range };
+  };
+}
+
+// One anchor's spot in `doc` (see finder): one walk of the body building its read text.
+export function locate(anchor: Anchor, doc: Document): Spot | null {
+  return finder(doc)(anchor);
 }
 
 // The artifact file a page at this address is (see pageAddress). The runtime runs only in pages the

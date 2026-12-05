@@ -3,7 +3,7 @@
 import { describe as group, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { ANCHOR_LIMITS, checkedAnchor, labelFor, type Anchor } from "../src/domain/comments/anchor";
-import { describe, fileOf, locate } from "../runtime/src/anchor";
+import { describe, fileOf, finder, locate } from "../runtime/src/anchor";
 
 const page = (body: string): Document => new JSDOM(`<!DOCTYPE html><html><head><title>t</title></head><body>${body}</body></html>`).window.document;
 const one = (doc: Document, selector: string): Element => {
@@ -307,6 +307,28 @@ group("locate", () => {
     expect(found?.range).toBeNull();
     expect(locate(checkedAnchor({ path: "body > video:nth-of-type(1)" }), doc)).toBeNull();
     expect(locate(checkedAnchor({ path: "not a [selector" }), doc)).toBeNull();
+  });
+});
+
+group("finder", () => {
+  test("one finder reads the document's text once for all the anchors it is given, and finds each as locate does", () => {
+    const doc = page(`<p id="a">first spot</p><p>second spot</p><img>`);
+    const anchors = [
+      anchorOf(describe(one(doc, "#a"))), anchorOf(describe(selectText(doc, "p:nth-of-type(2)", "second"))),
+      anchorOf(describe(one(doc, "img"))), checkedAnchor({ quote: { exact: "not here" } }),
+    ];
+    const expected = anchors.map((a) => locate(a, doc));
+    // The document's text is read from its body, so each reading asks for the body once.
+    let readings = 0;
+    const body = doc.body;
+    Object.defineProperty(doc, "body", { get: () => (readings++, body) });
+    const find = finder(doc);
+    expect(readings).toBe(0); // nothing read until an anchor with a quote asks
+    const found = anchors.map(find);
+    expect(readings).toBe(1);
+    expect(found.map((f) => f?.element ?? null)).toEqual(expected.map((f) => f?.element ?? null));
+    expect(found.map((f) => f?.range?.toString() ?? null)).toEqual(expected.map((f) => f?.range?.toString() ?? null));
+    expect(found.map((f) => f?.element.localName ?? null)).toEqual(["p", "p", "img", null]);
   });
 });
 
