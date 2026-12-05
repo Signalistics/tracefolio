@@ -12,33 +12,17 @@
 //
 // A list gives each thread with its first comment and its count. A thread is read whole when it is
 // opened (in the panel, or by its pin), once, and again whenever a `comments` event names it.
+//
+// Here are the state, the requests, the stream's events and what the page is told; comment-cards.js
+// draws the cards, kept by thread id and updated in place.
 import { SESSION_EXPIRED, api } from "./api.js";
-import { el } from "./dom.js";
-import { fullTime, timeAgo } from "./format.js";
+import { composerCard, emptyNote, failedRow, makeBox, syncChildren, threadCard } from "./comment-cards.js";
 
 const NEW = "new"; // the key of the new thread's box
 
 const $ = (id) => document.getElementById(id);
 const isOpen = (view) => view.resolved === null;
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-
-// A button whose click is its own, not the card's under it.
-function button(text, className, onClick) {
-  const b = el("button", className, text);
-  b.type = "button";
-  b.addEventListener("click", (event) => {
-    event.stopPropagation();
-    onClick();
-  });
-  return b;
-}
-
-// The spot a thread is on, as a card names it. The label is the page's or an agent's words, so it is
-// only ever text.
-function whereOf(anchor) {
-  if (anchor === null) return "The whole page";
-  return `“${typeof anchor.label === "string" ? anchor.label : ""}”`;
-}
 
 // `pushToPage(kind, data)` reaches the document in the frame (bridge.js); `versionOnScreen()` is the
 // version the frame shows. Returns {fromPage(method, args), event(data), resync(), infoChanged(info),
@@ -74,6 +58,10 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   const deletingHere = new Set();
   const errors = new Map(); // thread id -> what the server said to a Resolve, Reopen or Delete
   const boxes = new Map(); // NEW or a thread id -> {node, textarea, send, error}: kept, so typing survives every render
+  const cards = new Map(); // thread id -> its card (comment-cards.js), updated in place
+  let composer = null; // the new thread's card, once made
+  const failedRows = { open: null, resolved: null };
+  const emptyNotes = { open: emptyNote("No open comments. Press Comment, then click the page."), resolved: emptyNote("No resolved comments.") };
 
   const viewOf = (id) => threads.get(id)?.view;
   // The thread open in the panel stays shown, with its box, whatever happens to it elsewhere (resolved by
@@ -93,6 +81,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     reads.set(id, (reads.get(id) ?? 0) + 1);
     gone.delete(id);
     boxes.delete(id);
+    cards.delete(id);
     errors.delete(id);
     missing.delete(id);
     if (active === id) active = null;
@@ -352,108 +341,64 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     changed();
     if (fromPanel) pushToPage("comments.reveal", { id });
     readWhole(id);
-    list.querySelector(`article[data-n="${view.n}"]`)?.scrollIntoView({ block: "nearest" });
+    cards.get(id)?.node.scrollIntoView({ block: "nearest" });
   }
 
   function boxFor(key) {
     let box = boxes.get(key);
     if (box === undefined) {
-      const textarea = el("textarea");
-      textarea.placeholder = "Write a comment";
-      textarea.setAttribute("aria-label", "Write a comment");
-      const sendButton = button("Comment", "button small primary", () => send(key));
-      const actions = el("div", "box-actions");
-      actions.append(sendButton, button("Cancel", "button small plain", () => cancel(key)));
-      const error = el("p", "box-error error");
-      error.setAttribute("role", "alert");
-      error.hidden = true;
-      const node = el("div", "box");
-      node.append(textarea, actions, error);
-      box = { node, textarea, send: sendButton, error };
+      box = makeBox({ send: () => send(key), cancel: () => cancel(key) });
       boxes.set(key, box);
     }
     return box;
   }
 
-  function composerCard() {
-    const head = el("div", "thread-head");
-    head.append(el("span", "num", "+"), el("span", "where", whereOf(composing.anchor)));
-    const card = el("article", "thread active composer");
-    card.append(head, boxFor(NEW).node);
-    return card;
-  }
-
-  function commentItem(thread, comment, actionable) {
-    const item = el("div", "comment");
-    if (actionable && comment.canDelete) {
-      item.append(button("Delete", "button small plain", () => {
-        asking = { thread: thread.id, comment: comment.id };
-        render();
-      }));
-    }
-    const time = el("time", "", timeAgo(comment.at));
-    time.dateTime = comment.at;
-    time.title = fullTime(comment.at);
-    item.append(el("span", "who", comment.author.display), time, el("p", "text", comment.text));
-    return item;
-  }
-
-  function question(id) {
-    const { comment } = asking;
-    const row = el("div", "question");
-    row.append(
-      el("p", "", comment === undefined ? "Delete this thread and its replies?" : "Delete this comment?"),
-      button("Delete", "button small primary", () => (comment === undefined ? deleteThread(id) : deleteComment(id, comment))),
-      button("Cancel", "button small plain", () => {
-        asking = null;
-        render();
-      }),
-    );
-    return row;
-  }
-
-  function threadCard(view) {
-    const isGone = gone.has(view.id);
-    const isActive = view.id === active;
-    const spotGone = isOpen(view) && !isGone && missing.has(view.id);
-    const classes = ["thread", isActive && "active", !isOpen(view) && "resolved", spotGone && "detached"].filter(Boolean);
-    const card = el("article", classes.join(" "));
-    card.dataset.n = String(view.n);
-    const head = el("div", "thread-head");
-    head.append(el("span", "num", `#${view.n}`), el("span", "where", whereOf(view.anchor)));
-    if (view.version !== versionOnScreen()) head.append(el("span", "ver", `v${view.version}`));
-    if (!isGone) head.append(button(isOpen(view) ? "Resolve" : "Reopen", "button small plain", () => setResolved(view.id, isOpen(view))));
-    card.append(head);
-    if (isGone) card.append(el("p", "thread-note", "This thread was deleted."));
-    else if (spotGone) card.append(el("p", "thread-note", "The spot this was on is not on this version."));
-    for (const comment of view.comments) card.append(commentItem(view, comment, isActive && !isGone));
-    if (asking?.thread === view.id && !isGone) card.append(question(view.id));
-    if (isActive) {
-      card.append(boxFor(view.id).node);
-      if (view.canDelete && !isGone) {
-        const actions = el("div", "actions");
-        actions.append(button("Delete", "button small plain", () => {
-          asking = { thread: view.id };
+  // The card kept for a thread, made the first time it is shown.
+  function cardFor(id) {
+    let card = cards.get(id);
+    if (card === undefined) {
+      card = threadCard({
+        open: () => openThread(id, true),
+        setResolved: (resolved) => setResolved(id, resolved),
+        ask: (comment) => {
+          asking = { thread: id, comment };
           render();
-        }));
-        card.append(actions);
-      }
-    } else {
-      card.addEventListener("click", () => openThread(view.id, true));
+        },
+        confirm: (comment) => (comment === undefined ? deleteThread(id) : deleteComment(id, comment)),
+        cancelQuestion: () => {
+          asking = null;
+          render();
+        },
+      });
+      cards.set(id, card);
     }
-    if (errors.has(view.id)) card.append(el("p", "box-error error", errors.get(view.id)));
     return card;
   }
 
-  function failedRow(show) {
-    const row = el("div", "comments-failed");
-    row.setAttribute("role", "alert");
-    row.append(el("p", "error", "Comments could not be loaded."), button("Try again", "button small", () => {
+  function drawCard(view) {
+    const card = cardFor(view.id);
+    const isActive = view.id === active;
+    card.update({
+      view,
+      open: isOpen(view),
+      active: isActive,
+      gone: gone.has(view.id),
+      spotGone: missing.has(view.id),
+      onScreen: versionOnScreen(),
+      asking: asking?.thread === view.id ? { comment: asking.comment } : null,
+      error: errors.get(view.id) ?? null,
+      box: isActive ? boxFor(view.id) : null,
+    });
+    return card.node;
+  }
+
+  function failedRowFor(show) {
+    failedRows[show] ??= failedRow(() => {
       listFailed[show] = false;
       render();
       void readList(show);
-    }));
-    return row;
+    });
+    return failedRows[show];
   }
 
   function render() {
@@ -471,16 +416,22 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     openTab.setAttribute("aria-pressed", String(filter === "open"));
     resolvedTab.setAttribute("aria-pressed", String(filter === "resolved"));
     if (panel.hidden) return;
-    // The boxes are the same elements from render to render; one being typed in keeps the focus.
+    // The cards and boxes are the same elements from render to render and stay where they are; should a
+    // box being typed in be moved all the same, it gets its focus and caret back.
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
     const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
     const shown = sorted([...threads.values()].map((t) => t.view).filter((v) => isKept(v.id) || isOpen(v) === (filter === "open")));
     drawnVersion = versionOnScreen();
-    const cards = [...(composing ? [composerCard()] : []), ...shown.map(threadCard)];
-    if (cards.length === 0 && filter === "open" && listed) cards.push(el("p", "comments-empty", "No open comments. Press Comment, then click the page."));
-    if (cards.length === 0 && filter === "resolved" && resolvedListed) cards.push(el("p", "comments-empty", "No resolved comments."));
-    if (listFailed[filter]) cards.unshift(failedRow(filter));
-    list.replaceChildren(...cards);
+    const nodes = shown.map(drawCard);
+    if (composing) {
+      composer ??= composerCard();
+      composer.update(composing.anchor, boxFor(NEW));
+      nodes.unshift(composer.node);
+    }
+    if (nodes.length === 0 && filter === "open" && listed) nodes.push(emptyNotes.open);
+    if (nodes.length === 0 && filter === "resolved" && resolvedListed) nodes.push(emptyNotes.resolved);
+    if (listFailed[filter]) nodes.unshift(failedRowFor(filter));
+    syncChildren(list, nodes);
     if (focused?.isConnected && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
       if (selection) focused.setSelectionRange(...selection);
