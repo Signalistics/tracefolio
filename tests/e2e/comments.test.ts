@@ -741,6 +741,67 @@ describe("the page is not trusted", () => {
     }
   });
 
+  test("the thread open in the panel, deleted while the stream missed it, says so on the next list and keeps its box", async () => {
+    const id = await publish(r, PAGE);
+    await publishVersion(id, 1, `${PAGE}<p>And a third paragraph.</p>`);
+    const thread = await startThread(id, { text: "Soon gone unseen", version: 2, anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Half typed");
+      // Gone with no event, as in a gap in the stream; a move to another version reads the list again.
+      r.srv.db.query("DELETE FROM comment_threads WHERE id = ?").run(thread.id);
+      await page.select("#folio-version", "1");
+      await waitFor(page, "the thread said to be deleted", (s: string) => document.querySelector(s)?.textContent?.includes("This thread was deleted.") === true, card(1));
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Half typed");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("the thread open in the panel, resolved by someone else, stays with its box until the person leaves it", async () => {
+    const id = await publish(r, PAGE);
+    await publishVersion(id, 1, `${PAGE}<p>And a third paragraph.</p>`);
+    await grant(id, "comment");
+    const thread = await startThread(id, { text: "Being answered", version: 2, anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Still typing");
+      await call("PATCH", `/api/artifacts/${id}/comments/${thread.id}`, alice, { resolved: true });
+      await waitFor(page, "the card marked resolved", (s: string) => document.querySelector(s)?.classList.contains("resolved") === true, card(1));
+      await noPins(page);
+      expect(await page.$eval("#folio-comments-open", (e) => e.getAttribute("aria-pressed"))).toBe("true");
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Still typing");
+      expect(await textOf(page, `${card(1)} .thread-head button`)).toBe("Reopen");
+
+      // A list read again (a move to another version) keeps it too.
+      const lists = () => tab.requests.filter((q) => q === `GET /api/artifacts/${id}/comments?show=open`).length;
+      const before = lists();
+      await page.select("#folio-version", "1");
+      const deadline = Date.now() + WAIT_MS;
+      while (lists() === before && Date.now() < deadline) await Bun.sleep(50);
+      expect(lists()).toBe(before + 1);
+      await Bun.sleep(300); // the list's answer applied
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Still typing");
+
+      // Left (the panel closed and opened again), it is under Resolved only.
+      await page.click("#folio-comments-close");
+      await page.click("#folio-comments-toggle");
+      await waitFor(page, "the card to leave Open", (s: string) => document.querySelector(s) === null, card(1));
+      await press(page, "#folio-comments", "Resolved");
+      await page.waitForSelector(card(1), { timeout: WAIT_MS });
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   // RF3
   test("a thread deleted while a reply is half typed: Comment says so and keeps the text", async () => {
     const id = await publish(r, PAGE);

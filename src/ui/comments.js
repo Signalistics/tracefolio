@@ -74,6 +74,9 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   const boxes = new Map(); // NEW or a thread id -> {node, textarea, send, error}: kept, so typing survives every render
 
   const viewOf = (id) => threads.get(id)?.view;
+  // The thread open in the panel stays shown, with its box, whatever happens to it elsewhere (resolved by
+  // someone else, deleted, missing from a list read again), until the person leaves it.
+  const isKept = (id) => id === active && !panel.hidden;
   const sorted = (views) => views.sort((a, b) => a.n - b.n);
   const openViews = () => sorted([...threads.values()].map((t) => t.view).filter(isOpen));
   const encoded = (id) => encodeURIComponent(id);
@@ -138,8 +141,11 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     }
     if (!allowed) return;
     const seen = new Set(views.map((v) => v.id));
+    let askAgain = false; // the open thread is not in the list: read it, to learn whether it went or was resolved
     for (const [id, { view, stamp }] of threads) {
-      if (stamp <= since && !seen.has(id) && !gone.has(id) && isOpen(view) === (show === "open")) drop(id);
+      if (stamp > since || seen.has(id) || gone.has(id) || isOpen(view) !== (show === "open")) continue;
+      if (isKept(id)) askAgain = true;
+      else drop(id);
     }
     for (const view of views) {
       const held = threads.get(view.id);
@@ -150,7 +156,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     if (show === "open") listed = true;
     else resolvedListed = true;
     changed();
-    if (active !== null) readWhole(active); // the thread open in the panel, if the list gave only its start
+    if (askAgain) void readThread(active);
+    else if (active !== null) readWhole(active); // the thread open in the panel, if the list gave only its start
   }
 
   // An opened thread held only as the list gave it is read whole: one read at a time, and none once it is whole.
@@ -196,7 +203,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   function removed(id) {
     reads.set(id, (reads.get(id) ?? 0) + 1);
     if (!threads.has(id)) return;
-    if (active === id && !panel.hidden && !deletingHere.has(id)) {
+    if (isKept(id) && !deletingHere.has(id)) {
       gone.add(id);
       asking = null;
     } else {
@@ -242,7 +249,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
       if (!allowed) return;
       upsert(view);
       active = view.id;
-      filter = "open"; // a reply reopens a resolved thread
+      filter = isOpen(view) ? "open" : "resolved";
       changed();
     } catch (err) {
       await refused(key, err, (message) => {
@@ -278,7 +285,11 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     }
   }
 
-  const setResolved = (id, resolved) => act(id, "", { method: "PATCH", body: { resolved } }, ({ thread }) => upsert(thread));
+  // The person's own Resolve or Reopen moves the thread to its tab, and so leaves it.
+  const setResolved = (id, resolved) => act(id, "", { method: "PATCH", body: { resolved } }, ({ thread }) => {
+    upsert(thread);
+    if (active === id) leave();
+  });
 
   const deleteComment = (id, commentId) => act(id, `/replies/${encoded(commentId)}`, { method: "DELETE" }, ({ thread }) => upsert(thread));
 
@@ -293,9 +304,16 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   // ---- the panel ----
 
+  // The person leaves the thread open in the panel: a deleted one goes, and it is shown as any other.
+  function leave() {
+    for (const id of [...gone]) drop(id);
+    active = null;
+    asking = null;
+  }
+
   function showPanel(open) {
     panel.hidden = !open;
-    if (!open) for (const id of [...gone]) drop(id); // a deleted thread stays up only while it is open
+    if (!open) leave();
     changed();
   }
 
@@ -432,7 +450,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     // The boxes are the same elements from render to render; one being typed in keeps the focus.
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
     const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
-    const shown = sorted([...threads.values()].map((t) => t.view).filter((v) => gone.has(v.id) || isOpen(v) === (filter === "open")));
+    const shown = sorted([...threads.values()].map((t) => t.view).filter((v) => isKept(v.id) || isOpen(v) === (filter === "open")));
     const cards = [...(composing ? [composerCard()] : []), ...shown.map(threadCard)];
     if (cards.length === 0 && filter === "open" && listed) cards.push(el("p", "comments-empty", "No open comments. Press Comment, then click the page."));
     if (cards.length === 0 && filter === "resolved" && resolvedListed) cards.push(el("p", "comments-empty", "No resolved comments."));
@@ -457,11 +475,13 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   $("folio-comments-close").addEventListener("click", () => showPanel(false));
   openTab.addEventListener("click", () => {
     filter = "open";
-    render();
+    leave();
+    changed();
   });
   resolvedTab.addEventListener("click", () => {
     filter = "resolved";
-    render();
+    leave();
+    changed();
     if (!resolvedListed) void readList("resolved");
   });
 
