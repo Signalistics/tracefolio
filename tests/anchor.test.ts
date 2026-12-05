@@ -259,6 +259,23 @@ group("locate", () => {
     expect(locate(anchor, changed)).toBeNull();
   });
 
+  test("on the version it was made on, the path alone finds a spot whose words the page changed; on another, null", () => {
+    const anchor = anchorOf(describe(one(page(`<p>Seen 0 times</p><p id="b">other</p>`), "p")));
+    const changed = page(`<p>Seen 3 times</p><p id="b">other</p>`);
+    expect(locate(anchor, changed, { made: true })).toEqual({ element: one(changed, "p"), range: null });
+    expect(locate(anchor, changed, { made: false })).toBeNull();
+    expect(locate(anchor, changed)).toBeNull();
+    // the quote, when it is there, still decides, made or not
+    const moved = page(`<p>new first</p><p>Seen 0 times</p>`);
+    expect(locate(anchor, moved, { made: true })?.element).toBe(one(moved, "p:nth-of-type(2)"));
+    // a path that names nothing finds nothing either way
+    expect(locate(anchor, page(`<div>Seen 3 times</div>`), { made: true })).toBeNull();
+    // a quote only of white space falls back to the path the same way
+    const blank = { file: "index.html", path: "body > p:nth-of-type(1)", quote: { exact: "  ", prefix: "", suffix: "" }, label: "" };
+    expect(locate(blank, changed, { made: true })?.element).toBe(one(changed, "p"));
+    expect(locate(blank, changed)).toBeNull();
+  });
+
   test("with the same words twice, the prefix and suffix choose the one described", () => {
     const doc = page(`<p>cats say: hello there, friend</p><p>dogs say: hello there, pal</p>`);
     const { path: _path, ...described } = describe(selectText(doc, "p:nth-of-type(2)", "hello there"));
@@ -324,7 +341,7 @@ group("finder", () => {
     Object.defineProperty(doc, "body", { get: () => (readings++, body) });
     const find = finder(doc);
     expect(readings).toBe(0); // nothing read until an anchor with a quote asks
-    const found = anchors.map(find);
+    const found = anchors.map((a) => find(a));
     expect(readings).toBe(1);
     expect(found.map((f) => f?.element ?? null)).toEqual(expected.map((f) => f?.element ?? null));
     expect(found.map((f) => f?.range?.toString() ?? null)).toEqual(expected.map((f) => f?.range?.toString() ?? null));

@@ -238,6 +238,9 @@ function rangeOver(doc: Document, reading: Reading, start: number, end: number):
 }
 
 export type Spot = { element: Element; range: Range | null };
+// `made`: the anchor was made on the version of the page in `doc`, so a page that changed its own words
+// since (a counter, a clock) has not moved the spot: there the path alone is trusted when the quote is gone.
+export type FindOptions = { made?: boolean };
 
 // A finder for `doc` as it is now: it gives each anchor's spot in the document, or null when it is not
 // there any more, and reads the document's text once, the first time an anchor with a quote asks, for
@@ -245,16 +248,18 @@ export type Spot = { element: Element; range: Range | null };
 // With a quote: the element the path names when it still holds the quote; otherwise the place in the
 // whole text whose context agrees best with the quote's prefix and suffix (the first, when tied), in the
 // smallest element holding all of it. A quote found nowhere gives null even when the path still names
-// an element: its words changed, so it is not the spot. With no quote, the path alone.
+// an element: its words changed, so it is not the spot; unless the anchor was made on this version
+// (`made`), when the element the path names is. With no quote, the path alone.
 // Each anchor: one indexOf scan of the read text for the quote, and up to prefix + suffix character
 // comparisons at each place it is found.
-export function finder(doc: Document): (anchor: Anchor) => Spot | null {
+export function finder(doc: Document): (anchor: Anchor, options?: FindOptions) => Spot | null {
   let reading: Reading | undefined;
-  return (anchor) => {
+  return (anchor, { made = false } = {}) => {
     const named = anchor.path === undefined ? null : elementAt(doc, anchor.path);
-    if (anchor.quote === undefined) return named === null ? null : { element: named, range: null };
+    const byPath = named === null ? null : { element: named, range: null };
+    if (anchor.quote === undefined) return byPath;
     const quote = { exact: readAs(anchor.quote.exact).replace(/^ | $/g, ""), prefix: readAs(anchor.quote.prefix), suffix: readAs(anchor.quote.suffix) };
-    if (quote.exact === "") return null; // only white space: nothing a person reads
+    if (quote.exact === "") return made ? byPath : null; // only white space: nothing a person reads
     reading ??= readingOf(doc);
     const { text } = reading;
     let best = -1;
@@ -271,7 +276,7 @@ export function finder(doc: Document): (anchor: Anchor) => Spot | null {
         inNamed = held;
       }
     }
-    if (best < 0) return null;
+    if (best < 0) return made ? byPath : null;
     const range = rangeOver(doc, reading, best, best + quote.exact.length);
     if (inNamed) return { element: named!, range };
     return { element: elementOf(range.commonAncestorContainer), range };
@@ -279,8 +284,8 @@ export function finder(doc: Document): (anchor: Anchor) => Spot | null {
 }
 
 // One anchor's spot in `doc` (see finder): one walk of the body building its read text.
-export function locate(anchor: Anchor, doc: Document): Spot | null {
-  return finder(doc)(anchor);
+export function locate(anchor: Anchor, doc: Document, options?: FindOptions): Spot | null {
+  return finder(doc)(anchor, options);
 }
 
 // The artifact file a page at this address is (see pageAddress). The runtime runs only in pages the

@@ -1,24 +1,26 @@
 // Comments in the page: comment mode and the pins. The viewer shell (src/ui/comments.js) holds every
-// thread; the page is told only each open thread's id, number and anchor, whether comment mode is on,
-// and which spot to show. It tells the shell which spot was picked, which pin was clicked, which threads'
+// thread; the page is told only each open thread's id, number and anchor, and whether it was made on the
+// version shown, whether comment mode is on, and which spot to show. It tells the shell which spot was picked, which pin was clicked, which threads'
 // spots it cannot find, and that the person left comment mode. No comment's text or author ever comes
 // here. Anchors are described and found by ./anchor; nothing here decides what an anchor is.
 //
-//   shell → page (pushes)  comments.mode {on}, comments.threads {threads: [{id, n, anchor}], active}, comments.reveal {id}
+//   shell → page (pushes)  comments.mode {on}, comments.threads {threads: [{id, n, anchor, made}], active}, comments.reveal {id}
 //   page → shell (calls)   comments.ui: ready [], picked [anchor], pin [id], placed [{missing}], left []
 //
 // The runtime adds one element to the page, the pins' host, on the root element (so a page that rebuilds
 // its body keeps it, and it is put back if the page removes it), drawn inside a closed shadow root.
 import type { Anchor } from "../../src/domain/comments/anchor";
-import { describe, fileOf, locate } from "./anchor";
+import { describe, fileOf, finder } from "./anchor";
 import { call, onPush } from "./bridge";
 
-type Thread = { id: string; n: number; anchor: Anchor };
+// `made`: the thread was made on the version of the page shown (see FindOptions in ./anchor).
+type Thread = { id: string; n: number; anchor: Anchor; made: boolean };
 // A thread of this file and where its spot is: the element found (null: not found), since when it has
 // gone unfound, and its pin.
 type Spot = { thread: Thread; element: Element | null; unfoundSince: number | null; pin: HTMLButtonElement };
 
-// Spots are found again at most this often while the page changes its DOM.
+// Spots not found, or whose element left the document, are looked for again at most this often while
+// the page changes its DOM.
 const RELOCATE_MS = 250;
 // A spot unfound for this long is reported missing; found again, it is taken off the list at once.
 const MISSING_AFTER_MS = 1000;
@@ -52,7 +54,7 @@ const HELD = [
 
 const isThread = (t: unknown): t is Thread => {
   const v = t as Thread | null;
-  return typeof v === "object" && v !== null && typeof v.id === "string" && typeof v.n === "number" &&
+  return typeof v === "object" && v !== null && typeof v.id === "string" && typeof v.n === "number" && typeof v.made === "boolean" &&
     typeof v.anchor === "object" && v.anchor !== null && typeof v.anchor.file === "string";
 };
 
@@ -133,18 +135,23 @@ export function installComments(): void {
 
   function scheduleLocate(): void {
     if (locateTimer !== 0 || spots.size === 0) return;
-    locateTimer = window.setTimeout(relocate, Math.max(0, lastLocate + RELOCATE_MS - Date.now()));
+    locateTimer = window.setTimeout(() => relocate(false), Math.max(0, lastLocate + RELOCATE_MS - Date.now()));
   }
 
-  function relocate(): void {
+  // `all` (the thread list changed): every spot is looked for. Otherwise only spots not found, or whose
+  // element left the document: a found element still in the document keeps its pin even when the page
+  // changes its words. One reading of the document's text serves every spot looked for in a pass.
+  function relocate(all: boolean): void {
     clearTimeout(locateTimer);
     locateTimer = 0;
     lastLocate = Date.now();
     const now = Date.now();
+    const find = finder(document);
     for (const spot of spots.values()) {
+      if (!all && spot.element?.isConnected) continue;
       let found: Element | null = null;
       try {
-        found = locate(spot.thread.anchor, document)?.element ?? null;
+        found = find(spot.thread.anchor, { made: spot.thread.made })?.element ?? null;
       } catch {
         // an anchor that cannot be read finds nothing
       }
@@ -201,7 +208,7 @@ export function installComments(): void {
       spot.pin.setAttribute("aria-label", `Comment ${thread.n}`);
       spot.pin.setAttribute("aria-current", String(thread.id === active));
     }
-    relocate();
+    relocate(true);
   }
 
   function reveal(data: unknown): void {

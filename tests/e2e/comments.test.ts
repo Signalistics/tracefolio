@@ -551,6 +551,52 @@ describe("versions and files", () => {
     }
   });
 
+  test("a comment on words the page changes itself keeps its pin while the page is open and after a reload, and is gone from a version without them", async () => {
+    const id = await publish(r, `<title>Counter</title>
+<p id="seen">Seen 0 times</p>
+<p>Words that stay.</p>
+<script>
+  const seen = Number(localStorage.getItem("seen") ?? 0);
+  const p = document.getElementById("seen");
+  p.textContent = "Seen " + seen + " times";
+  setTimeout(() => {
+    localStorage.setItem("seen", String(seen + 1));
+    p.textContent = "Seen " + (seen + 1) + " times";
+  }, 1000);
+</script>`);
+    await startThread(id, { text: "counted", anchor: quoteOf("#seen", "Seen 0 times") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      expect(await pinOn(page, 1, "#seen")).toBe(true);
+      await untilFrame(page, "the page to change its words", () => document.getElementById("seen")?.textContent === "Seen 1 times");
+      await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
+      expect(await pinOn(page, 1, "#seen")).toBe(true);
+      expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
+
+      // Reloaded, the page shows other words from the start; on the version the thread was made on, its path holds.
+      await inFrame(page, () => {
+        (window as unknown as { before: boolean }).before = true;
+      });
+      await page.click("#folio-reload");
+      await untilFrame(page, "the reloaded page", () =>
+        !(window as unknown as { before?: boolean }).before && document.readyState === "complete" && document.getElementById("seen")?.textContent !== "Seen 0 times");
+      expect(await pinOn(page, 1, "#seen")).toBe(true);
+      await Bun.sleep(1500);
+      expect(await pinOn(page, 1, "#seen")).toBe(true);
+      expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
+
+      // A new version without those words: the spot is gone there.
+      await publishVersion(id, 1, `<title>Counter</title><p id="seen">Different words now.</p><p>Words that stay.</p>`);
+      await untilFrame(page, "version 2", () => document.getElementById("seen")?.textContent === "Different words now.");
+      await waitFor(page, "thread 1 said to be gone", (s: string) => document.querySelector(`${s} .thread-note`)?.textContent === "The spot this was on is not on this version.", card(1));
+      expect(await pins(page)).toEqual([]);
+    } finally {
+      await close(tab);
+    }
+  });
+
   // RF2
   test("a page that rebuilds its body after load with the same words keeps its pin, and nothing is called missing", async () => {
     const id = await publish(r, `<title>Rebuilt</title>

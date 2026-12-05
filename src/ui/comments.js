@@ -4,8 +4,8 @@
 // read and write comments (the artifact's info carries openComments only for a viewer who may), what
 // each viewer may do with a thread or a comment (the views' canDelete), and checks all that is sent.
 //
-// The page in the frame is not trusted. It is told only the open threads' ids, numbers and anchors,
-// whether comment mode is on, and which spot to show; no comment's text or author, and no stream event,
+// The page in the frame is not trusted. It is told only the open threads' ids, numbers and anchors (and
+// whether each was made on the version shown), whether comment mode is on, and which spot to show; no comment's text or author, and no stream event,
 // ever goes to it. What it says (fromPage) is acted on only as written there, and never makes a
 // request to the server by itself.
 import { SESSION_EXPIRED, api } from "./api.js";
@@ -93,11 +93,13 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   // ---- what the page is told ----
 
-  // The open threads with a spot; the one open in the panel, while the panel is, has its pin marked.
+  // The open threads with a spot, each saying whether it was made on the version shown (where the page
+  // trusts its path when its words changed); the one open in the panel, while the panel is, has its pin marked.
   function sendThreads() {
     const pinned = allowed ? openViews().filter((v) => v.anchor !== null && !gone.has(v.id)) : [];
+    const shownVersion = versionOnScreen();
     pushToPage("comments.threads", {
-      threads: pinned.map(({ id, n, anchor }) => ({ id, n, anchor })),
+      threads: pinned.map(({ id, n, anchor, version }) => ({ id, n, anchor, made: version === shownVersion })),
       active: !panel.hidden && pinned.some((v) => v.id === active) ? active : null,
     });
   }
