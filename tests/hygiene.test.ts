@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { INDEX_FILE } from "../src/domain/paths";
 
 const ROOT = join(import.meta.dir, "..");
 const SKIPPED = new Set(["bun.lock"]);
@@ -219,5 +220,14 @@ describe("docs", () => {
     const file = join(ROOT, "docs", "install.md");
     const guide = existsSync(file) ? readFileSync(file, "utf8") : "";
     expect([...names].filter((name) => !new RegExp(`\\b${name}\\b`).test(guide)).sort()).toEqual([]);
+  });
+});
+
+// The viewer shell is served as plain JS modules and cannot import a .ts constant, so it keeps its own
+// copy of the entry file's name. This keeps that copy equal to INDEX_FILE.
+describe("copies the shell keeps", () => {
+  test("src/ui/bridge.js sends the entry file named by INDEX_FILE as the page", () => {
+    const source = readFileSync(join(ROOT, "src", "ui", "bridge.js"), "utf8");
+    expect(source).toContain(`if (path === ${JSON.stringify(INDEX_FILE)}) {\n      form.set("page", blob);`);
   });
 });

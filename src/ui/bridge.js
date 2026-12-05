@@ -117,6 +117,8 @@ function publishForm(arg, baseVersion) {
       continue;
     }
     const blob = typeof file.content === "string" ? new Blob([file.content]) : file.content;
+    // The entry file's name: INDEX_FILE in src/domain/paths.ts, written again here because the shell is
+    // served as plain JS modules and cannot import it (tests/hygiene.test.ts holds the two equal).
     if (path === "index.html") {
       form.set("page", blob); // the page always travels as `page`
       continue;
