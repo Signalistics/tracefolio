@@ -105,7 +105,9 @@ against it; nothing sends a page or a comment to a model yet.
   was saved for: changing a provider's address to another scheme, host or port is refused until the
   key is entered again or removed, so an edit cannot hand one server's key to another. Only admins
   are shown an instance provider's address and the end of its key; everyone else gets its name, its
-  models and whether it is remote.
+  models and whether it is remote. When a provider's own words are passed on in an error, its
+  address as it was entered is taken out first; a provider that names its host some other way in
+  its error is quoted as it wrote it.
 - **The key file.** Anyone who can read both the database and `model-secrets.key` (or the value of
   `FOLIO_MODEL_SECRET`) can read every saved key. Keep the backup of one as private as the other,
   and if the file may have leaked, replace the keys at the providers. If the file is lost or
