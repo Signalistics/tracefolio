@@ -210,9 +210,11 @@ async function commentMode(page: Page): Promise<void> {
   });
 }
 
-async function close(tab: Tab): Promise<void> {
-  await tab.page.close();
-  expect(tab.errors).toEqual([]);
+// Waits until the page shows no pin.
+async function noPins(page: Page): Promise<void> {
+  await untilFrame(page, "the pins to go", () =>
+    ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [])
+      .flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
 }
 
 const PAGE = `<title>Plan</title>
@@ -233,8 +235,9 @@ describe("who sees comments", () => {
       await waitFor(owner.page, "the count", () => document.querySelector("#folio-comments-toggle")?.textContent?.replace(/\s+/g, " ").trim() === "Comments 2");
       expect(await shown(owner.page, "#folio-comment")).toBe(true);
       expect(await pinOn(owner.page, 1, "#first")).toBe(true);
+      expect(owner.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(owner);
+      await owner.page.close();
     }
 
     const viewer = await openViewer(id, alice);
@@ -244,8 +247,9 @@ describe("who sees comments", () => {
       expect(await shown(viewer.page, "#folio-comment")).toBe(false);
       expect(await shown(viewer.page, "#folio-comments")).toBe(false);
       expect(await pins(viewer.page)).toEqual([]);
+      expect(viewer.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(viewer);
+      await viewer.page.close();
     }
   });
 });
@@ -301,8 +305,9 @@ describe("comment mode", () => {
       await untilFrame(page, "the page to hear the click", () => (window as unknown as { heard: string[] }).heard.includes("first"));
       expect(await page.$("#folio-comments-list .composer")).toBeNull();
       expect(await threadsOf(id)).toHaveLength(1);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -329,8 +334,9 @@ describe("comment mode", () => {
       const [thread] = await threadsOf(id);
       expect(thread.anchor.quote.exact).toBe("other words");
       expect(await pinOn(page, 1, "#second")).toBe(true);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -359,8 +365,9 @@ describe("comment mode", () => {
         return all.some((b) => b.getAttribute("aria-current") === "true") ? all.map((b) => ({ text: b.textContent, label: null, current: null, left: 0, bottom: 0 })) : null;
       });
       expect(marked.map((p) => p.text)).toEqual(["1"]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 });
@@ -379,8 +386,9 @@ describe("comment mode and links", () => {
       expect(await textOf(page, "#folio-comments-list .composer .where")).toBe("“Go to the other file”");
       await Bun.sleep(500); // time for a navigation the click might have started
       expect(await inFrame(page, () => [document.getElementById("go") !== null, location.pathname.endsWith("other.html")])).toEqual([true, false]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 });
@@ -397,8 +405,9 @@ describe("pins and the panel", () => {
       await untilFrame(page, "the host back on the root element", () =>
         (window as unknown as { __folioTestRoots: ShadowRoot[] }).__folioTestRoots[0]!.host.parentNode === document.documentElement);
       expect(await pinOn(page, 1, "#first")).toBe(true);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -432,8 +441,9 @@ describe("pins and the panel", () => {
         ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [])
           .flatMap((root) => [...root.querySelectorAll("button")]).find((b) => b.textContent === "2")?.getAttribute("aria-current") === "true");
       expect((await pins(page)).filter((p) => p.current === "true").map((p) => p.text)).toEqual(["2"]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -459,8 +469,7 @@ describe("pins and the panel", () => {
 
       await press(page, `${card(1)}`, "Resolve");
       await waitFor(page, "the card to leave Open", (s: string) => document.querySelector(s) === null, card(1));
-      await untilFrame(page, "the pin to go", () =>
-        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? []).flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
+      await noPins(page);
       await waitFor(page, "the count", () => document.querySelector("#folio-comments-toggle")?.textContent?.replace(/\s+/g, " ").trim() === "Comments 0");
       expect(await textOf(page, "#folio-comments-list")).toBe("No open comments. Press Comment, then click the page.");
       await press(page, "#folio-comments", "Resolved");
@@ -486,10 +495,10 @@ describe("pins and the panel", () => {
       await press(page, `${card(1)} .question`, "Delete");
       await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
       expect(await threadsOf(id)).toEqual([]);
-      await untilFrame(page, "the pin to go", () =>
-        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? []).flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
+      await noPins(page);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -508,10 +517,10 @@ describe("pins and the panel", () => {
       await waitFor(page, "alice's reply", (s: string) => document.querySelector(s)?.textContent?.includes("And a reply") === true, card(1));
       await call("DELETE", `/api/artifacts/${id}/comments/${thread.id}`, alice);
       await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
-      await untilFrame(page, "the pin to go", () =>
-        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? []).flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
+      await noPins(page);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 });
@@ -547,8 +556,9 @@ describe("versions and files", () => {
       await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
       expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
       expect((await pins(page)).map((p) => p.text)).toEqual(["3"]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -593,8 +603,9 @@ describe("versions and files", () => {
       await untilFrame(page, "version 2", () => document.getElementById("seen")?.textContent === "Different words now.");
       await waitFor(page, "thread 1 said to be gone", (s: string) => document.querySelector(`${s} .thread-note`)?.textContent === "The spot this was on is not on this version.", card(1));
       expect(await pins(page)).toEqual([]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -616,8 +627,9 @@ describe("versions and files", () => {
       expect(lists()).toBe(before + 1);
       expect(tab.requests.some((q) => q.startsWith(`GET /api/artifacts/${id}/events?v=1`))).toBe(true);
       expect(await pinOn(page, 1, "#first")).toBe(true);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -637,8 +649,9 @@ describe("versions and files", () => {
       await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
       expect(await pinOn(page, 1, ".again #first")).toBe(true);
       expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 });
@@ -691,8 +704,9 @@ describe("the page is not trusted", () => {
       await say(9010, "pin", [thread.id]);
       expect(reads()).toBe(1);
       expect(tab.requests.filter((q) => q.includes("/comments") && !q.startsWith("GET "))).toEqual([]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -710,8 +724,9 @@ describe("the page is not trusted", () => {
       await press(page, `${card(1)} .box`, "Comment");
       await waitFor(page, "the thread said to be deleted", (s: string) => document.querySelector(s)?.textContent?.includes("This thread was deleted.") === true, card(1));
       expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Half a thou");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 
@@ -737,8 +752,9 @@ describe("the page is not trusted", () => {
       expect(everything).toContain("First paragraph of the plan");
       expect(everything).toContain('aria-label="Comment 1"');
       for (const word of [sentence, later, "alice"]) expect(everything).not.toContain(word);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
-      await close(tab);
+      await tab.page.close();
     }
   });
 });
