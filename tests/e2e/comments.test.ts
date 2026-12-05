@@ -71,7 +71,7 @@ async function publishVersion(id: string, base: number, page: string, files: Rec
 // network would, "late" goes through after LATE_MS.
 type Trouble = "busy" | "drop" | "late";
 type Tab = { page: Page; errors: string[]; requests: string[]; trouble: ((request: string) => Trouble | null) | null };
-const LATE_MS = 1500;
+const LATE_MS = 3000; // past a frame move: the bridge may wait a second for the page to save first
 
 // A fresh tab signed in through the gateway (identity on app-origin requests only, as Caddy adds it).
 // Every shadow root a content-origin document attaches is kept on its window as __folioTestRoots, so a
@@ -1006,6 +1006,40 @@ describe("the page is not trusted", () => {
       const threadLists = heard.map((m) => JSON.parse(m)).filter((m) => m.push === "comments.threads");
       expect(threadLists.filter((m) => m.data.threads.length > 0)).toEqual([]);
       expect(await pins(page)).toEqual([]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("after access drops, a version picked while the artifact's info is read again is sent no thread either", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    await publishVersion(id, 1, `${PAGE}<p>And a third paragraph.</p>${PORT_THIEF}`);
+    await grant(id, "comment");
+    await startThread(id, { text: "Seen before the change", version: 2, anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id, alice);
+    const { page } = tab;
+    const infoReads = () => tab.requests.filter((q) => q === `GET /api/artifacts/${id}`).length;
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      const before = infoReads();
+      // The info read again after the change comes late, and so does the list the new version's stream reads
+      // (which would otherwise withdraw the comments first, with its 404).
+      const late = [`GET /api/artifacts/${id}`, `GET /api/artifacts/${id}/comments?show=open`];
+      tab.trouble = (q) => (late.includes(q) ? "late" : null);
+      await grant(id, "view");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // the shell checks its link
+      const deadline = Date.now() + WAIT_MS;
+      while (infoReads() === before && Date.now() < deadline) await Bun.sleep(20);
+      expect(infoReads()).toBe(before + 1);
+      await page.select("#folio-version", "1"); // a newer move, while that read is on its way
+      await untilFrame(page, "version 1 under the new link", () =>
+        document.readyState === "complete" && !document.body.innerText.includes("third paragraph") && (window as unknown as Thief).stolen !== undefined);
+      await waitFor(page, "the comments to go", () => document.querySelector<HTMLElement>("#folio-comments-toggle")?.hidden === true);
+      await Bun.sleep(500); // time for the new document's word to the shell, and any answer
+      const heard = await inFrame(page, () => (window as unknown as Thief).heard);
+      const threadLists = heard.map((m) => JSON.parse(m)).filter((m) => m.push === "comments.threads");
+      expect(threadLists.filter((m) => m.data.threads.length > 0)).toEqual([]);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();

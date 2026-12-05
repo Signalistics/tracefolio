@@ -173,14 +173,15 @@ function linkFailed(err) {
 }
 
 // The page now in the frame saves its storage before the frame moves on (the bridge waits at most a
-// second for it), so the next document's snapshot has everything the page wrote. `before`, when given,
-// is awaited too, before the frame moves. A move made after another one has started is dropped: the
-// newer one is what the viewer asked for.
+// second for it), so the next document's snapshot has everything the page wrote. Every move also waits
+// for a read of the artifact's info after an access change that is still on its way (accessRead). A move
+// made after another one has started is dropped: the newer one is what the viewer asked for.
 let moves = 0;
-async function moveFrame(pick, before = null) {
+let accessRead = null; // the info read again after an access change, while it is on its way
+async function moveFrame(pick) {
   const mine = ++moves;
   await bridge.flush();
-  if (before !== null) await before();
+  await accessRead;
   if (closed || mine !== moves) return;
   const link = pick();
   frameLink = link;
@@ -189,14 +190,20 @@ async function moveFrame(pick, before = null) {
 
 function load(link) {
   // A link of another access epoch: who may see what changed, so what this viewer may do with comments may
-  // have too. The artifact's info is read (and the comments told) before the frame moves, so the next
-  // document is never sent threads its viewer may no longer read.
-  const accessMoved = shownEpoch !== null && link.epoch !== shownEpoch;
+  // have too. The artifact's info is read (and the comments told) before the frame moves, this move or any
+  // made while the read is on its way, so no next document is sent threads its viewer may no longer read.
+  if (shownEpoch !== null && link.epoch !== shownEpoch) {
+    const read = accessChanged();
+    accessRead = read;
+    void read.finally(() => {
+      if (accessRead === read) accessRead = null;
+    });
+  }
   shownEpoch = link.epoch;
   versionPicker.value = String(link.version);
   renderExport(link.version);
   follow(link.version);
-  void moveFrame(() => link, accessMoved ? accessChanged : null);
+  void moveFrame(() => link);
 }
 
 // Reads the artifact's info again after its access changed, for the comments to follow it (their button,
