@@ -144,6 +144,12 @@ describe("instance providers", () => {
     expect(instanceProviders(db)).toEqual([]);
   });
 
+  test("a refused provider name says in words what a name may contain, not as a pattern", () => {
+    expect(() => addInstanceProvider(db, cfg, { ...input, name: "Has Space" })).toThrow(
+      "a provider name is 1 to 64 characters: lowercase letters a to z, digits, dots, underscores and hyphens, starting with a letter or a digit",
+    );
+  });
+
   test("a key too short to hide four characters keeps no last four", () => {
     expect(addInstanceProvider(db, cfg, { ...input, key: "abcd" }).keyLast4).toBeNull();
   });

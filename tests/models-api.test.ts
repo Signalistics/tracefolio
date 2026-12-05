@@ -76,6 +76,10 @@ describe("what a person sees", () => {
     expect(bob.apiStyles).toEqual(["openai-chat", "openai-responses", "anthropic"]);
   });
 
+  test("the view says in words what a provider name may contain, for the form's hint", async () => {
+    expect((await view("alice")).providerNameRule).toBe("1 to 64 characters: lowercase letters a to z, digits, dots, underscores and hyphens, starting with a letter or a digit");
+  });
+
   test("a member's whole answer never holds an instance provider's address or key ending", async () => {
     const { provider } = await okJson(await addLan(), 201);
     await okJson(await call("PUT", "/defaults/default", as("alice"), { providerId: provider.id, model: "model-one", level: null }));

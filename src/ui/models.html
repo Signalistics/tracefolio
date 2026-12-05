@@ -53,7 +53,8 @@
     <form id="folio-provider-form" class="stack model-form" method="post" action="/api/models/providers">
       <h3 id="folio-provider-form-title" class="form-title">Add a provider</h3>
       <label class="signin-label" for="folio-provider-name">Name</label>
-      <input id="folio-provider-name" class="field" autocapitalize="none" spellcheck="false" required>
+      <input id="folio-provider-name" class="field" autocapitalize="none" spellcheck="false" aria-describedby="folio-provider-name-hint" required>
+      <p id="folio-provider-name-hint" class="muted"></p>
       <label class="signin-label" for="folio-provider-url">Base URL</label>
       <input id="folio-provider-url" class="field" inputmode="url" autocapitalize="none" spellcheck="false" required>
       <label class="signin-label" for="folio-provider-api">API style</label>

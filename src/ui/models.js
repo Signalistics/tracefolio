@@ -1,7 +1,8 @@
 // The Models page: the model each of the person's roles uses, their own cloud keys, and for admins the
 // instance's providers and the default roles for everyone. Display only: the lists, the levels and API
-// styles offered, what a role falls back to and every "remote" mark are /api/models's answer, read again
-// after each change; the server decides what may be saved, and its messages are shown as they are.
+// styles offered, the provider name's hint, what a role falls back to and every "remote" mark are
+// /api/models's answer, read again after each change; the server decides what may be saved, and its
+// messages are shown as they are.
 // A key is typed into a password field, sent once and never shown: the lists show its last four.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
 import { el } from "./dom.js";
@@ -38,6 +39,7 @@ const providerNote = $("folio-provider-note");
 const providerForm = $("folio-provider-form");
 const providerFormTitle = $("folio-provider-form-title");
 const providerName = $("folio-provider-name");
+const providerNameHint = $("folio-provider-name-hint");
 const providerUrl = $("folio-provider-url");
 const providerApi = $("folio-provider-api");
 const providerKey = $("folio-provider-key");
@@ -411,6 +413,7 @@ async function start() {
     view = await api("/api/models");
     options(keyService, view.catalog.map((c) => [c.id, c.name]));
     options(providerApi, view.apiStyles.map((s) => [s, words(STYLE_LABELS, s)]));
+    providerNameHint.textContent = view.providerNameRule;
     render();
     status.hidden = true;
   } catch (err) {

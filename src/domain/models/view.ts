@@ -4,7 +4,7 @@
 // default names its provider, only the provider's id, name and remote mark.
 import type { Database } from "bun:sqlite";
 import { API_STYLES, CATALOG } from "./catalog";
-import { providersFor, type Provider } from "./providers";
+import { PROVIDER_NAME_RULE, providersFor, type Provider } from "./providers";
 import { defaultProviders, defaultsView, LEVELS, roleView } from "./roles";
 
 type Brief = Pick<Provider, "id" | "name" | "remote">;
@@ -28,12 +28,12 @@ export function defaultsShown(db: Database) {
 }
 
 // Everything the Models page and the picker read, for this person. `admin` is the caller's answer to
-// whether they are one. The levels, API styles and (for an admin) the providers a default may name come
-// with it, so a page offers only what the domain accepts.
+// whether they are one. The levels, API styles, what a provider name may contain and (for an admin) the
+// providers a default may name come with it, so a page offers only what the domain accepts.
 export function modelsView(db: Database, person: string, admin: boolean) {
   const providers = providersFor(db, person).map((p) => (admin || p.owner !== null ? p : shared(p)));
   return {
-    admin, catalog: CATALOG, levels: LEVELS, apiStyles: API_STYLES, providers, roles: rolesShown(db, person),
+    admin, catalog: CATALOG, levels: LEVELS, apiStyles: API_STYLES, providerNameRule: PROVIDER_NAME_RULE, providers, roles: rolesShown(db, person),
     ...(admin ? { defaults: defaultsShown(db), defaultProviders: defaultProviders(db).map(toPick) } : {}),
   };
 }

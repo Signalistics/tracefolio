@@ -8,6 +8,8 @@ const PREFIX = "folio_";
 // The one shape for user names (token names, the user a token acts for, the gateway's Remote-User
 // and group names): lowercase, URL- and shell-safe.
 export const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+// The same shape in words, for a person to read: change the two together.
+export const NAME_IN_WORDS = "1 to 64 characters: lowercase letters a to z, digits, dots, underscores and hyphens, starting with a letter or a digit";
 
 export class InvalidNameError extends Error {
   readonly code = "invalid_name";

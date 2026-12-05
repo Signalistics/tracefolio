@@ -129,6 +129,7 @@ describe("the Models page", () => {
       expect(await page.title()).toBe("Models · TraceFolio");
       await visible(page, "#folio-providers-section");
       await visible(page, "#folio-defaults-section");
+      expect(await textOf(page, "#folio-provider-name-hint")).toStartWith("1 to 64 characters: lowercase letters a to z");
       await page.type("#folio-provider-name", "lan");
       await page.type("#folio-provider-url", fake.url);
       await page.select("#folio-provider-api", "openai-chat");

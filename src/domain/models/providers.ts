@@ -5,7 +5,7 @@
 import type { Database } from "bun:sqlite";
 import type { Config } from "../../config";
 import { newId } from "../ids";
-import { NAME } from "../tokens";
+import { NAME, NAME_IN_WORDS } from "../tokens";
 import { API_STYLES, CATALOG, isRemote, type ApiStyle } from "./catalog";
 import { decryptKey, encryptKey } from "./crypto";
 import { ModelError } from "./errors";
@@ -63,9 +63,12 @@ function instanceRow(db: Database, id: string): Row {
   return row;
 }
 
+// What a provider name may contain, in the words the refusal and the provider form's hint both use.
+export const PROVIDER_NAME_RULE = NAME_IN_WORDS;
+
 function checkedName(name: unknown): string {
   if (typeof name !== "string" || !NAME.test(name)) {
-    throw new ModelError("bad_request", `a provider name must match ${NAME.source}`);
+    throw new ModelError("bad_request", `a provider name is ${PROVIDER_NAME_RULE}`);
   }
   return name;
 }
