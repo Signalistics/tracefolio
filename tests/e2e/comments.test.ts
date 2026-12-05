@@ -57,14 +57,15 @@ async function publishVersion(id: string, base: number, page: string, files: Rec
 // ---- the browser ----
 
 // `requests`: every request the tab made to the app, as "METHOD /path?query".
-type Tab = { page: Page; errors: string[]; requests: string[] };
+// `trouble`, when a test sets it, says which app requests fail: "busy" answers 503, "drop" fails as a network would.
+type Tab = { page: Page; errors: string[]; requests: string[]; trouble: ((request: string) => "busy" | "drop" | null) | null };
 
 // A fresh tab signed in through the gateway (identity on app-origin requests only, as Caddy adds it).
 // Every shadow root a content-origin document attaches is kept on its window as __folioTestRoots, so a
 // test can look inside the runtime's closed one; nothing else of the page changes.
 async function openTab(headers: Record<string, string> = bob): Promise<Tab> {
   const page = await browser.newPage();
-  const tab: Tab = { page, errors: [], requests: [] };
+  const tab: Tab = { page, errors: [], requests: [], trouble: null };
   page.on("pageerror", (e) => tab.errors.push(String(e)));
   await page.evaluateOnNewDocument((origin) => {
     if (location.origin !== origin) return;
@@ -81,7 +82,17 @@ async function openTab(headers: Record<string, string> = bob): Promise<Tab> {
   page.on("request", (req) => {
     if (req.isInterceptResolutionHandled()) return;
     const toApp = req.url().startsWith(`${r.app}/`);
-    if (toApp) tab.requests.push(`${req.method()} ${new URL(req.url()).pathname}${new URL(req.url()).search}`);
+    const request = `${req.method()} ${new URL(req.url()).pathname}${new URL(req.url()).search}`;
+    if (toApp) tab.requests.push(request);
+    const trouble = toApp ? tab.trouble?.(request) : null;
+    if (trouble === "busy") {
+      void req.respond({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "the server is busy" } }) });
+      return;
+    }
+    if (trouble === "drop") {
+      void req.abort("failed");
+      return;
+    }
     void req.continue(toApp ? { headers: { ...req.headers(), ...headers } } : undefined);
   });
   return tab;
@@ -180,8 +191,10 @@ const shown = (page: Page, selector: string) => page.evaluate((s: string) => {
 }, selector);
 const textOf = (page: Page, selector: string) => page.$eval(selector, (e) => e.textContent?.replace(/\s+/g, " ").trim() ?? "");
 
-async function openViewer(id: string, headers = bob): Promise<Tab> {
+// `before` runs on the tab before the viewer is opened in it (a narrow window, failing requests).
+async function openViewer(id: string, headers = bob, before?: (tab: Tab) => Promise<void> | void): Promise<Tab> {
   const tab = await openTab(headers);
+  await before?.(tab);
   await tab.page.goto(`${r.app}/a/${id}`);
   await untilFrame(tab.page, "the page in the frame", () => document.readyState === "complete" && document.body?.innerText.trim() !== "");
   return tab;
@@ -493,6 +506,86 @@ describe("comment mode and links", () => {
 });
 
 describe("pins and the panel", () => {
+  test("a spot whose element has no box gets no pin and is not called missing", async () => {
+    const id = await publish(r, `${PAGE}<p id="hid" hidden>Hidden words for now.</p>`);
+    await startThread(id, { text: "first", anchor: quoteOf("#first", "First paragraph") });
+    await startThread(id, { text: "hidden", anchor: quoteOf("#hid", "Hidden words for now") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
+      expect((await pins(page)).map((p) => p.text)).toEqual(["1"]);
+      expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
+      await inFrame(page, () => {
+        document.getElementById("hid")!.hidden = false;
+      });
+      expect(await pinOn(page, 2, "#hid")).toBe(true);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("under 700 px wide the panel is a sheet at the bottom, over the page", async () => {
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id, bob, (t) => t.page.setViewport({ width: 600, height: 800 }));
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      const box = await page.evaluate(() => {
+        const panel = document.getElementById("folio-comments")!.getBoundingClientRect();
+        const frame = document.getElementById("folio-frame")!.getBoundingClientRect();
+        return { left: panel.left, right: panel.right, bottom: panel.bottom, top: panel.top, frameWidth: frame.width, width: innerWidth, height: innerHeight };
+      });
+      expect(box.left).toBe(0);
+      expect(box.right).toBe(box.width);
+      expect(box.bottom).toBe(box.height);
+      expect(box.top).toBeGreaterThan(box.height / 4); // at most 72% of the stage high
+      expect(box.frameWidth).toBe(box.width); // the page keeps its width under the sheet
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("a list that could not be read says so with Try again; a reply the network lost says so and keeps what was typed", async () => {
+    const id = await publish(r, PAGE);
+    await startThread(id, { text: "Started", anchor: quoteOf("#first", "First paragraph") });
+    const list = `GET /api/artifacts/${id}/comments?show=open`;
+    const tab = await openViewer(id, bob, (t) => {
+      t.trouble = (q) => (q === list ? "busy" : null);
+    });
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await waitFor(page, "the failure said", () => document.querySelector("#folio-comments-list .comments-failed")?.textContent?.includes("Comments could not be loaded.") === true);
+      expect(await page.$(card(1))).toBeNull();
+      tab.trouble = null;
+      await press(page, "#folio-comments-list", "Try again");
+      await page.waitForSelector(card(1), { timeout: WAIT_MS });
+      expect(await page.$("#folio-comments-list .comments-failed")).toBeNull();
+
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Kept after a failure");
+      tab.trouble = (q) => (q.startsWith("POST ") && q.endsWith("/replies") ? "drop" : null);
+      await press(page, `${card(1)} .box`, "Comment");
+      await waitFor(page, "the failure under the box", (s: string) => {
+        const error = document.querySelector<HTMLElement>(`${s} .box .box-error`);
+        return error !== null && !error.hidden && error.textContent !== "";
+      }, card(1));
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Kept after a failure");
+      tab.trouble = null;
+      await press(page, `${card(1)} .box`, "Comment");
+      await waitFor(page, "the reply", (s: string) => document.querySelectorAll(`${s} .comment`).length === 2, card(1));
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   test("the pins' host is put back when the page removes it", async () => {
     const id = await publish(r, PAGE);
     await startThread(id, { text: "kept", anchor: quoteOf("#first", "First paragraph") });
@@ -760,7 +853,12 @@ describe("the page is not trusted", () => {
   // port as the runtime sets its onmessage, and send the shell what it likes. No hook in the product.
   const PORT_THIEF = `<script>
     const set = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
-    Object.defineProperty(MessagePort.prototype, "onmessage", { configurable: true, get: set.get, set(fn) { window.stolen = this; set.set.call(this, fn); } });
+    Object.defineProperty(MessagePort.prototype, "onmessage", { configurable: true, get: set.get, set(fn) {
+      window.stolen = this;
+      this.addEventListener("message", (e) => window.heard.push(JSON.stringify(e.data))); // all the shell sends the page
+      set.set.call(this, fn);
+    } });
+    window.heard = [];
     window.say = (id, method, args) => new Promise((resolve) => {
       const heard = (e) => {
         if (e.data?.id !== id) return;
@@ -771,7 +869,7 @@ describe("the page is not trusted", () => {
       window.stolen.postMessage({ id, cap: "comments.ui", method, args });
     });
   </script>`;
-  type Thief = { stolen?: MessagePort; say: (id: number, method: string, args: unknown[]) => Promise<unknown> };
+  type Thief = { stolen?: MessagePort; heard: string[]; say: (id: number, method: string, args: unknown[]) => Promise<unknown> };
 
   test("a page holding the port: a pick with the mode off and a pin for a thread not held do nothing; a pin reads its thread once", async () => {
     const id = await publish(r, `${PAGE}${PORT_THIEF}`);
@@ -803,6 +901,24 @@ describe("the page is not trusted", () => {
       await say(9010, "pin", [thread.id]);
       expect(reads()).toBe(1);
       expect(tab.requests.filter((q) => q.includes("/comments") && !q.startsWith("GET "))).toEqual([]);
+
+      // Pins for the thread already open, and readys, draw nothing again (one ready first clears the missing mark).
+      await say(9011, "ready", []);
+      await waitFor(page, "the missing mark to go", (s: string) => document.querySelector(`${s} .thread-note`) === null, card(1));
+      await page.evaluate(() => {
+        const w = window as unknown as { draws: number };
+        w.draws = 0;
+        new MutationObserver((records) => (w.draws += records.length)).observe(document.getElementById("folio-comments-list")!, { childList: true, subtree: true, characterData: true, attributes: true });
+      });
+      await Promise.all(Array.from({ length: 20 }, (_, i) => say(9100 + i, "pin", [thread.id])));
+      await Promise.all(Array.from({ length: 20 }, (_, i) => say(9200 + i, "ready", [])));
+      expect(await page.evaluate(() => (window as unknown as { draws: number }).draws)).toBe(0);
+      expect(reads()).toBe(1);
+
+      // What the page heard from the shell: thread lists, the mode; no comment's text and no author.
+      const heard = await inFrame(page, () => (window as unknown as Thief).heard.join("\n"));
+      expect(heard).toContain('"push":"comments.threads"');
+      for (const word of ["Start of it", "A reply not read yet", "bob"]) expect(heard).not.toContain(word);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();

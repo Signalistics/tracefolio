@@ -65,6 +65,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   let asking = null; // a question in a card: {thread, comment}, comment undefined for the thread
   let clock = 0; // counts changes to the threads held, so a list asked for before one cannot undo it
   let missing = new Set(); // threads whose spot the document in the frame cannot find
+  let drawnVersion = null; // the version on screen when the panel was last drawn (cards say v<n> against it)
+  const listFailed = { open: false, resolved: false }; // the last read of that list failed
   const threads = new Map(); // id -> {view, stamp}
   const reads = new Map(); // id -> the number of the newest read of it; an older answer is dropped
   const inFlight = new Map(); // id -> how many reads of it are on their way
@@ -123,12 +125,14 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   // ---- reading ----
 
-  // A request refused: a 404 means this viewer may no longer read comments here, and everything goes.
-  function failed(err) {
-    if (err?.code === SESSION_EXPIRED) return; // the shell shows that
+  // A read refused with a 404 means this viewer may no longer read comments here, and everything goes; a
+  // lapsed sign-in the shell shows. True for those; any other failure is the caller's to say on screen.
+  function lost(err) {
     if (err?.status === 404) withdraw();
-    else console.error("Folio: comments could not be read", err);
+    return err?.status === 404 || err?.code === SESSION_EXPIRED;
   }
+
+  const messageOf = (err) => String(err?.message ?? err);
 
   async function readList(show) {
     const since = clock;
@@ -136,7 +140,10 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     try {
       ({ threads: views } = await api(`${base}/comments?show=${show}`));
     } catch (err) {
-      failed(err);
+      if (!lost(err) && allowed) {
+        listFailed[show] = true;
+        render();
+      }
       return;
     }
     if (!allowed) return;
@@ -153,6 +160,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
       if (held && held.view.updatedAt === view.updatedAt && held.view.comments.length === held.view.count) continue; // held whole
       upsert(view);
     }
+    listFailed[show] = false;
     if (show === "open") listed = true;
     else resolvedListed = true;
     changed();
@@ -176,7 +184,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     } catch (err) {
       if (reads.get(id) === mine && allowed) {
         if (err?.status === 404) await goneOrLost(id);
-        else failed(err);
+        else if (!lost(err)) showError(id, err);
       }
       return;
     } finally {
@@ -192,7 +200,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     try {
       await api(`${base}/comments?show=open`);
     } catch (err) {
-      failed(err);
+      if (!lost(err) && allowed) showError(id, err);
       return;
     }
     if (allowed) removed(id);
@@ -215,14 +223,22 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   // ---- writing ----
 
   // What the server refused shows in its own words; a 404 is a thread gone or access lost.
+  // What the server refused, or a failure of the server or the network, is said in its own words; a 404
+  // is a thread gone or access lost.
   async function refused(id, err, show) {
     if (!allowed || err?.code === SESSION_EXPIRED) return;
     if (err?.status === 404) {
-      if (id === NEW) failed(err);
+      if (id === NEW) lost(err);
       else await goneOrLost(id);
       return;
     }
-    show(err?.message ?? String(err));
+    show(messageOf(err));
+  }
+
+  // A thread that could not be read, or changed, says why on its card.
+  function showError(id, err) {
+    errors.set(id, messageOf(err));
+    render();
   }
 
   async function send(key) {
@@ -278,10 +294,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
       after(answer);
       changed();
     } catch (err) {
-      await refused(id, err, (message) => {
-        errors.set(id, message);
-        render();
-      });
+      await refused(id, err, () => showError(id, err));
     }
   }
 
@@ -330,7 +343,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   // the person or by its pin, it is read whole if it is not yet.
   function openThread(id, fromPanel) {
     const view = viewOf(id);
-    if (!view) return;
+    if (!view || isKept(id)) return; // open already
     for (const other of [...gone]) if (other !== id) drop(other);
     active = id;
     asking = null;
@@ -432,6 +445,17 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     return card;
   }
 
+  function failedRow(show) {
+    const row = el("div", "comments-failed");
+    row.setAttribute("role", "alert");
+    row.append(el("p", "error", "Comments could not be loaded."), button("Try again", "button small", () => {
+      listFailed[show] = false;
+      render();
+      void readList(show);
+    }));
+    return row;
+  }
+
   function render() {
     toggle.hidden = !allowed;
     modeButton.hidden = !allowed;
@@ -451,9 +475,11 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
     const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
     const shown = sorted([...threads.values()].map((t) => t.view).filter((v) => isKept(v.id) || isOpen(v) === (filter === "open")));
+    drawnVersion = versionOnScreen();
     const cards = [...(composing ? [composerCard()] : []), ...shown.map(threadCard)];
     if (cards.length === 0 && filter === "open" && listed) cards.push(el("p", "comments-empty", "No open comments. Press Comment, then click the page."));
     if (cards.length === 0 && filter === "resolved" && resolvedListed) cards.push(el("p", "comments-empty", "No resolved comments."));
+    if (listFailed[filter]) cards.unshift(failedRow(filter));
     list.replaceChildren(...cards);
     if (focused?.isConnected && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
@@ -495,10 +521,11 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     if (method === "ready") {
       // A new document in the frame (another version, another file): it hears the state, and its own
       // missing spots replace the last document's.
+      const redraw = missing.size > 0 || drawnVersion !== versionOnScreen();
       missing = new Set();
       pushToPage("comments.mode", { on: mode });
       sendThreads();
-      render();
+      if (redraw) render();
     } else if (method === "picked") {
       const [anchor] = args;
       if (!mode || !isObject(anchor)) return;
