@@ -4,7 +4,7 @@
 // never the answer. Key header, data URLs and the model list are the Chat style's (openai-chat.ts).
 import { bearer, dataUrl } from "./openai-chat";
 import { cutOff, events } from "./sse";
-import { call, ProviderFailure, readJson, type AskMessage, type SendRequest } from "./wire";
+import { call, ProviderFailure, readJson, type AskMessage, type Finish, type SendRequest } from "./wire";
 
 export { models } from "./openai-chat";
 
@@ -26,7 +26,7 @@ function textOf(answer: Answer): string {
     .join("");
 }
 
-export async function* send(req: SendRequest): AsyncIterable<string> {
+export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   const body = {
     model: req.model,
     input: req.messages.map((m) => ({ role: m.role, content: content(m) })),
@@ -37,7 +37,7 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/responses`, method: "POST", headers: bearer(req.key), body });
   if (!req.stream) {
     yield textOf((await readJson(res)) as Answer);
-    return;
+    return "stop";
   }
   let finished = false;
   for await (const data of events(res)) {
@@ -51,4 +51,5 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     if (event?.type === "response.completed") finished = true;
   }
   if (!finished) throw cutOff();
+  return "stop";
 }

@@ -3,7 +3,7 @@
 // GET <base>/models. The Responses style shares the key header, data URLs and the model list with this
 // one, and takes them from here.
 import { cutOff, DONE, events } from "./sse";
-import { call, listedModels, ProviderFailure, readJson, type AskMessage, type ListRequest, type SendRequest } from "./wire";
+import { call, listedModels, ProviderFailure, readJson, type AskMessage, type Finish, type ListRequest, type SendRequest } from "./wire";
 
 export const bearer = (key: string | null): Record<string, string> => (key === null ? {} : { authorization: `Bearer ${key}` });
 
@@ -26,7 +26,7 @@ function textOf(content: unknown): string {
   return content.map((part) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("");
 }
 
-export async function* send(req: SendRequest): AsyncIterable<string> {
+export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   const body = {
     model: req.model,
     messages: req.messages.map((m) => ({ role: m.role, content: content(m) })),
@@ -39,7 +39,7 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     const message = answer?.choices?.[0]?.message;
     if (message === null || typeof message !== "object") throw new ProviderFailure(`answered without a message: ${JSON.stringify(answer)}`);
     yield textOf(message.content);
-    return;
+    return "stop";
   }
   // Finished at [DONE] or at a finish_reason: some compatible servers send only the one or the other.
   let finished = false;
@@ -56,6 +56,7 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     if (typeof choice?.finish_reason === "string") finished = true;
   }
   if (!finished) throw cutOff();
+  return "stop";
 }
 
 export async function models(req: ListRequest): Promise<string[]> {

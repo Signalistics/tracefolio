@@ -6,7 +6,7 @@
 // Model list: GET <base>/v1/models.
 import type { Level } from "../roles";
 import { cutOff, events } from "./sse";
-import { call, listedModels, ProviderFailure, readJson, type AskMessage, type ListRequest, type SendRequest } from "./wire";
+import { call, listedModels, ProviderFailure, readJson, type AskMessage, type Finish, type ListRequest, type SendRequest } from "./wire";
 
 const VERSION = "2023-06-01";
 const ANSWER_TOKENS = 8192; // room for the answer when the model does not think
@@ -34,7 +34,7 @@ function textOf(answer: Answer): string {
   return answer.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text as string).join("");
 }
 
-export async function* send(req: SendRequest): AsyncIterable<string> {
+export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   const system = req.messages.filter((m) => m.role === "system").map((m) => m.text);
   const body = {
     model: req.model,
@@ -46,7 +46,7 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/v1/messages`, method: "POST", headers: headers(req.key), body });
   if (!req.stream) {
     yield textOf((await readJson(res)) as Answer);
-    return;
+    return "stop";
   }
   let finished = false;
   for await (const data of events(res)) {
@@ -57,6 +57,7 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
     if (event?.type === "message_stop") finished = true;
   }
   if (!finished) throw cutOff();
+  return "stop";
 }
 
 export async function models(req: ListRequest): Promise<string[]> {

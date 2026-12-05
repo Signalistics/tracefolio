@@ -131,14 +131,21 @@ async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: strin
   const text = await exchange(provider, key, ms, input.signal, async (signal) => {
     let whole = "";
     const req = { baseUrl: provider.baseUrl, key, model: choice.model, level: choice.level, messages, stream: onText !== undefined, signal, fetchImpl };
-    for await (const delta of CLIENTS[provider.api].send(req)) {
-      if (whole.length + delta.length > replyLimit()) throw tooMuch(); // before the caller is handed more
-      whole += delta;
-      try {
-        onText?.(whole, delta);
-      } catch (err) {
-        throw new CallerFault(err);
+    // Driven by hand: `for await` would drop the client's return value, which says how the answer ended.
+    const sending = CLIENTS[provider.api].send(req);
+    try {
+      for (let step = await sending.next(); !step.done; step = await sending.next()) {
+        const delta = step.value;
+        if (whole.length + delta.length > replyLimit()) throw tooMuch(); // before the caller is handed more
+        whole += delta;
+        try {
+          onText?.(whole, delta);
+        } catch (err) {
+          throw new CallerFault(err);
+        }
       }
+    } finally {
+      await sending.return("stop"); // as `for await` does on leaving early: the client closes what it holds; the value is unused
     }
     return whole;
   });
