@@ -265,8 +265,8 @@ export function reply(db: Database, viewer: Viewer, artifactId: string, ref: str
 }
 
 // `resolved: true` records who (actor: an agent by its own name) and when; false clears both. A resolved
-// thread waits for no one: resolving ends the waiting, it cannot be set while resolved, and reopening
-// does not bring it back.
+// thread waits for no one: resolving ends the waiting, reopening does not bring it back, and asking a
+// thread that is (or is being) resolved to wait is refused, so the request never silently does nothing.
 export function changeThread(
   db: Database, viewer: Viewer, artifactId: string, ref: string, change: { resolved?: unknown; waiting?: unknown },
 ): ThreadView {
@@ -283,7 +283,10 @@ export function changeThread(
       next.resolvedBy = resolved ? actor(viewer) : null;
       next.resolvedAt = resolved ? now : null;
     }
-    if (next.resolvedAt !== null) next.waiting = false;
+    if (next.resolvedAt !== null) {
+      if (waiting === true) invalid("a resolved thread cannot wait for an agent; reopen it first");
+      next.waiting = false;
+    }
     saveThreadState(db, t.id, next);
     return t;
   }).immediate();

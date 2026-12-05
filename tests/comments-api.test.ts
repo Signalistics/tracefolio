@@ -85,6 +85,11 @@ describe("the routes", () => {
     expect((await call("GET", `/api/artifacts/${id}/comments?show=nope`, bob)).status).toBe(400);
     const empty = await call("POST", `/api/artifacts/${id}/comments`, bob, { text: " ", version: 1 });
     expect(((await okJson(empty, 400)) as { error: { code: string } }).error.code).toBe("invalid");
+    const t = await startOn(id);
+    const wait = await call("PATCH", `/api/artifacts/${id}/comments/${t.n}`, bob, { resolved: true, waiting: true });
+    expect(((await okJson(wait, 400)) as { error: { code: string; message: string } }).error).toMatchObject({
+      code: "invalid", message: expect.stringMatching(/resolved thread cannot wait.*reopen/),
+    });
   });
 
   test("at view and with no access every comments route answers 404 with the body of an unknown artifact", async () => {

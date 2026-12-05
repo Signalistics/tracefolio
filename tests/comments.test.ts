@@ -224,12 +224,44 @@ describe("changeThread", () => {
     expect(readThread(db, bob, id, t.id).waiting).toBe(false);
   });
 
-  test("a resolved thread is not left waiting, whether asked in the same change or after", async () => {
+  test("asking a thread to wait while resolving it is invalid, and nothing is stored or announced", async () => {
     const id = await make();
     const t = start(id);
-    expect(changeThread(db, bob, id, t.id, { resolved: true, waiting: true }).waiting).toBe(false);
-    expect(changeThread(db, bob, id, t.id, { waiting: true }).waiting).toBe(false);
+    const seen: ChangeEvent[] = [];
+    const off = onChange((_, e) => seen.push(e));
+    try {
+      refused(() => changeThread(db, bob, id, t.id, { resolved: true, waiting: true }), "invalid", /resolved thread cannot wait.*reopen/);
+    } finally {
+      off();
+    }
+    expect(seen).toEqual([]);
+    expect(readThread(db, bob, id, t.id)).toMatchObject({ resolved: null, waiting: false, updatedAt: t.updatedAt });
+  });
+
+  test("asking a resolved thread to wait is invalid, and nothing is stored or announced", async () => {
+    const id = await make();
+    const t = start(id);
+    const resolved = changeThread(db, bob, id, t.id, { resolved: true });
+    const seen: ChangeEvent[] = [];
+    const off = onChange((_, e) => seen.push(e));
+    try {
+      refused(() => changeThread(db, bob, id, t.id, { waiting: true }), "invalid", /resolved thread cannot wait.*reopen/);
+    } finally {
+      off();
+    }
+    expect(seen).toEqual([]);
+    expect(readThread(db, bob, id, t.id)).toMatchObject({ resolved: resolved.resolved, waiting: false, updatedAt: resolved.updatedAt });
     expect(listThreads(db, bob, id, "waiting")).toEqual([]);
+  });
+
+  test("reopening and waiting in one change is allowed; waiting: false on a resolved thread is too", async () => {
+    const id = await make();
+    const t = start(id);
+    changeThread(db, bob, id, t.id, { resolved: true });
+    expect(changeThread(db, bob, id, t.id, { resolved: true, waiting: false })).toMatchObject({ waiting: false });
+    const reopened = changeThread(db, bob, id, t.id, { resolved: false, waiting: true });
+    expect(reopened).toMatchObject({ resolved: null, waiting: true });
+    expect(listThreads(db, bob, id, "waiting").map((x) => x.id)).toEqual([t.id]);
   });
 
   test("anything but a boolean is invalid, and so is no change at all", async () => {
