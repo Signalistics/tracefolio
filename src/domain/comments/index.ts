@@ -2,7 +2,8 @@
 // (ACTION_LEVELS: below comments.read the artifact does not exist for them), applies the rules on
 // text, anchors, ceilings and who may delete, writes through store.ts in one transaction, and
 // announces the change only after it commits. Views carry what the viewer may do as flags, so no
-// caller decides that again.
+// caller decides that again. answers.ts (Send to Model) builds on the checks, writes and views exported
+// here; it is imported from where it is, never re-exported here, since it imports this module.
 import type { Database } from "bun:sqlite";
 import { ACTION_LEVELS, actingUser, atLeast, levelFor, visibleIds, type Level } from "../access";
 import { getArtifact, getVersion } from "../artifacts";
@@ -39,11 +40,12 @@ export type ThreadView = {
 
 const NO_SUCH_ARTIFACT = "no such artifact";
 const NO_SUCH_THREAD = "no such thread";
+export const NO_SUCH_COMMENT = "no such comment";
 // C0 and C1 controls and DEL, less the newline and the tab.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 const THREAD_NUMBER = /^[1-9][0-9]{0,14}$/;
 
-const nowIso = (): string => new Date().toISOString();
+export const nowIso = (): string => new Date().toISOString();
 
 // A comment's text as stored: CRLF as LF, or CommentError("invalid") saying what is wrong with it.
 export function checkedText(raw: unknown): string {
@@ -61,7 +63,7 @@ export function checkedText(raw: unknown): string {
 export const mayReadComments = (level: Level | null): boolean => atLeast(level, ACTION_LEVELS["comments.read"]);
 
 // `me` is the acting person (an agent's person), who counts as a thread's starter or a comment's author.
-type Ctx = { viewer: Viewer; me: string; moderator: boolean };
+export type Ctx = { viewer: Viewer; me: string; moderator: boolean };
 type Need = "comments.read" | "comments.write";
 
 // Null when `level` is not enough for `need`.
@@ -74,7 +76,7 @@ const contextIfAllowed = (db: Database, viewer: Viewer, artifactId: string, need
   contextAt(viewer, levelFor(db, viewer, artifactId), need);
 
 // Below comments.read the artifact does not exist for the viewer, whatever they asked to do.
-function contextFor(db: Database, viewer: Viewer, artifactId: string, need: Need): Ctx {
+export function contextFor(db: Database, viewer: Viewer, artifactId: string, need: Need): Ctx {
   const level = levelFor(db, viewer, artifactId);
   if (!mayReadComments(level)) throw new CommentError("not_found", NO_SUCH_ARTIFACT);
   const ctx = contextAt(viewer, level, need);
@@ -84,20 +86,27 @@ function contextFor(db: Database, viewer: Viewer, artifactId: string, need: Need
 
 // ---- views ----
 
-function authorOf(db: Database, row: CommentRow): Author {
-  const display = row.kind === "person" ? (getPerson(db, row.author)?.displayName ?? row.author) : row.author;
+// A person's display name, else their name.
+export const displayName = (db: Database, person: string): string => getPerson(db, person)?.displayName ?? person;
+
+export function authorOf(db: Database, row: CommentRow): Author {
+  const display = row.kind === "person" ? displayName(db, row.author) : row.author;
   return { kind: row.kind, name: row.author, for: row.acting_for, display };
 }
 
 // Stop: the person who asked, or a moderator. Ask again: the person who asked, signed in themself,
-// since it runs on their model and keys. Why it failed: the person who asked alone.
+// since it runs on their model and keys; only an answer that stopped or failed. Why it failed: the
+// person who asked alone.
+export const mayStop = (ctx: Ctx, row: CommentRow): boolean => row.acting_for === ctx.me || ctx.moderator;
+export const mayAskAgain = (viewer: Viewer, row: CommentRow): boolean => viewer.kind === "user" && viewer.name === row.acting_for;
+export const askableAgain = (state: AnswerState): boolean => state === "failed" || state === "stopped";
+
 function answerOf(ctx: Ctx, row: CommentRow, state: AnswerState): NonNullable<CommentView["answer"]> {
-  const asker = row.acting_for === ctx.me;
   return {
     state,
-    ...(row.error !== null && asker ? { error: row.error } : {}),
-    canStop: state === "answering" && (asker || ctx.moderator),
-    canAskAgain: (state === "failed" || state === "stopped") && ctx.viewer.kind === "user" && ctx.viewer.name === row.acting_for,
+    ...(row.error !== null && row.acting_for === ctx.me ? { error: row.error } : {}),
+    canStop: state === "answering" && mayStop(ctx, row),
+    canAskAgain: askableAgain(state) && mayAskAgain(ctx.viewer, row),
   };
 }
 
@@ -113,12 +122,14 @@ function commentView(db: Database, ctx: Ctx, row: CommentRow, first: boolean): C
   };
 }
 
+export const storedAnchor = (row: ThreadRow): Anchor | null => (row.anchor === null ? null : (JSON.parse(row.anchor) as Anchor));
+
 function threadView(ctx: Ctx, row: ThreadRow, count: number, comments: CommentView[]): ThreadView {
   return {
     id: row.id,
     n: row.n,
     version: row.version,
-    anchor: row.anchor === null ? null : (JSON.parse(row.anchor) as Anchor),
+    anchor: storedAnchor(row),
     at: row.created_at,
     updatedAt: row.updated_at,
     resolved: row.resolved_at === null ? null : { by: row.resolved_by!, at: row.resolved_at },
@@ -130,7 +141,7 @@ function threadView(ctx: Ctx, row: ThreadRow, count: number, comments: CommentVi
 }
 
 // A thread with every comment, oldest first.
-function fullView(db: Database, ctx: Ctx, row: ThreadRow): ThreadView {
+export function fullView(db: Database, ctx: Ctx, row: ThreadRow): ThreadView {
   const rows = threadComments(db, row.id);
   return threadView(ctx, row, rows.length, rows.map((c, i) => commentView(db, ctx, c, i === 0)));
 }
@@ -148,7 +159,7 @@ function summaries(db: Database, rows: CountedThreadRow[], ctxOf: (artifactId: s
 // ---- finding ----
 
 // `ref` is a thread's id, or its number in decimal.
-function foundThread(db: Database, artifactId: string, ref: string): ThreadRow {
+export function foundThread(db: Database, artifactId: string, ref: string): ThreadRow {
   const row = THREAD_NUMBER.test(ref) ? threadByNumber(db, artifactId, Number(ref)) : threadById(db, artifactId, ref);
   if (row === null) throw new CommentError("not_found", NO_SUCH_THREAD);
   return row;
@@ -163,7 +174,7 @@ function authorship(viewer: Viewer): Pick<CommentRow, "kind" | "author" | "actin
   return { kind: viewer.kind === "user" ? "person" : "agent", author: viewer.name, acting_for: actingUser(viewer) };
 }
 
-function checkedVersion(db: Database, artifactId: string, raw: unknown): number {
+export function checkedVersion(db: Database, artifactId: string, raw: unknown): number {
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || getVersion(db, artifactId, raw) === null) {
     invalid("version must be the number of a version of this artifact");
   }
@@ -181,7 +192,7 @@ function optionalFlag(raw: unknown, field: string): boolean | undefined {
   return raw;
 }
 
-function announce(artifactId: string, threadId: string, gone = false): void {
+export function announce(artifactId: string, threadId: string, gone = false): void {
   emitChange(artifactId, gone ? { type: "comments", thread: threadId, gone: true } : { type: "comments", thread: threadId });
 }
 
@@ -219,47 +230,63 @@ export function openCounts(db: Database, viewer: Viewer, artifactIds: string[]):
 
 // ---- writes ----
 
+export type NewThread = { text: string; anchor: Anchor | null; version: number };
+
+// A new thread's first comment, anchor and version as stored, or CommentError("invalid").
+export function checkedNewThread(db: Database, artifactId: string, input: { text: unknown; anchor?: unknown; version: unknown }): NewThread {
+  return {
+    text: checkedText(input.text),
+    anchor: input.anchor === undefined || input.anchor === null ? null : checkedAnchor(input.anchor),
+    version: checkedVersion(db, artifactId, input.version),
+  };
+}
+
+// Stores a new thread and its first comment, inside the caller's transaction (startThread's, or
+// sendToModel's, which adds the model's answer in the same one); returns the thread's id.
+export function addThread(db: Database, ctx: Ctx, artifactId: string, t: NewThread, waiting: boolean, now: string): string {
+  if (countThreads(db, artifactId) >= LIMITS.threads) {
+    throw new CommentError("limit", `this artifact has ${LIMITS.threads} threads, the most it may hold; delete one to start another`);
+  }
+  const id = newId();
+  insertThread(db, {
+    id, artifact_id: artifactId, n: nextThreadNumber(db, artifactId), version: t.version, anchor: t.anchor === null ? null : JSON.stringify(t.anchor),
+    created_by: ctx.me, created_at: now, updated_at: now, waiting: waiting ? 1 : 0,
+  });
+  insertComment(db, { id: newId(), thread_id: id, ...authorship(ctx.viewer), text: t.text, created_at: now });
+  return id;
+}
+
+// Stores a reply, inside the caller's transaction (reply's, or sendToModel's); `adding` is how many
+// comments the caller adds in all, the model's answer included, all of which must fit. A reply reopens
+// a resolved thread. An agent's reply ends the waiting; a person's leaves it, unless either leaves the
+// thread for an agent again.
+export function addReply(db: Database, ctx: Ctx, artifactId: string, ref: string, text: string, forAgent: boolean, now: string, adding = 1): ThreadRow {
+  const t = foundThread(db, artifactId, ref);
+  if (countComments(db, t.id) + adding > LIMITS.comments) {
+    throw new CommentError("limit", `this thread has ${LIMITS.comments} comments, the most it may hold; start another thread`);
+  }
+  insertComment(db, { id: newId(), thread_id: t.id, ...authorship(ctx.viewer), text, created_at: now });
+  const waiting = forAgent || (ctx.viewer.kind !== "agent" && t.waiting === 1);
+  saveThreadState(db, t.id, { updatedAt: now, waiting, resolvedBy: null, resolvedAt: null });
+  return t;
+}
+
 export function startThread(
   db: Database, viewer: Viewer, artifactId: string, input: { text: unknown; anchor?: unknown; version: unknown; then?: unknown },
 ): ThreadView {
   const ctx = contextFor(db, viewer, artifactId, "comments.write");
-  const text = checkedText(input.text);
-  const anchor = input.anchor === undefined || input.anchor === null ? null : checkedAnchor(input.anchor);
-  const version = checkedVersion(db, artifactId, input.version);
+  const t = checkedNewThread(db, artifactId, input);
   const waiting = leavesForAgent(input.then);
-  const id = newId();
-  const now = nowIso();
-  db.transaction(() => {
-    if (countThreads(db, artifactId) >= LIMITS.threads) {
-      throw new CommentError("limit", `this artifact has ${LIMITS.threads} threads, the most it may hold; delete one to start another`);
-    }
-    insertThread(db, {
-      id, artifact_id: artifactId, n: nextThreadNumber(db, artifactId), version, anchor: anchor === null ? null : JSON.stringify(anchor),
-      created_by: ctx.me, created_at: now, updated_at: now, waiting: waiting ? 1 : 0,
-    });
-    insertComment(db, { id: newId(), thread_id: id, ...authorship(viewer), text, created_at: now });
-  }).immediate();
+  const id = db.transaction(() => addThread(db, ctx, artifactId, t, waiting, nowIso())).immediate();
   announce(artifactId, id);
   return fullView(db, ctx, threadById(db, artifactId, id)!);
 }
 
-// A reply reopens a resolved thread. An agent's reply ends the waiting; a person's leaves it, unless
-// either leaves the thread for an agent again.
 export function reply(db: Database, viewer: Viewer, artifactId: string, ref: string, input: { text: unknown; then?: unknown }): ThreadView {
   const ctx = contextFor(db, viewer, artifactId, "comments.write");
   const text = checkedText(input.text);
   const forAgent = leavesForAgent(input.then);
-  const now = nowIso();
-  const row = db.transaction(() => {
-    const t = foundThread(db, artifactId, ref);
-    if (countComments(db, t.id) >= LIMITS.comments) {
-      throw new CommentError("limit", `this thread has ${LIMITS.comments} comments, the most it may hold; start another thread`);
-    }
-    insertComment(db, { id: newId(), thread_id: t.id, ...authorship(viewer), text, created_at: now });
-    const waiting = forAgent || (viewer.kind !== "agent" && t.waiting === 1);
-    saveThreadState(db, t.id, { updatedAt: now, waiting, resolvedBy: null, resolvedAt: null });
-    return t;
-  }).immediate();
+  const row = db.transaction(() => addReply(db, ctx, artifactId, ref, text, forAgent, nowIso())).immediate();
   announce(artifactId, row.id);
   return fullView(db, ctx, threadById(db, artifactId, row.id)!);
 }
@@ -313,7 +340,7 @@ export function removeComment(db: Database, viewer: Viewer, artifactId: string, 
     const t = foundThread(db, artifactId, ref);
     const comments = threadComments(db, t.id);
     const index = comments.findIndex((c) => c.id === commentId);
-    if (index === -1) throw new CommentError("not_found", "no such comment");
+    if (index === -1) throw new CommentError("not_found", NO_SUCH_COMMENT);
     if (index === 0) invalid("this is the comment that starts the thread; delete the thread instead");
     if (comments[index]!.acting_for !== ctx.me && !ctx.moderator) {
       throw new CommentError("forbidden", "only the comment's author, or an admin, may delete it");

@@ -10,7 +10,8 @@ export type Anchor = { file: string; path?: string; x?: number; y?: number; quot
 // the page's text, so a slice of it by string length always fits.
 export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128 };
 
-const DEFAULT_FILE = "index.html";
+// The file an anchor is on when it names none: the page itself.
+export const DEFAULT_FILE = "index.html";
 const ANCHOR_KEYS = new Set(["file", "path", "x", "y", "quote", "label"]);
 const QUOTE_KEYS = new Set(["exact", "prefix", "suffix"]);
 
