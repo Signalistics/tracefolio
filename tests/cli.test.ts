@@ -40,9 +40,11 @@ afterEach(() => rm(work, { recursive: true, force: true }));
 
 type Result = { code: number; out: string; err: string };
 
-async function folio(args: string[], env: Record<string, string> = {}): Promise<Result> {
+// `stdin` is what the command may read from standard input (it has none otherwise); `timeout` ends a command that does not.
+async function folio(args: string[], env: Record<string, string> = {}, opts: { stdin?: string; timeout?: number } = {}): Promise<Result> {
   const proc = Bun.spawn(["bun", join(import.meta.dir, "../src/cli/folio.ts"), ...args], {
     cwd: work, stdout: "pipe", stderr: "pipe", env: cliEnv(config, env),
+    stdin: opts.stdin === undefined ? "ignore" : new Blob([opts.stdin]), timeout: opts.timeout,
   });
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { code: await proc.exited, out, err };
@@ -403,6 +405,155 @@ describe("data", () => {
       expect([args, res.code]).toEqual([args, 2]);
       expect(res.err).toContain("folio: usage:");
       expect(res.err).not.toContain("unknown command");
+    }
+  });
+});
+
+describe("comments", () => {
+  // A person of their own for each test, so what waits for an agent is only what the test made.
+  let people = 0;
+  const as = (): Record<string, string> => ({ FOLIO_SERVER: r.app, FOLIO_TOKEN: createAgentToken(r.srv.db, `commenter-${++people}`, `commenter${people}`) });
+  const publishAs = async (who: Record<string, string>, title: string): Promise<string> =>
+    idOf((await folio(["publish", write(`${title}.html`, `<title>${title}</title><p>hello agent</p>`)], who)).out);
+  const thread = async (who: Record<string, string>, id: string, n: number): Promise<any> =>
+    ((await (await api(`/api/artifacts/${id}/comments/${n}`, {}, { Authorization: `Bearer ${who.FOLIO_TOKEN}` })).json()) as any).thread;
+
+  test("add prints the thread's line, and the list shows it", async () => {
+    const who = as();
+    const id = await publishAs(who, "Notes");
+    const added = await folio(["comments", id, "add", "hello there"], who);
+    expect([added.code, added.err]).toEqual([0, ""]);
+    expect(added.out).toMatch(/^#1\topen\tthe whole page\tv1\t1 comment\t[^\t\n]+: hello there\n$/);
+    const listed = await folio(["comments", id], who);
+    expect([listed.code, listed.err, listed.out]).toEqual([0, "", added.out]);
+    expect((await thread(who, id, 1)).comments[0].author.kind).toBe("agent");
+  });
+
+  test("add sends the live version, read just before", async () => {
+    const who = as();
+    const id = await publishAs(who, "Twice");
+    await folio(["publish", write("Twice.html", "<title>Twice</title><p>v2</p>")], who);
+    expect((await folio(["comments", id, "add", "on two"], who)).out).toContain("\tv2\t");
+  });
+
+  test("--quote stores an anchor of that quote alone; the list names the spot by it", async () => {
+    const who = as();
+    const id = await publishAs(who, "Quoted");
+    const added = await folio(["comments", id, "add", "is this so?", "--quote", "hello agent"], who);
+    expect(added.out).toMatch(/^#1\topen\t"hello agent"\tv1\t1 comment\t/);
+    expect((await thread(who, id, 1)).anchor).toEqual({ file: "index.html", quote: { exact: "hello agent", prefix: "", suffix: "" }, label: "hello agent" });
+  });
+
+  test("--for-agent leaves the thread waiting for an agent", async () => {
+    const who = as();
+    const id = await publishAs(who, "Waits");
+    const added = await folio(["comments", id, "add", "your turn", "--for-agent"], who);
+    expect(added.out).toMatch(/\t1 comment\twaiting for an agent\t/);
+    expect((await thread(who, id, 1)).waiting).toBe(true);
+    expect((await folio(["comments", id, "--waiting"], who)).out).toBe(added.out);
+  });
+
+  test("reply, resolve and reopen change the thread, and --all, --resolved and the default list it by its state", async () => {
+    const who = as();
+    const id = await publishAs(who, "States");
+    await folio(["comments", id, "add", "first"], who);
+    expect((await folio(["comments", id, "reply", "1", "second"], who)).out).toMatch(/^#1\topen\tthe whole page\tv1\t2 comments\t.+: first\n$/);
+    expect((await folio(["comments", id, "resolve", "1"], who)).out).toMatch(/^#1\tresolved\t/);
+    expect((await folio(["comments", id], who)).out).toBe("");
+    expect((await folio(["comments", id, "--resolved"], who)).out).toMatch(/^#1\tresolved\t/);
+    expect((await folio(["comments", id, "--all"], who)).out).toMatch(/^#1\tresolved\t/);
+    expect((await folio(["comments", id, "reopen", "1"], who)).out).toMatch(/^#1\topen\t/);
+    expect((await folio(["comments", id], who)).out).toMatch(/^#1\topen\t/);
+    expect((await folio(["comments", id, "--resolved"], who)).out).toBe("");
+  });
+
+  test("read prints the thread's line, then each comment in order with its whole text", async () => {
+    const who = as();
+    const id = await publishAs(who, "Read");
+    await folio(["comments", id, "add", "line one\nline two"], who);
+    await folio(["comments", id, "reply", "1", "an answer"], who);
+    const read = await folio(["comments", id, "read", "1"], who);
+    const lines = read.out.split("\n");
+    expect(lines[0]).toMatch(/^#1\topen\tthe whole page\tv1\t2 comments\t.+: line one line two$/);
+    expect(lines.slice(1)).toEqual([expect.stringMatching(/^[^:]+: line one$/), "line two", expect.stringMatching(/^[^:]+: an answer$/), ""]);
+  });
+
+  test("--waiting across two artifacts: a line naming each, then its waiting threads", async () => {
+    const who = as();
+    const [one, two] = [await publishAs(who, "First one"), await publishAs(who, "Second one")];
+    await folio(["comments", one, "add", "not waiting"], who);
+    await folio(["comments", one, "add", "waits a", "--for-agent"], who);
+    await folio(["comments", two, "add", "waits b", "--for-agent"], who);
+    const waiting = await folio(["comments", "--waiting"], who);
+    expect(waiting.err).toBe("");
+    const lines = waiting.out.trimEnd().split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]!.split("\t")).toEqual([one, "First one", `${PUBLIC_APP}/a/${one}`]);
+    expect(lines[1]).toMatch(/^#2\topen\tthe whole page\tv1\t1 comment\twaiting for an agent\t.+: waits a$/);
+    expect(lines[2]!.split("\t")).toEqual([two, "Second one", `${PUBLIC_APP}/a/${two}`]);
+    expect(lines[3]).toMatch(/^#1\t.+waiting for an agent\t.+: waits b$/);
+  });
+
+  test("--waiting --wait prints what waits and exits; with nothing waiting it asks on and is ended here", async () => {
+    const who = as();
+    const id = await publishAs(who, "Soon");
+    await folio(["comments", id, "add", "already waiting", "--for-agent"], who);
+    const done = await folio(["comments", "--waiting", "--wait"], who, { timeout: 20_000 });
+    expect([done.code, done.err]).toEqual([0, ""]);
+    expect(done.out.split("\n")[1]).toMatch(/waiting for an agent\t.+: already waiting$/);
+
+    const idle = as();
+    const ended = await folio(["comments", "--waiting", "--wait"], idle, { timeout: 1500 }); // nothing waits: it keeps asking until the timeout ends it
+    expect([ended.out, ended.code === 0]).toEqual(["", false]);
+  });
+
+  test("a text of - is read from standard input, less its one trailing newline", async () => {
+    const who = as();
+    const id = await publishAs(who, "Piped");
+    expect((await folio(["comments", id, "add", "-"], who, { stdin: "from a pipe\n" })).code).toBe(0);
+    expect((await thread(who, id, 1)).comments[0].text).toBe("from a pipe");
+    await folio(["comments", id, "add", "-"], who, { stdin: "two newlines\n\n" });
+    expect((await thread(who, id, 2)).comments[0].text).toBe("two newlines\n");
+    await folio(["comments", id, "add", "-"], who, { stdin: "windows\r\n" });
+    expect((await thread(who, id, 3)).comments[0].text).toBe("windows");
+    await folio(["comments", id, "add", "-"], who, { stdin: "no newline" });
+    expect((await thread(who, id, 4)).comments[0].text).toBe("no newline");
+    expect((await folio(["comments", id, "reply", "1", "-"], who, { stdin: "reply from a pipe\n" })).code).toBe(0);
+    expect((await thread(who, id, 1)).comments[1].text).toBe("reply from a pipe");
+  });
+
+  test("the server's refusals reach the person as they are, exit 1", async () => {
+    const who = as();
+    const id = await publishAs(who, "Refused");
+    const empty = await folio(["comments", id, "add", "   "], who);
+    expect([empty.code, empty.err]).toEqual([1, expect.stringMatching(/^folio: invalid: .*empty/)]);
+    const missing = await folio(["comments", id, "read", "7"], who);
+    expect([missing.code, missing.err]).toEqual([1, expect.stringMatching(/^folio: not_found: /)]);
+    const nobody = await folio(["comments", "A".repeat(22)], who);
+    expect(nobody.code).toBe(1);
+  });
+
+  test("usage errors exit 2 before the config is read", async () => {
+    const id = "A".repeat(22);
+    for (const args of [
+      [], ["--wait"], ["--all"], ["--waiting", "--all"], ["--waiting", "--quote", "x"], ["nope"], [id, "--all", "--resolved"], [id, "--wait"], [id, "--waiting", "--wait"],
+      [id, "--quote", "x"], [id, "frobnicate"], [id, "frobnicate", "1"], [id, "read"], [id, "read", "x"], [id, "read", "0"], [id, "read", "1", "2"], [id, "read", "1", "--quote", "x"],
+      [id, "add"], [id, "add", "a", "b"], [id, "add", "a", "--all"], [id, "reply"], [id, "reply", "1"], [id, "reply", "x", "t"], [id, "reply", "1", "t", "--for-agent"],
+      [id, "reply", "1", "t", "u"], [id, "resolve"], [id, "resolve", "1", "2"], [id, "reopen", "-1"], [id, "reopen", "1", "--wait"], ["nope", "read", "1"],
+    ]) {
+      const res = await folio(["comments", ...args], { FOLIO_SERVER: "http://127.0.0.1:9", FOLIO_TOKEN: "x" });
+      expect([args, res.code]).toEqual([args, 2]);
+      expect(res.err).toContain("folio: usage:");
+      expect(res.err).not.toContain("unknown command");
+    }
+    await rm(join(config, "cli.json"));
+    expect((await folio(["comments", id, "read"])).code).toBe(2); // no config at all, still a usage error
+  });
+
+  test("--help lists the comments commands", async () => {
+    const help = (await folio(["--help"])).out;
+    for (const form of ["folio comments <id> [--all", "folio comments --waiting [--wait]", "read|resolve|reopen <n>", "add <text> [--quote text] [--for-agent]", "reply <n> <text>"]) {
+      expect(help).toContain(form);
     }
   });
 });

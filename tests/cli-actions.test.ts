@@ -3,8 +3,11 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dataCall, exportToFile, publishPage, shareWith, UsageError } from "../src/cli/actions";
-import { FolioApiError, FolioClient } from "../src/cli/client";
+import {
+  addComment, COMMENTS_WAIT, dataCall, exportToFile, publishPage, replyComment, resolveComment, shareWith, threadLine, threadReading, UsageError, unmarked, waitForComments, waitingLines,
+} from "../src/cli/actions";
+import { FolioApiError, FolioClient, type CommentView, type ThreadView, type WaitingItem } from "../src/cli/client";
+import { labelFor } from "../src/domain/comments/anchor";
 import { createAgentToken } from "../src/domain/tokens";
 import { start, stop, type Running } from "./support/servers";
 
@@ -91,5 +94,184 @@ describe("exportToFile", () => {
     expect(err).toBeInstanceOf(FolioApiError);
     expect(err.code).toBe("exists");
     expect(await exportToFile(api, id, "html", { out, force: true })).toEqual({ path: out });
+  });
+});
+
+// ---- comments ----
+
+const AT = "2026-01-01T00:00:00.000Z";
+const said = (text: string, display = "alice"): CommentView => ({
+  id: "c1", author: { kind: "person", name: display.toLowerCase(), for: display.toLowerCase(), display }, text, at: AT, canDelete: false,
+});
+const aThread = (over: Partial<ThreadView> = {}): ThreadView => ({
+  id: "t1", n: 3, version: 2, anchor: { file: "index.html", path: "main > p", label: "the intro" }, at: AT, updatedAt: AT,
+  resolved: null, waiting: false, count: 1, canDelete: false, comments: [said("looks wrong")], ...over,
+});
+const brackets = (text: string): string => `[${text}]`;
+
+describe("threadLine", () => {
+  test("an open thread on a spot: number, state, the label in quotes, version, count, then the first comment", () => {
+    expect(threadLine(aThread(), unmarked)).toBe('#3\topen\t"the intro"\tv2\t1 comment\talice: looks wrong');
+  });
+
+  test("a resolved thread says resolved", () => {
+    expect(threadLine(aThread({ resolved: { by: "bob", at: AT } }), unmarked)).toBe('#3\tresolved\t"the intro"\tv2\t1 comment\talice: looks wrong');
+  });
+
+  test("a thread on the whole page says so, and the count is plural from two", () => {
+    const line = threadLine(aThread({ anchor: null, count: 2 }), unmarked);
+    expect(line).toBe("#3\topen\tthe whole page\tv2\t2 comments\talice: looks wrong");
+  });
+
+  test("a thread waiting for an agent says so between the count and the first comment", () => {
+    expect(threadLine(aThread({ waiting: true }), unmarked)).toBe('#3\topen\t"the intro"\tv2\t1 comment\twaiting for an agent\talice: looks wrong');
+  });
+
+  test("the mark goes round the label, the author and the text only, never the states, numbers and words", () => {
+    const line = threadLine(aThread({ waiting: true, count: 4 }), brackets);
+    expect(line).toBe('#3\topen\t"[the intro]"\tv2\t4 comments\twaiting for an agent\t[alice]: [looks wrong]');
+    expect(threadLine(aThread({ anchor: null }), brackets)).toBe("#3\topen\tthe whole page\tv2\t1 comment\t[alice]: [looks wrong]");
+  });
+
+  test("tabs and line breaks in text other people wrote never split the line, the mark still wraps each whole piece", () => {
+    const wild = aThread({ anchor: { file: "index.html", path: "p", label: "a\tb\nc" }, comments: [said("one\r\ntwo\tthree\n\nfour", "Al\tice")] });
+    const line = threadLine(wild, brackets);
+    expect(line).toBe('#3\topen\t"[a b c]"\tv2\t1 comment\t[Al ice]: [one two three four]');
+    expect(line.split("\n")).toHaveLength(1);
+    expect(line.split("\t")).toHaveLength(6);
+  });
+});
+
+describe("threadReading and waitingLines", () => {
+  test("a thread read whole is its line, then every comment in order with its whole text", () => {
+    const whole = aThread({ count: 3, comments: [said("looks wrong"), said("which part?\nthe second line", "Bob"), said("this part", "alice")] });
+    expect(threadReading(whole, unmarked)).toBe(
+      '#3\topen\t"the intro"\tv2\t3 comments\talice: looks wrong\nalice: looks wrong\nBob: which part?\nthe second line\nalice: this part',
+    );
+    expect(threadReading(whole, brackets).split("\n")).toEqual([
+      '#3\topen\t"[the intro]"\tv2\t3 comments\t[alice]: [looks wrong]', "[alice]: [looks wrong]", "[Bob]: [which part?", "the second line]", "[alice]: [this part]",
+    ]);
+  });
+
+  test("threads of several artifacts: a line naming each artifact (id, title, link), then its threads, artifacts in the order of their first thread", () => {
+    const item = (artifact: string, title: string, n: number): WaitingItem => ({
+      artifact: { id: artifact, title, url: `https://folio.example/a/${artifact}` }, thread: aThread({ n, waiting: true }),
+    });
+    const lines = waitingLines([item("A".repeat(22), "First\tpage", 1), item("B".repeat(22), "Second", 1), item("A".repeat(22), "First\tpage", 2)], brackets);
+    expect(lines).toEqual([
+      `${"A".repeat(22)}\t[First page]\thttps://folio.example/a/${"A".repeat(22)}`,
+      '#1\topen\t"[the intro]"\tv2\t1 comment\twaiting for an agent\t[alice]: [looks wrong]',
+      '#2\topen\t"[the intro]"\tv2\t1 comment\twaiting for an agent\t[alice]: [looks wrong]',
+      `${"B".repeat(22)}\t[Second]\thttps://folio.example/a/${"B".repeat(22)}`,
+      '#1\topen\t"[the intro]"\tv2\t1 comment\twaiting for an agent\t[alice]: [looks wrong]',
+    ]);
+    expect(waitingLines([], unmarked)).toEqual([]);
+  });
+});
+
+describe("the comment actions, against a server", () => {
+  test("add starts a thread on the live version, read just before, as the agent", async () => {
+    const id = await published();
+    await publishPage(api, env, { page: page("<title>T</title><p>second</p>"), files: [], details: {} }); // version 2
+    const added = await addComment(api, id, { text: "hello there" });
+    expect(added).toMatchObject({ n: 1, version: 2, anchor: null, waiting: false, count: 1 });
+    expect(added.comments[0]).toMatchObject({ text: "hello there", author: { kind: "agent", for: "bob" } });
+    expect((await api.threads(id)).map((t) => t.n)).toEqual([1]);
+  });
+
+  test("a quote is sent as the anchor's quote alone, and the server names the spot by it; for-agent leaves it waiting", async () => {
+    const id = await published();
+    const added = await addComment(api, id, { text: "is this right?", quote: "hi there, friend", forAgent: true });
+    expect(added.anchor).toEqual({ file: "index.html", quote: { exact: "hi there, friend", prefix: "", suffix: "" }, label: labelFor("hi there, friend") });
+    expect(added.waiting).toBe(true);
+    expect((await api.threads(id, "waiting")).map((t) => t.n)).toEqual([1]);
+  });
+
+  test("reply adds a comment, resolve and reopen change the state, and the line shows each", async () => {
+    const id = await published();
+    const first = await addComment(api, id, { text: "first" });
+    const replied = await replyComment(api, id, first.n, "second");
+    expect(replied.count).toBe(2);
+    expect(threadLine(replied, unmarked)).toMatch(/^#1\topen\tthe whole page\tv1\t2 comments\t.+: first$/);
+    expect((await resolveComment(api, id, first.n, false)).resolved).not.toBeNull();
+    expect((await api.threads(id)).map((t) => t.n)).toEqual([]);
+    expect((await api.threads(id, "resolved")).map((t) => t.n)).toEqual([1]);
+    expect((await resolveComment(api, id, first.n, true)).resolved).toBeNull();
+    expect((await api.thread(id, first.n)).comments.map((c) => c.text)).toEqual(["first", "second"]);
+  });
+
+  test("the server's refusals come through as they are: an empty text, a thread that is not there", async () => {
+    const id = await published();
+    expect(await addComment(api, id, { text: "  " }).catch((e) => e)).toMatchObject({ status: 400, code: "invalid" });
+    expect(await replyComment(api, id, 9, "x").catch((e) => e)).toMatchObject({ status: 404, code: "not_found" });
+  });
+});
+
+describe("waitForComments", () => {
+  // A person of its own for each test (and a token per client), so threads waiting from other tests are not on its list.
+  const mine = (person: string, client = "a") => new FolioClient({ server: r.app, token: createAgentToken(r.srv.db, `${person}-${client}`, person) });
+  const publishedBy = async (client: FolioClient): Promise<string> => {
+    const out = await publishPage(client, env, { page: page(), files: [], details: {} });
+    if (out.kind !== "published") throw new Error("expected a publish");
+    return out.id;
+  };
+
+  test("asks again until another client marks a thread waiting, then returns it", async () => {
+    const waiter = mine("wendy-one");
+    const marker = mine("wendy-one", "b");
+    const id = await publishedBy(waiter);
+    const thread = await addComment(waiter, id, { text: "nobody waits yet" });
+    const saved = COMMENTS_WAIT.pollMs;
+    const stop = new AbortController();
+    const guard = setTimeout(() => stop.abort(), 3000); // a wait that never ends is ended here, and the test fails on what it returns
+    try {
+      COMMENTS_WAIT.pollMs = 20;
+      const pending = waitForComments(waiter, stop.signal);
+      const early = await Promise.race([pending.then(() => "returned"), Bun.sleep(200).then(() => "still asking")]);
+      expect(early).toBe("still asking");
+      await marker.changeThread(id, thread.n, { waiting: true });
+      const items = await pending;
+      expect(items.map((i) => [i.artifact.id, i.thread.n, i.thread.waiting])).toEqual([[id, thread.n, true]]);
+    } finally {
+      clearTimeout(guard);
+      stop.abort();
+      COMMENTS_WAIT.pollMs = saved;
+    }
+  });
+
+  test("returns at once when something already waits, and with nothing when aborted", async () => {
+    const self = mine("wendy-two");
+    const id = await publishedBy(self);
+    await addComment(self, id, { text: "waiting", forAgent: true });
+    const stop = new AbortController();
+    const guard = setTimeout(() => stop.abort(), 3000);
+    try {
+      expect((await waitForComments(self, stop.signal)).map((i) => i.thread.n)).toEqual([1]);
+      stop.abort();
+      expect(await waitForComments(self, stop.signal)).toEqual([]);
+    } finally {
+      clearTimeout(guard);
+      stop.abort();
+    }
+  });
+
+  test("an abort in the middle of a pause ends the wait without waiting out the pause", async () => {
+    const self = mine("wendy-three");
+    const saved = COMMENTS_WAIT.pollMs;
+    const stop = new AbortController();
+    const guard = setTimeout(() => stop.abort(), 3000);
+    try {
+      COMMENTS_WAIT.pollMs = 60_000;
+      const pending = waitForComments(self, stop.signal);
+      await Bun.sleep(100);
+      const started = Date.now();
+      stop.abort();
+      expect(await pending).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      clearTimeout(guard);
+      stop.abort();
+      COMMENTS_WAIT.pollMs = saved;
+    }
   });
 });
