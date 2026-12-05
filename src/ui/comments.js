@@ -56,7 +56,9 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   const listFailed = { open: false, resolved: false }; // the last read of that list failed
   const threads = new Map(); // id -> {view, stamp}
   const reads = new Map(); // id -> the number of the newest read of it; an older answer is dropped
-  const inFlight = new Map(); // id -> how many reads of it are on their way
+  const reading = new Set(); // threads with a read on its way: one at a time per thread
+  const readAgain = new Set(); // news came while that read was out: one more read of it after it
+  const pieces = new Map(); // thread id -> pieces of an answer added here, so a read sent before one keeps it
   const gone = new Set(); // deleted while open in the panel: kept up, with what was typed
   const deletingHere = new Set();
   const errors = new Map(); // thread id -> what the server said to a Resolve, Reopen or Delete
@@ -84,6 +86,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   function drop(id) {
     threads.delete(id);
     reads.set(id, (reads.get(id) ?? 0) + 1);
+    readAgain.delete(id);
+    pieces.delete(id);
     gone.delete(id);
     boxes.delete(id);
     cards.delete(id);
@@ -158,20 +162,34 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     if (show === "open") listed = true;
     else resolvedListed = true;
     changed();
-    if (askAgain) void readThread(active);
+    if (askAgain) readThread(active);
     else if (active !== null) readWhole(active); // the thread open in the panel, if the list gave only its start
   }
 
   // An opened thread held only as the list gave it is read whole: one read at a time, and none once it is whole.
   function readWhole(id) {
     const view = viewOf(id);
-    if (view && view.comments.length < view.count && !inFlight.get(id)) void readThread(id);
+    if (view && view.comments.length < view.count && !reading.has(id)) readThread(id);
   }
 
-  async function readThread(id) {
+  // Reads a thread whole. One read of a thread is out at a time: asked for again meanwhile (news of it
+  // came), it is read once more when that read is done, however many times it was asked for.
+  function readThread(id) {
+    if (reading.has(id)) {
+      readAgain.add(id);
+      return;
+    }
+    reading.add(id);
+    void readOnce(id).finally(() => {
+      reading.delete(id);
+      if (readAgain.delete(id) && allowed) readThread(id);
+    });
+  }
+
+  async function readOnce(id) {
     const mine = (reads.get(id) ?? 0) + 1;
     reads.set(id, mine);
-    inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
+    const piecesBefore = pieces.get(id) ?? 0;
     let view;
     try {
       ({ thread: view } = await api(`${base}/comments/${encoded(id)}`));
@@ -181,12 +199,23 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
         else if (!lost(err)) showError(id, err);
       }
       return;
-    } finally {
-      inFlight.set(id, inFlight.get(id) - 1);
     }
     if (reads.get(id) !== mine || !allowed) return;
-    upsert(view);
+    upsert((pieces.get(id) ?? 0) === piecesBefore ? view : keepArrived(view, viewOf(id)));
     changed();
+  }
+
+  // A read sent before pieces of an answer were added here: an answer whose text shown runs on from the
+  // read's keeps its text, so an arriving answer never steps back.
+  function keepArrived(view, held) {
+    const shownText = new Map((held?.comments ?? []).map((c) => [c.id, c.text]));
+    return {
+      ...view,
+      comments: view.comments.map((c) => {
+        const text = shownText.get(c.id);
+        return text !== undefined && text.length > c.text.length && text.startsWith(c.text) ? { ...c, text } : c;
+      }),
+    };
   }
 
   // A thread answered 404: it was deleted, or this viewer's access went. The open list tells which.
@@ -329,15 +358,14 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   // box is opened, so a model chosen on the Models page meanwhile shows without a reload. Every box says it.
   async function readModels() {
     const mine = ++modelReads;
-    let roles;
+    let resolved;
     try {
-      ({ roles } = await api("/api/models"));
+      resolved = currentResolved((await api("/api/models")).roles);
     } catch (err) {
       if (err?.code !== SESSION_EXPIRED) console.error("Folio: could not read the current model", err);
       return;
     }
     if (mine !== modelReads) return;
-    const resolved = currentResolved(roles);
     current = resolved === null ? null : { model: resolved.choice.model, remote: resolved.provider.remote };
     for (const box of boxes.values()) box.setModel(current);
   }
@@ -560,7 +588,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   function event(data) {
     if (!allowed || !isObject(data) || typeof data.thread !== "string") return;
     if (data.gone === true) removed(data.thread);
-    else void readThread(data.thread);
+    else readThread(data.thread);
   }
 
   // A `comment-text` event from the artifact's stream: more of a model's answer. It is added when it starts
@@ -572,9 +600,10 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     const view = viewOf(data.thread);
     const comment = view?.comments.find((c) => c.id === data.comment);
     if (comment === undefined || data.at !== comment.text.length) {
-      void readThread(data.thread);
+      readThread(data.thread);
       return;
     }
+    pieces.set(data.thread, (pieces.get(data.thread) ?? 0) + 1);
     const grown = { ...comment, text: comment.text + data.text };
     upsert({ ...view, comments: view.comments.map((c) => (c === comment ? grown : c)) });
     redraw(data.thread);

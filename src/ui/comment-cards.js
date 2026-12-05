@@ -21,6 +21,19 @@ export function button(text, className, onClick) {
   return b;
 }
 
+// A button held while the request its press starts is out, so a quick second press sends nothing.
+function requestButton(text, className, request) {
+  const b = button(text, className, async () => {
+    b.disabled = true;
+    try {
+      await request();
+    } finally {
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+
 const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
@@ -125,15 +138,15 @@ function commentItem(act) {
   let shown = null;
   let drawnText = null;
   const remove = button("Delete", "button small plain", () => act.ask(shown.id));
-  const stop = button("Stop", "button small", () => act.stop(shown.id));
-  const again = button("Ask again", "button small", () => act.askAgain(shown.id));
+  const stop = requestButton("Stop", "button small", () => act.stop(shown.id));
+  const again = requestButton("Ask again", "button small", () => act.askAgain(shown.id));
   return {
     node,
     // `actionable`: the thread is open in the panel, and not deleted.
     update(comment, actionable) {
       setText(who, comment.author.display);
+      setText(time, timeAgo(comment.at)); // "just now" moves on whenever the card is drawn
       if (shown?.at !== comment.at) {
-        time.textContent = timeAgo(comment.at);
         time.dateTime = comment.at;
         time.title = fullTime(comment.at);
       }
@@ -194,7 +207,7 @@ export function threadCard(act) {
   const note = el("p", "thread-note");
   const items = new Map(); // comment id -> commentItem
   const waiting = el("div", "waiting");
-  waiting.append(el("span", "", "Waiting for an agent"), button("Stop waiting", "button small plain", () => act.stopWaiting()));
+  waiting.append(el("span", "", "Waiting for an agent"), requestButton("Stop waiting", "button small plain", () => act.stopWaiting()));
   const question = questionRow(() => act.confirm(state.asking.comment), () => act.cancelQuestion());
   const actions = el("div", "actions");
   actions.append(button("Delete", "button small plain", () => act.ask(undefined)));

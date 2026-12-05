@@ -78,10 +78,32 @@ const threadsOf = async (id: string) => (await call("GET", `/api/artifacts/${id}
 type Tab = { page: Page; errors: string[] };
 
 // A fresh tab on the artifact's viewer, signed in through the gateway (identity on app-origin requests only).
-async function openViewer(id: string, headers: Record<string, string>): Promise<Tab> {
+// With `slowReads`, each read of one thread answers the shell 300 ms late, and the tab counts the most
+// reads of a thread out at once in window.__threadReads.most.
+async function openViewer(id: string, headers: Record<string, string>, slowReads = false): Promise<Tab> {
   const page = await browser.newPage();
   const tab: Tab = { page, errors: [] };
   page.on("pageerror", (e) => tab.errors.push(String(e)));
+  if (slowReads) {
+    await page.evaluateOnNewDocument((origin: string) => {
+      if (location.origin !== origin) return;
+      const real = window.fetch.bind(window);
+      const reads = { out: 0, most: 0 };
+      Object.defineProperty(window, "__threadReads", { value: reads });
+      (window as { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> }).fetch = async (input, init) => {
+        const path = new URL(String(input), location.href).pathname;
+        if ((init?.method ?? "GET") !== "GET" || !/^\/api\/artifacts\/[^/]+\/comments\/[^/]+$/.test(path)) return real(input, init);
+        reads.most = Math.max(reads.most, ++reads.out);
+        try {
+          const res = await real(input, init);
+          await new Promise((done) => setTimeout(done, 300));
+          return res;
+        } finally {
+          reads.out--;
+        }
+      };
+    }, r.app);
+  }
   await page.setRequestInterception(true);
   page.on("request", (req) => {
     if (req.isInterceptResolutionHandled()) return;
@@ -151,6 +173,17 @@ async function replyIn(page: Page, n: number, text: string): Promise<void> {
   await page.type(`${card(n)} .box textarea`, text);
 }
 
+// Keeps, in window.__answerTexts, each text the answer of thread `n` has shown, in order.
+const recordAnswer = (page: Page, n: number) => page.evaluate((s: string) => {
+  const texts: string[] = [];
+  Object.defineProperty(window, "__answerTexts", { value: texts });
+  new MutationObserver(() => {
+    const text = document.querySelector(s)?.textContent;
+    if (text !== undefined && text !== null && text !== texts.at(-1)) texts.push(text);
+  }).observe(document.getElementById("folio-comments-list")!, { childList: true, subtree: true, characterData: true });
+}, `${answer(n)} .text`);
+const answerTexts = (page: Page) => page.evaluate(() => (window as unknown as { __answerTexts: string[] }).__answerTexts);
+
 const PAGE = `<title>Plan</title><p id="first">First paragraph of the plan.</p>`;
 
 describe("the line under the buttons", () => {
@@ -203,22 +236,31 @@ describe("an answer", () => {
     const id = await publish(r, PAGE);
     await grant(id, "comment");
     const owner = await openViewer(id, bob);
-    const other = await openViewer(id, alice);
+    const other = await openViewer(id, alice, true); // her reads of the thread come late
     try {
       await openPanel(other.page);
       await composeWhole(owner.page, "Say hello");
+      await recordAnswer(owner.page, 1);
+      await recordAnswer(other.page, 1);
       await press(owner.page, "#folio-comments-list .composer", "Send to Model");
       for (const { page } of [owner, other]) {
         await untilText(page, `${answer(1)} .text`, "Hel");
         await untilHolds(page, `${answer(1)} .answer`, "Answering…");
       }
       expect(await hasButton(owner.page, answer(1), "Stop")).toBe(true);
+      expect(await hasButton(other.page, answer(1), "Stop")).toBe(false); // alice did not ask
       for (const { page } of [owner, other]) {
         await untilText(page, `${answer(1)} .text`, "Hello");
         await waitFor(page, "the answer to end", (s: string) => document.querySelector(`${s} .answer`) === null, answer(1));
         expect(await textOf(page, `${answer(1)} .who`)).toBe(AUTHOR);
         expect(await page.$$eval(`${card(1)} .comment .text`, (els) => els.map((e) => e.textContent))).toEqual(["Say hello", "Hello"]);
+        // The answer only ever grew: no text shown steps back from the one before it.
+        const texts = await answerTexts(page);
+        expect(texts.at(-1)).toBe("Hello");
+        texts.forEach((text, i) => expect(i === 0 || text.startsWith(texts[i - 1]!)).toBe(true));
       }
+      // One read of the thread out at a time, however many pieces came while it was out.
+      expect(await other.page.evaluate(() => (window as unknown as { __threadReads: { most: number } }).__threadReads.most)).toBe(1);
       expect(owner.errors).toEqual([]); // the shells threw nothing
       expect(other.errors).toEqual([]);
     } finally {
@@ -237,10 +279,17 @@ describe("an answer", () => {
       await composeWhole(page, "Start and stop");
       await press(page, "#folio-comments-list .composer", "Send to Model");
       await untilText(page, `${answer(1)} .text`, "Hel");
-      await press(page, `${answer(1)} .answer`, "Stop");
+      // Pressed twice at once: the button is held while its request is out, so only one is sent.
+      await page.$$eval(`${answer(1)} .answer button`, (bs) => {
+        const stop = bs.find((b) => b.textContent === "Stop")!;
+        stop.click();
+        stop.click();
+      });
       await untilHolds(page, `${answer(1)} .answer`, "Stopped");
       expect(await textOf(page, `${answer(1)} .text`)).toBe("Hel");
       expect(await hasButton(page, answer(1), "Stop")).toBe(false);
+      await Bun.sleep(300); // time for a second request's refusal, had one gone
+      expect(await page.$(`${card(1)} > .box-error`)).toBeNull();
       expect((await threadsOf(id))[0].count).toBe(2);
       expect(tab.errors).toEqual([]); // the shell threw nothing
     } finally {
