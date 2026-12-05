@@ -181,9 +181,10 @@ export function checkedVersion(db: Database, artifactId: string, raw: unknown): 
   return raw;
 }
 
-// What follows the comment: nothing, or the thread waits for an agent. A model is asked elsewhere.
+// What follows the comment: nothing, or the thread waits for an agent. A model is asked by
+// answers.ts's sendToModel, which the routes call for "model" instead.
 function leavesForAgent(raw: unknown): boolean {
-  if (raw !== undefined && raw !== "agent") invalid('then must be "agent" or left out');
+  if (raw !== undefined && raw !== "agent") invalid('then must be "agent", "model" or left out');
   return raw === "agent";
 }
 

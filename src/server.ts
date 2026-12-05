@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { SettingError, loadConfig, type Config } from "./config";
 import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/accounts";
 import { purgeTrash } from "./domain/artifacts";
+import { failUnfinished, stopAnswers } from "./domain/comments/answers";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
 import { checkIfDue, clearInstalledVersion, currentVersion } from "./domain/updates";
@@ -116,6 +117,7 @@ export function startServer(cfg: Config): RunningServer {
   currentVersion();
   const db = openDb(cfg.dataDir);
   clearInstalledVersion(db); // this process runs the code on disk
+  failUnfinished(db); // a model's answer the last process left running will never finish
   sweepTmp(cfg.dataDir, new Date(), HOUR_MS, isExportFile); // leftovers from a crash; no export outlives the process
   const purge = () => {
     const purges = [
@@ -162,16 +164,16 @@ export function startServer(cfg: Config): RunningServer {
     content,
     setupLink,
     thumbnails,
-    // Stops taking requests at once, then ends the update check, and closes Chrome as the thumbnail
-    // maker stops, so a render in progress ends at once (and records nothing); then the database. Safe
-    // to call twice.
+    // Stops taking requests at once, then ends the update check, ends every model answer still running
+    // (each saved as failed, with what had arrived), and closes Chrome as the thumbnail maker stops, so a
+    // render in progress ends at once (and records nothing); then the database. Safe to call twice.
     stop: () => {
       if (stopping === null) {
         clearInterval(timer);
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = Promise.all([checksStopped, thumbnails.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
+        stopping = Promise.all([checksStopped, stopAnswers(), thumbnails.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
       }
       return stopping;
     },

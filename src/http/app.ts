@@ -22,6 +22,7 @@ import {
 import {
   changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
 } from "../domain/comments";
+import { askAgain, sendToModel, stopAnswer } from "../domain/comments/answers";
 import { checkDownload } from "../domain/downloads";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
@@ -633,16 +634,28 @@ export function appHandler(
   // The domain finds the viewer's level on every call and answers not_found below comment, so no
   // level is asked here: a second check could only answer differently. A malformed body (not an
   // object, an unknown field) is refused with 400 before any lookup, for everyone alike, so that
-  // refusal tells nothing about the artifact.
+  // refusal tells nothing about the artifact. `then: "model"` sends the comment to the person's model
+  // (domain/comments/answers.ts); the answer arrives in the thread after the response.
   const comments = (req: Request, url: URL, id: string, rest: string, viewer: Viewer): Promise<Response> | Response => {
     if (rest === "") {
       return byMethod(req, {
         // The domain checks `show`, after the viewer's level, so an outsider's bad value is still a 404.
         GET: () => json({ threads: listThreads(db, viewer, id, url.searchParams.get("show") ?? "open") }),
         POST: async () => {
-          const usage = 'send {"text": "...", "anchor"?: {...}, "version": n, "then"?: "agent"}';
+          const usage = 'send {"text": "...", "anchor"?: {...}, "version": n, "then"?: "agent" | "model"}';
           const { text, anchor, version, then } = await readFields(req, ["text", "anchor", "version", "then"], usage);
-          return json({ thread: startThread(db, viewer, id, { text, anchor, version, then }) }, 201);
+          const thread = then === "model" ? sendToModel(db, cfg, viewer, id, { text, anchor, version }) : startThread(db, viewer, id, { text, anchor, version, then });
+          return json({ thread }, 201);
+        },
+      });
+    }
+    const [, answerRef, answerId, action] = /^\/([^/]+)\/answers\/([^/]+)\/(stop|retry)$/.exec(rest) ?? [];
+    if (answerRef !== undefined && answerId !== undefined) {
+      return byMethod(req, {
+        POST: async () => {
+          if (action === "stop") return json({ thread: stopAnswer(db, viewer, id, answerRef, answerId) });
+          const { version } = await readFields(req, ["version"], 'send {"version": n}');
+          return json({ thread: askAgain(db, cfg, viewer, id, answerRef, answerId, version) });
         },
       });
     }
@@ -664,8 +677,11 @@ export function appHandler(
     if (commentId === undefined) {
       return byMethod(req, {
         POST: async () => {
-          const { text, then } = await readFields(req, ["text", "then"], 'send {"text": "...", "then"?: "agent"}');
-          return json({ thread: reply(db, viewer, id, ref, { text, then }) }, 201);
+          const usage = 'send {"text": "...", "then"?: "agent"}, or {"text": "...", "then": "model", "version": n}';
+          const { text, then, version } = await readFields(req, ["text", "then", "version"], usage);
+          if (then !== "model" && version !== undefined) throw badRequest(`version goes only with "then": "model"; ${usage}`);
+          const thread = then === "model" ? sendToModel(db, cfg, viewer, id, { thread: ref, text, version }) : reply(db, viewer, id, ref, { text, then });
+          return json({ thread }, 201);
         },
       });
     }

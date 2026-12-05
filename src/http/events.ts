@@ -3,7 +3,8 @@
 // viewer who opened it: `version` for a new version, `db` naming only the documents this viewer may
 // read under the rules in force (domain/db: the current version's, whichever version the stream was
 // opened for, and none at all when the current version declares no db), `comments` naming a thread that
-// changed (or went) while the viewer's level now lets them read comments, a `: ping` comment so proxies keep
+// changed (or went) and `comment-text` carrying more of a model's answer, both while the viewer's level
+// now lets them read comments, a `: ping` comment so proxies keep
 // the connection, and `revoked`, which ends the stream, once the viewer can no longer view: access to
 // the artifact went (a sharing change, or a builtin-mode user leaving the group that granted it), the
 // account it acts as was disabled, or the sign-in session it was opened under ended.
@@ -85,6 +86,9 @@ export function eventStream(db: Database, cfg: Config, subject: StreamSubject, s
           }
           case "comments":
             if (mayReadComments(level)) send(frame("comments", e.gone ? { thread: e.thread, gone: true } : { thread: e.thread }));
+            return;
+          case "comment-text":
+            if (mayReadComments(level)) send(frame("comment-text", { thread: e.thread, comment: e.comment, at: e.at, text: e.text }));
             return;
           case "access":
             recheck();

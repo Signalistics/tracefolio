@@ -270,6 +270,26 @@ describe("event stream", () => {
     }
   });
 
+  test("a model's answer text goes out as comment-text, under the rule for comments", async () => {
+    const id = await publishWith();
+    await setGrants(id, [{ principal: "user:alice", level: "comment" }]);
+    const asAlice = await openStream(id, alice);
+    try {
+      const piece = { type: "comment-text", thread: "t1", comment: "c1", at: 0, text: "Hel" } as const;
+      changes.emitChange(id, piece);
+      await until("the text on her stream", () => asAlice.events.some((e) => e.event === "comment-text"));
+      expect(asAlice.events.find((e) => e.event === "comment-text")!.data).toEqual({ thread: "t1", comment: "c1", at: 0, text: "Hel" });
+
+      await setGrants(id, [{ principal: "user:alice", level: "view" }]);
+      changes.emitChange(id, { ...piece, at: 3, text: "lo" });
+      await republish(id, 1, bob);
+      await until("the version event on her stream", () => asAlice.events.some((e) => e.event === "version"));
+      expect(asAlice.events.map((e) => e.event)).toEqual(["comment-text", "version"]);
+    } finally {
+      asAlice.close();
+    }
+  });
+
   // RF1: her view stays open at view, but comments are no longer hers to see.
   test("lowered from comment to view, a viewer hears no more comments and is told the comments are not there", async () => {
     const id = await publishWith();

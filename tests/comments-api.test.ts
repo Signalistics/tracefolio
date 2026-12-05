@@ -3,7 +3,11 @@
 // thread, the cross-site refusal, the open count on the artifact and the gallery list, and the waiting
 // list's links. The rules themselves are pinned in comments.test.ts.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { ANSWERS, answersSettled } from "../src/domain/comments/answers";
+import { addInstanceProvider } from "../src/domain/models/providers";
+import { setChoice } from "../src/domain/models/roles";
 import { createAgentToken } from "../src/domain/tokens";
+import { fakeProvider } from "./support/fake-provider";
 import { GATEWAY, publish, start, stop, type Running } from "./support/servers";
 
 setDefaultTimeout(30_000);
@@ -13,14 +17,21 @@ const bob = as("bob"); // the owner
 const alice = as("alice"); // view
 const nobody = as("nobody"); // no access
 
+const fake = fakeProvider();
+const SAVED_ANSWERS = { ...ANSWERS };
 let r: Running;
 let bot: Record<string, string>;
 beforeAll(async () => {
   r = await start();
   bot = { Authorization: `Bearer ${createAgentToken(r.srv.db, "bot", "bob")}` };
+  const providerId = addInstanceProvider(r.srv.db, r.cfg, { name: "fake", baseUrl: fake.url, api: "openai-chat", key: "sk-test-0123456789" }).id;
+  setChoice(r.srv.db, "bob", "current", { providerId, model: "the-model", level: null });
+  ANSWERS.pieceMs = 20;
 });
 afterAll(async () => {
-  await stop(r);
+  await stop(r); // its stop ends any answer still running
+  Object.assign(ANSWERS, SAVED_ANSWERS);
+  fake.stop();
 });
 
 function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Response> {
@@ -105,6 +116,8 @@ describe("the routes", () => {
       ["DELETE", `/api/artifacts/${artifact}/comments/1`],
       ["POST", `/api/artifacts/${artifact}/comments/1/replies`, { text: "hi" }],
       ["DELETE", `/api/artifacts/${artifact}/comments/1/replies/${replyId}`],
+      ["POST", `/api/artifacts/${artifact}/comments/1/answers/${replyId}/stop`],
+      ["POST", `/api/artifacts/${artifact}/comments/1/answers/${replyId}/retry`, { version: 1 }],
     ];
     const answer = async (headers: Record<string, string>, [method, path, body]: [string, string, unknown?]) => {
       const res = await call(method, path, headers, body);
@@ -169,5 +182,54 @@ describe("the waiting list", () => {
     const item = items.find((i: { thread: { id: string } }) => i.thread.id === t.id);
     expect(item.artifact).toEqual({ id, title: "Notes", url: `${r.cfg.publicAppOrigin}/a/${id}` });
     expect(item.thread.comments).toHaveLength(1);
+  });
+});
+
+describe("Send to Model", () => {
+  const thread = async (id: string, n: number) => (await okJson(await call("GET", `/api/artifacts/${id}/comments/${n}`, bob))).thread;
+
+  test("then model on a new thread and on a reply: the person's comment and the model's empty answer, which then arrives", async () => {
+    fake.reset();
+    const id = await make();
+    const t = await startOn(id, bob, { then: "model" });
+    expect(t.comments).toHaveLength(2);
+    expect(t.comments[1]).toMatchObject({ text: "", author: { kind: "model", name: "fake/the-model", for: "bob" }, answer: { state: "answering", canStop: true } });
+    await answersSettled();
+    expect((await thread(id, t.n)).comments[1]).toMatchObject({ text: "Hello", answer: { state: "done" } });
+
+    const res = await call("POST", `/api/artifacts/${id}/comments/${t.n}/replies`, bob, { text: "more", then: "model", version: 1 });
+    const replied = (await okJson(res, 201)).thread;
+    expect(replied.comments.map((c: { author: { kind: string } }) => c.author.kind)).toEqual(["person", "model", "person", "model"]);
+    await answersSettled();
+    expect((await thread(id, t.n)).comments[3].answer.state).toBe("done");
+  });
+
+  test("stop and retry answer with the thread", async () => {
+    fake.reset();
+    fake.setMode("drip");
+    const id = await make();
+    const t = await startOn(id, bob, { then: "model" });
+    const answerId = t.comments[1].id;
+    const deadline = Date.now() + 5000;
+    while ((await thread(id, t.n)).comments[1].text !== "Hel" && Date.now() < deadline) await Bun.sleep(5);
+    const stopped = (await okJson(await call("POST", `/api/artifacts/${id}/comments/${t.n}/answers/${answerId}/stop`, bob))).thread;
+    expect(stopped.comments[1]).toMatchObject({ id: answerId, text: "Hel", answer: { state: "stopped", canAskAgain: true } });
+    await answersSettled();
+
+    fake.setMode("normal");
+    const again = (await okJson(await call("POST", `/api/artifacts/${id}/comments/${t.id}/answers/${answerId}/retry`, bob, { version: 1 }))).thread;
+    expect(again.comments[1]).toMatchObject({ id: answerId, text: "", answer: { state: "answering" } });
+    await answersSettled();
+    expect((await thread(id, t.n)).comments[1]).toMatchObject({ text: "Hello", answer: { state: "done" } });
+  });
+
+  test("then model from an agent token is 403 needs_person, and stores nothing", async () => {
+    const id = await make();
+    const res = await call("POST", `/api/artifacts/${id}/comments`, bot, { text: "hi", version: 1, then: "model" });
+    expect(((await okJson(res, 403)) as { error: { code: string } }).error.code).toBe("needs_person");
+    const t = await startOn(id);
+    const reply = await call("POST", `/api/artifacts/${id}/comments/${t.n}/replies`, bot, { text: "hi", then: "model", version: 1 });
+    expect(((await okJson(reply, 403)) as { error: { code: string } }).error.code).toBe("needs_person");
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob))).threads.map((x: { count: number }) => x.count)).toEqual([1]);
   });
 });
