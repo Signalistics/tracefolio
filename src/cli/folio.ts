@@ -250,6 +250,7 @@ function onlyFlags(values: Opts, allowed: string[], form: string): void {
 }
 
 const LIST_FLAGS = ["all", "resolved", "waiting"];
+const COMMENT_VERBS = ["read", "add", "reply", "resolve", "reopen"];
 
 async function comments(args: string[], io: Io, client: () => FolioClient): Promise<number> {
   const { values, positionals } = parse(args, {
@@ -277,6 +278,7 @@ async function comments(args: string[], io: Io, client: () => FolioClient): Prom
     return printed((await client().threads(id, shown[0])).map((thread) => threadLine(thread, unmarked)));
   }
 
+  if (!COMMENT_VERBS.includes(verb)) throw new UsageError(`unknown comments command: ${verb}`);
   onlyFlags(values, verb === "add" ? ["quote", "for-agent"] : [], `comments ${verb}`);
   switch (verb) {
     case "read": {
@@ -291,7 +293,8 @@ async function comments(args: string[], io: Io, client: () => FolioClient): Prom
     case "reply": {
       const [rawN, rawText] = exactly(rest, 2, "comments <id> reply <n> <text>");
       const n = positiveInt(rawN!, "<n>");
-      return printed([threadLine(await replyComment(client(), id, n, await textArg(rawText!, io)), unmarked)]);
+      const text = await textArg(rawText!, io);
+      return printed([threadLine(await replyComment(client(), id, n, text), unmarked)]);
     }
     case "resolve":
     case "reopen": {

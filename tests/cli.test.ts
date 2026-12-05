@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { createAgentToken } from "../src/domain/tokens";
+import { run } from "../src/cli/folio";
 import { closeRenderer } from "../src/export/render";
 import { cliEnv } from "./support/cli-env";
 import { start, stop, type Running } from "./support/servers";
@@ -548,6 +549,24 @@ describe("comments", () => {
     }
     await rm(join(config, "cli.json"));
     expect((await folio(["comments", id, "read"])).code).toBe(2); // no config at all, still a usage error
+  });
+
+  test("a reply of - with no standard input is a usage error, before the config is read", async () => {
+    await rm(join(config, "cli.json"));
+    const err: string[] = [];
+    const io = { out: () => {}, err: (text: string) => void err.push(text), bytes: () => {} }; // no stdin
+    for (const args of [["add", "-"], ["reply", "1", "-"]]) {
+      err.length = 0;
+      const code = await run(["comments", "A".repeat(22), ...args], { FOLIO_CONFIG: config }, io);
+      expect([args, code, err.join("")]).toEqual([args, 2, expect.stringContaining("folio: usage: there is no standard input to read here")]);
+    }
+  });
+
+  test("an unknown comments command is named before any flag it was given", async () => {
+    for (const args of [["frobnicate", "--quote", "x"], ["frobnicate", "1", "--all"]]) {
+      const res = await folio(["comments", "A".repeat(22), ...args], { FOLIO_SERVER: "http://127.0.0.1:9", FOLIO_TOKEN: "x" });
+      expect([args, res.code, res.err]).toEqual([args, 2, expect.stringContaining("folio: usage: unknown comments command: frobnicate")]);
+    }
   });
 
   test("--help lists the comments commands", async () => {

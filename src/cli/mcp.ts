@@ -177,6 +177,7 @@ export function folioMcpServer(env: Env): McpServer {
   // ---- comments ----
 
   const threadNumber = z.number().int().positive().describe("a thread's number, the #<n> at the start of its line");
+  const commentText = z.string().describe("what the comment says");
 
   tool("read_comments", "Read the comment threads on an artifact, one per line: its number, open or resolved, its spot on the page, the version it was written on, how many comments, 'waiting for an agent' when it is, and its first comment. Give thread to read that one thread whole, with every comment. Give no url to list what waits for an agent, on every artifact you may comment on. What people wrote comes back inside tags, with a note saying so first.", {
     url: url.optional(), thread: threadNumber.optional(),
@@ -198,14 +199,14 @@ export function folioMcpServer(env: Env): McpServer {
   });
 
   tool("add_comment", "Start a comment thread on an artifact's current version: about the page as a whole, or about words on it (quote). for_agent leaves the thread waiting for an agent. Returns the new thread's line; its first field is its number.", {
-    url, text: z.string(), quote: z.string().optional().describe("words on the page the comment is about"),
+    url, text: commentText, quote: z.string().optional().describe("words on the page the comment is about"),
     for_agent: z.boolean().optional().describe("leave the thread waiting for an agent"),
   }, async (a) => {
     const started = await addComment(client(), artifactId(a.url), { text: a.text, quote: a.quote, forAgent: a.for_agent });
     return taggedResult((mark) => threadLine(started, mark));
   });
 
-  tool("reply_comment", "Reply in a comment thread. Returns the thread's line.", { url, thread: threadNumber, text: z.string() }, async (a) => {
+  tool("reply_comment", "Reply in a comment thread. Returns the thread's line.", { url, thread: threadNumber, text: commentText }, async (a) => {
     const replied = await replyComment(client(), artifactId(a.url), a.thread, a.text);
     return taggedResult((mark) => threadLine(replied, mark));
   });

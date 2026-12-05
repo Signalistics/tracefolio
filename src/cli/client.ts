@@ -190,7 +190,7 @@ export class FolioClient {
     return this.sendThread("POST", `/api/artifacts/${id}/comments`, thread);
   }
 
-  replyToThread(id: string, n: number, reply: { text: string; then?: "agent" }): Promise<ThreadView> {
+  replyToThread(id: string, n: number, reply: { text: string }): Promise<ThreadView> {
     return this.sendThread("POST", `/api/artifacts/${id}/comments/${n}/replies`, reply);
   }
 
