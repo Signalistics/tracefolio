@@ -2,7 +2,7 @@
 // level as reasoning.effort (left out when none is set), images as input_image, and store: false so the
 // provider keeps nothing. The answer is the output_text parts of its message items; reasoning items are
 // never the answer. An answer that ends incomplete because of max_output_tokens is cut short by the token
-// limit, which is an answer; a stream that ends incomplete for any other reason is the provider's failure.
+// limit, which is an answer; incomplete for any other reason, streamed or not, is the provider's failure.
 // Key header, data URLs and the model list are the Chat style's (openai-chat.ts).
 import { bearer, dataUrl } from "./openai-chat";
 import { cutOff, events } from "./sse";
@@ -20,6 +20,10 @@ type Event = { type?: unknown; delta?: unknown; response?: { error?: unknown; in
 type Answer = { status?: unknown; incomplete_details?: IncompleteDetails; output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[] };
 
 const hitTokenLimit = (details: IncompleteDetails | undefined): boolean => details?.reason === "max_output_tokens";
+
+// An answer left incomplete for a reason other than the token limit, in one wording for a body and a stream.
+const leftIncomplete = (details: IncompleteDetails | undefined, whole: unknown): ProviderFailure =>
+  new ProviderFailure(`the answer was cut off: ${JSON.stringify(details ?? whole)}`);
 
 function textOf(answer: Answer): string {
   if (!Array.isArray(answer?.output)) throw new ProviderFailure(`answered without output: ${JSON.stringify(answer)}`);
@@ -42,8 +46,11 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/responses`, method: "POST", headers: bearer(req.key), body });
   if (!req.stream) {
     const answer = (await readJson(res)) as Answer;
-    yield textOf(answer);
-    return answer.status === "incomplete" && hitTokenLimit(answer.incomplete_details) ? "length" : "stop";
+    const text = textOf(answer);
+    const incomplete = answer.status === "incomplete";
+    if (incomplete && !hitTokenLimit(answer.incomplete_details)) throw leftIncomplete(answer.incomplete_details, answer);
+    yield text;
+    return incomplete ? "length" : "stop";
   }
   let finished = false;
   let finish: Finish = "stop";
@@ -53,7 +60,7 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
     if (event?.type === "response.failed") throw new ProviderFailure(`failed: ${JSON.stringify(event.response?.error ?? event)}`);
     if (event?.type === "response.incomplete") {
       const details = event.response?.incomplete_details;
-      if (!hitTokenLimit(details)) throw new ProviderFailure(`the answer was cut off: ${JSON.stringify(details ?? event)}`);
+      if (!hitTokenLimit(details)) throw leftIncomplete(details, event);
       finished = true;
       finish = "length";
     }

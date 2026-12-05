@@ -134,6 +134,19 @@ describe("asking each API style", () => {
   }
 });
 
+describe("a Responses answer left incomplete for a reason other than the token limit", () => {
+  test("is the provider's failure whether streamed or not, and its text is not passed on", async () => {
+    fake.setMode("fails-midway");
+    for (const streamed of [true, false]) {
+      const err = await refused(ask(db, cfg, "alice", { choice: choice("openai-responses"), messages: hello, ...(streamed ? { onText: () => {} } : {}) }), "provider_error");
+      expect(err.message).toContain("fake-openai-responses");
+      expect(err.message).toContain("cut off");
+      expect(err.message).toContain("content_filter");
+      expect(lastBody().stream).toBe(streamed);
+    }
+  });
+});
+
 describe("how a Chat stream says it finished", () => {
   for (const mode of ["no-done", "done-only"] as const) {
     test(`${mode === "no-done" ? "a finish_reason without [DONE]" : "[DONE] without a finish_reason"} is a whole answer`, async () => {
