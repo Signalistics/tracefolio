@@ -186,11 +186,25 @@ async function moveFrame(pick) {
 }
 
 function load(link) {
+  // A link of another access epoch: who may see what changed, so what this viewer may do with comments may have too.
+  if (shownEpoch !== null && link.epoch !== shownEpoch) void accessChanged();
   shownEpoch = link.epoch;
   versionPicker.value = String(link.version);
   renderExport(link.version);
   follow(link.version);
   void moveFrame(() => link);
+}
+
+// Reads the artifact's info again after its access changed, for the comments to follow it (their button,
+// panel and pins go with openComments). A failure is left to the checks that report it (a 404 closes the
+// view as the link's own refusal does).
+async function accessChanged() {
+  try {
+    const fresh = await api(base);
+    if (!closed) comments?.infoChanged(fresh);
+  } catch (err) {
+    if (err.status !== 404 && err.code !== SESSION_EXPIRED) console.error("Folio: could not read the artifact's access again", err);
+  }
 }
 
 // A renewal never competes with a mint already under way (a version switch or a recovery): that

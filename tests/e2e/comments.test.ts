@@ -252,6 +252,37 @@ describe("who sees comments", () => {
       await viewer.page.close();
     }
   });
+
+  // Review Focus 1, on screen: nothing the viewer does is needed for the comments to go.
+  test("a viewer whose access drops from comment to view loses the button, the panel and the pins with an open view", async () => {
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const words = "Words only commenters may read";
+    await startThread(id, { text: words, anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id, alice);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await waitFor(page, "the thread", (s: string, t: string) => document.querySelector(s)?.textContent?.includes(t) === true, card(1), words);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await inFrame(page, () => {
+        (window as unknown as { before: boolean }).before = true;
+      });
+      await grant(id, "view");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // the shell checks its link
+      await waitFor(page, "the comments to go", () =>
+        ["#folio-comments-toggle", "#folio-comment", "#folio-comments"].every((s) => document.querySelector<HTMLElement>(s)?.hidden === true));
+      expect(await page.$eval("#folio-comments-list", (e) => e.textContent)).not.toContain(words);
+      await untilFrame(page, "the page loaded again under its new link", () =>
+        !(window as unknown as { before?: boolean }).before && document.readyState === "complete");
+      await Bun.sleep(500); // time for the new document's word to the shell, and any answer
+      expect(await pins(page)).toEqual([]);
+      expect(await shown(page, "#folio-comments-toggle")).toBe(false);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
 });
 
 describe("comment mode", () => {
