@@ -16,8 +16,8 @@ import { call, onPush } from "./bridge";
 // `made`: the thread was made on the version of the page shown (see FindOptions in ./anchor).
 type Thread = { id: string; n: number; anchor: Anchor; made: boolean };
 // A thread of this file and where its spot is: the element found (null: not found), since when it has
-// gone unfound, and its pin.
-type Spot = { thread: Thread; element: Element | null; unfoundSince: number | null; pin: HTMLButtonElement };
+// gone unfound, whether it is to be looked for at the next pass (new, or its anchor changed), and its pin.
+type Spot = { thread: Thread; element: Element | null; unfoundSince: number | null; stale: boolean; pin: HTMLButtonElement };
 
 // Spots not found, or whose element left the document, are looked for again at most this often while
 // the page changes its DOM.
@@ -47,7 +47,7 @@ const HOST_STYLE = "all: initial !important; display: block !important; position
 // The events comment mode keeps from the page while it is on: the click that picks a spot, and the
 // pointer, mouse and touch events around it.
 const HELD = [
-  "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointerenter", "pointerleave", "pointercancel",
+  "pointerdown", "pointerup", "pointermove", "pointerrawupdate", "pointerover", "pointerout", "pointerenter", "pointerleave", "pointercancel",
   "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave",
   "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchmove", "touchend", "touchcancel",
 ];
@@ -135,20 +135,21 @@ export function installComments(): void {
 
   function scheduleLocate(): void {
     if (locateTimer !== 0 || spots.size === 0) return;
-    locateTimer = window.setTimeout(() => relocate(false), Math.max(0, lastLocate + RELOCATE_MS - Date.now()));
+    locateTimer = window.setTimeout(relocate, Math.max(0, lastLocate + RELOCATE_MS - Date.now()));
   }
 
-  // `all` (the thread list changed): every spot is looked for. Otherwise only spots not found, or whose
-  // element left the document: a found element still in the document keeps its pin even when the page
-  // changes its words. One reading of the document's text serves every spot looked for in a pass.
-  function relocate(all: boolean): void {
+  // Looks for the spots that are new or whose anchor changed, that were not found, or whose element left
+  // the document: a found element still in the document keeps its pin even when the page changes its
+  // words. One reading of the document's text serves every spot looked for in a pass.
+  function relocate(): void {
     clearTimeout(locateTimer);
     locateTimer = 0;
     lastLocate = Date.now();
     const now = Date.now();
     const find = finder(document);
     for (const spot of spots.values()) {
-      if (!all && spot.element?.isConnected) continue;
+      if (!spot.stale && spot.element?.isConnected) continue;
+      spot.stale = false;
       let found: Element | null = null;
       try {
         found = find(spot.thread.anchor, { made: spot.thread.made })?.element ?? null;
@@ -200,15 +201,18 @@ export function installComments(): void {
         pin.hidden = true;
         pin.addEventListener("click", () => tell("pin", [thread.id]));
         root!.append(pin);
-        spot = { thread, element: null, unfoundSince: null, pin };
+        spot = { thread, element: null, unfoundSince: null, stale: true, pin };
         spots.set(thread.id, spot);
+      } else if (spot.thread.made !== thread.made || JSON.stringify(spot.thread.anchor) !== JSON.stringify(thread.anchor)) {
+        spot.stale = true;
       }
       spot.thread = thread;
       spot.pin.textContent = String(thread.n);
       spot.pin.setAttribute("aria-label", `Comment ${thread.n}`);
       spot.pin.setAttribute("aria-current", String(thread.id === active));
     }
-    relocate(true);
+    watch(spots.size > 0 || mode);
+    relocate();
   }
 
   function reveal(data: unknown): void {
@@ -226,6 +230,7 @@ export function installComments(): void {
       ensureHost();
       if (pickSelection()) return;
     }
+    watch(spots.size > 0 || mode);
     requestPlace();
   }
 
@@ -244,6 +249,7 @@ export function installComments(): void {
   function picked(anchor: Omit<Anchor, "file">): void {
     mode = false;
     hovered = null;
+    watch(spots.size > 0);
     requestPlace();
     tell("picked", [{ file, ...anchor }]);
   }
@@ -267,7 +273,9 @@ export function installComments(): void {
     }
   }
 
-  for (const type of HELD) window.addEventListener(type, hold, { capture: true, passive: false });
+  // Touch listeners stay passive, so a page's scrolling never waits for its own scripts; a touch is never
+  // held back anyway (its click is), and stopImmediatePropagation works in a passive listener.
+  for (const type of HELD) window.addEventListener(type, hold, { capture: true, passive: type.startsWith("touch") });
   window.addEventListener("keydown", (event) => {
     if (!mode || event.key !== "Escape") return;
     event.stopImmediatePropagation();
@@ -280,8 +288,7 @@ export function installComments(): void {
 
   // The DOM changed: boxes are read again, and spots found again (at most every RELOCATE_MS) when text or
   // elements came or went. The host is put back if the page took it away; changes to the host are its own.
-  new MutationObserver((records) => {
-    if (spots.size === 0 && !mode) return; // nothing drawn
+  const changes = new MutationObserver((records) => {
     let structure = false;
     for (const record of records) {
       if (record.target === host) continue;
@@ -292,23 +299,36 @@ export function installComments(): void {
     if (host !== null && host.parentNode !== document.documentElement) ensureHost();
     if (structure) scheduleLocate();
     requestPlace();
-  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
-
+  });
   const sized = new ResizeObserver(requestPlace);
   const observeSizes = () => {
     if (document.documentElement) sized.observe(document.documentElement);
     if (document.body) sized.observe(document.body);
   };
-  observeSizes();
-  document.addEventListener("DOMContentLoaded", () => {
+  const parsed = () => {
     observeSizes();
     scheduleLocate();
-  });
-  window.addEventListener("scroll", requestPlace, { capture: true, passive: true });
-  window.addEventListener("resize", requestPlace, { passive: true });
-  window.addEventListener("load", requestPlace, { capture: true, passive: true }); // an image's too
-  window.addEventListener("transitionend", requestPlace, { capture: true, passive: true });
-  window.addEventListener("animationend", requestPlace, { capture: true, passive: true });
+  };
+  // What moves a pin without changing the DOM. `load` in the capture phase hears an image's too.
+  const MOVES = ["scroll", "resize", "load", "transitionend", "animationend"];
+
+  // A page with nothing drawn (no pins, comment mode off) pays for none of this.
+  let watching = false;
+  function watch(on: boolean): void {
+    if (on === watching) return;
+    watching = on;
+    if (on) {
+      changes.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+      observeSizes();
+      document.addEventListener("DOMContentLoaded", parsed);
+      for (const type of MOVES) window.addEventListener(type, requestPlace, { capture: true, passive: true });
+    } else {
+      changes.disconnect();
+      sized.disconnect();
+      document.removeEventListener("DOMContentLoaded", parsed);
+      for (const type of MOVES) window.removeEventListener(type, requestPlace, { capture: true });
+    }
+  }
 
   // ---- the shell ----
 

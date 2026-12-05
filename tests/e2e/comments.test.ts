@@ -3,7 +3,7 @@
 // not trusted, so the last tests look through the whole framed document, its shadow roots included,
 // for any comment's text or author.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import puppeteer, { type Browser, type Frame, type Page } from "puppeteer-core";
+import puppeteer, { type Browser, type CDPSession, type Frame, type Page } from "puppeteer-core";
 import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
 
 const WAIT_MS = 10_000;
@@ -396,6 +396,74 @@ describe("comment mode", () => {
         return all.some((b) => b.getAttribute("aria-current") === "true") ? all.map((b) => ({ text: b.textContent, label: null, current: null, left: 0, bottom: 0 })) : null;
       });
       expect(marked.map((p) => p.text)).toEqual(["1"]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+});
+
+describe("what the runtime costs a page", () => {
+  // The frame's window listeners as Chrome lists them: [type, capture, passive].
+  async function windowListeners(page: Page): Promise<[string, boolean, boolean][]> {
+    const frame = (await frameOf(page))!;
+    const handle = await frame.evaluateHandle(() => window);
+    // An object's id is known only to the session that made it: the frame's own (puppeteer's `client`, not in its typings).
+    const client = (frame as unknown as { client: CDPSession }).client;
+    try {
+      const { listeners } = await client.send("DOMDebugger.getEventListeners", { objectId: handle.remoteObject().objectId! });
+      return listeners.map((l) => [l.type, l.useCapture, l.passive ?? false]);
+    } finally {
+      await handle.dispose();
+    }
+  }
+  const has = (all: [string, boolean, boolean][], type: string) => all.filter(([t]) => t === type);
+
+  test("touch listeners are passive, raw pointer moves are held in comment mode, and pins are kept in place only while there are some", async () => {
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      const quiet = await windowListeners(page);
+      for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) expect(has(quiet, type)).toEqual([[type, true, true]]);
+      expect(has(quiet, "pointerrawupdate")).toEqual([["pointerrawupdate", true, false]]);
+      for (const type of ["scroll", "resize", "transitionend", "animationend"]) expect(has(quiet, type)).toEqual([]); // nothing drawn
+
+      const thread = await startThread(id, { text: "a pin", anchor: quoteOf("#first", "First paragraph") }, alice);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      expect(has(await windowListeners(page), "scroll")).toEqual([["scroll", true, true]]);
+
+      await call("PATCH", `/api/artifacts/${id}/comments/${thread.id}`, alice, { resolved: true });
+      await noPins(page);
+      const deadline = Date.now() + WAIT_MS;
+      while (has(await windowListeners(page), "scroll").length > 0 && Date.now() < deadline) await Bun.sleep(50);
+      expect(has(await windowListeners(page), "scroll")).toEqual([]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("a thread list sent again does not lose a found spot whose words the page changed since, on another version", async () => {
+    const counter = (n: number) => `<title>Counter</title><p id="seen">Seen 0 times</p><p>Version ${n}.</p>
+<script>setTimeout(() => { document.getElementById("seen").textContent = "Seen 1 times"; }, 1000);</script>`;
+    const id = await publish(r, counter(1));
+    await startThread(id, { text: "counted", anchor: quoteOf("#seen", "Seen 0 times") });
+    await publishVersion(id, 1, counter(2));
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      expect(await pinOn(page, 1, "#seen")).toBe(true);
+      await untilFrame(page, "the page to change its words", () => document.getElementById("seen")?.textContent === "Seen 1 times");
+      await pressOn(page, `${card(1)} .where`); // the shell sends the list again, with thread 1 marked
+      await untilFrame(page, "pin 1 marked", () =>
+        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [])
+          .flatMap((root) => [...root.querySelectorAll("button")]).some((b) => b.getAttribute("aria-current") === "true"));
+      await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
+      expect(await pinOn(page, 1, "#seen")).toBe(true);
+      expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();
