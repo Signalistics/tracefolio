@@ -1,0 +1,244 @@
+// Anchors in the page: describes a clicked element or a selection as an anchor (a path, a point in the
+// element's box, a quote of the text a person reads), and finds an anchor's spot again in a document
+// that may have changed since. It draws nothing and sends nothing, and reads only the document it is
+// handed (an element's own document for describe), so it runs in jsdom as in the page. The anchor's
+// limits and label come from the comments domain (src/domain/comments/anchor.ts); none is restated here.
+import { ANCHOR_LIMITS, DEFAULT_FILE, bytes, firstChars, labelFor, type Anchor, type Quote } from "../../src/domain/comments/anchor";
+import { PAGE_PREFIX, pageAddress } from "../../src/domain/paths";
+
+// What a person reads: no text inside these, and every run of HTML white space read as one space, so
+// a page whose markup is reflowed still matches.
+const UNREAD = new Set(["script", "style", "noscript", "template"]);
+const SPACE_RUN = /[ \t\n\f\r]+/g;
+const isSpace = (char: string): boolean => char === " " || char === "\t" || char === "\n" || char === "\f" || char === "\r";
+const readAs = (text: string): string => text.replace(SPACE_RUN, " ");
+
+// NodeFilter's values, written out: the runtime takes no global, and jsdom gives none outside a window.
+const SHOW_ELEMENT_AND_TEXT = 0x1 | 0x4;
+const FILTER_ACCEPT = 1;
+const FILTER_REJECT = 2;
+const FILTER_SKIP = 3;
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+
+// The document's text as read, and for each of its UTF-16 units the text node and offset it was read
+// from (a space standing for a run is read from the run's first character).
+type Reading = { text: string; nodes: Text[]; nodeAt: number[]; offsetAt: number[] };
+
+// One pass over the body's text nodes.
+function readingOf(doc: Document): Reading {
+  const root = doc.body ?? doc.documentElement;
+  const reading: Reading = { text: "", nodes: [], nodeAt: [], offsetAt: [] };
+  if (root === null) return reading;
+  const walker = doc.createTreeWalker(root, SHOW_ELEMENT_AND_TEXT, (node) =>
+    node.nodeType === TEXT_NODE ? FILTER_ACCEPT : UNREAD.has((node as Element).localName) ? FILTER_REJECT : FILTER_SKIP);
+  const out: string[] = [];
+  let lastWasSpace = true; // so the text never starts with a space
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const raw = node.nodeValue ?? "";
+    const k = reading.nodes.push(node as Text) - 1;
+    for (let i = 0; i < raw.length; i++) {
+      const space = isSpace(raw[i]!);
+      if (space && lastWasSpace) continue;
+      out.push(space ? " " : raw[i]!);
+      reading.nodeAt.push(k);
+      reading.offsetAt.push(i);
+      lastWasSpace = space;
+    }
+  }
+  reading.text = out.join("");
+  return reading;
+}
+
+// The last `max` characters of `text`: firstChars read from the other end.
+const lastChars = (text: string, max: number): string => Array.from(firstChars(Array.from(text).reverse().join(""), max)).reverse().join("");
+
+// The quote for the read text from `start` to `end`: trimmed, cut to its limit, with its context. A
+// context window of twice the limit plus one unit holds `contextChars` whole characters on either side.
+function quoteOf(text: string, start: number, end: number): Quote | undefined {
+  const L = ANCHOR_LIMITS;
+  if (text[start] === " ") start++;
+  if (end > start && text[end - 1] === " ") end--;
+  const exact = firstChars(text.slice(start, end), L.exactChars).replace(/ $/, "");
+  if (exact === "") return undefined;
+  end = start + exact.length;
+  const window = 2 * L.contextChars + 1;
+  return {
+    exact,
+    prefix: lastChars(text.slice(Math.max(0, start - window), start), L.contextChars),
+    suffix: firstChars(text.slice(end, end + window), L.contextChars),
+  };
+}
+
+// The read text that `inside` says is in a thing, given each unit's node (by its index in
+// reading.nodes) and offset, as [start, end); null when there is none. Read text inside one element
+// or one range is one stretch, since the reading is in document order.
+function spanWhere(reading: Reading, inside: (k: number, offset: number) => boolean): [number, number] | null {
+  let start = -1;
+  let end = -1;
+  for (let i = 0; i < reading.text.length; i++) {
+    if (!inside(reading.nodeAt[i]!, reading.offsetAt[i]!)) continue;
+    if (start < 0) start = i;
+    end = i + 1;
+  }
+  return start < 0 ? null : [start, end];
+}
+
+function elementSpan(reading: Reading, el: Element): [number, number] | null {
+  const held = reading.nodes.map((node) => el.contains(node));
+  return spanWhere(reading, (k) => held[k]!);
+}
+
+// A unit is in the range when its node holds a boundary and the offset is on the inner side of it,
+// or when its node holds neither and lies inside the range.
+function rangeSpan(reading: Reading, range: Range): [number, number] | null {
+  const between = new Map<number, boolean>();
+  return spanWhere(reading, (k, offset) => {
+    const node = reading.nodes[k]!;
+    const isStart = node === range.startContainer;
+    const isEnd = node === range.endContainer;
+    if (isStart || isEnd) return (!isStart || offset >= range.startOffset) && (!isEnd || offset < range.endOffset);
+    let inside = between.get(k);
+    if (inside === undefined) between.set(k, (inside = range.intersectsNode(node)));
+    return inside;
+  });
+}
+
+// An id a selector can hold as written, with no escaping (jsdom has no CSS.escape).
+const PLAIN_ID = /^[A-Za-z_][\w-]*$/;
+
+// The element a node is, or is in (the root element for the document itself).
+function elementOf(node: Node): Element {
+  if (node.nodeType === ELEMENT_NODE) return node as Element;
+  return node.parentElement ?? (node as Document).documentElement;
+}
+
+// One step of a path. The name is the element's own: lower case for every HTML element, while an SVG
+// element such as foreignObject keeps its case, since a selector in lower case would not find it.
+function stepOf(el: Element): { step: string; stops: boolean } {
+  const doc = el.ownerDocument;
+  if (el === doc.body || el === doc.documentElement) return { step: el.localName, stops: true };
+  // an id step longer than a whole path would leave nothing that fits, so such an id is not used
+  const byId = `#${el.id}`;
+  if (PLAIN_ID.test(el.id) && bytes(byId) <= ANCHOR_LIMITS.pathBytes && doc.querySelectorAll(byId).length === 1) return { step: byId, stops: true };
+  let k = 1;
+  for (let sib = el.previousElementSibling; sib !== null; sib = sib.previousElementSibling) {
+    if (sib.localName === el.localName && sib.namespaceURI === el.namespaceURI) k++;
+  }
+  return { step: `${el.localName}:nth-of-type(${k})`, stops: false };
+}
+
+// The path naming `el`, or, when that would pass its limit, the path of the nearest ancestor whose
+// path fits (`whole` false). It stops growing at the limit, so very deep markup costs no more. The first
+// step (body, the root, or an id within the limit) always fits.
+function pathOf(el: Element): { element: Element; path: string; whole: boolean } {
+  const chain: { element: Element; step: string }[] = [];
+  for (let at: Element | null = el; at !== null; at = at.parentElement) {
+    const { step, stops } = stepOf(at);
+    chain.push({ element: at, step });
+    if (stops) break;
+  }
+  let path = "";
+  let named = el;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const { element, step } = chain[i]!;
+    const longer = path === "" ? step : `${path} > ${step}`;
+    if (bytes(longer) > ANCHOR_LIMITS.pathBytes) return { element: named, path, whole: false };
+    path = longer;
+    named = element;
+  }
+  return { element: el, path, whole: true };
+}
+
+// The point's place in the element's box, each held to 0..1; the middle without a point or a box.
+function placeIn(el: Element, at?: { clientX: number; clientY: number }): { x: number; y: number } {
+  if (at === undefined) return { x: 0.5, y: 0.5 };
+  const box = el.getBoundingClientRect();
+  const along = (p: number, from: number, size: number) => (size > 0 ? Math.min(1, Math.max(0, (p - from) / size)) : 0.5);
+  return { x: along(at.clientX, box.left, box.width), y: along(at.clientY, box.top, box.height) };
+}
+
+// An anchor for a clicked element, or a selection, with the point clicked if there is one. Its path
+// is left out when it passes its limit and there is a quote; with no quote, the nearest ancestor whose
+// path fits is described instead (and the point is placed in that ancestor's box).
+export function describe(target: Element | Range, at?: { clientX: number; clientY: number }): Omit<Anchor, "file"> {
+  const isRange = !("localName" in target);
+  const element = isRange ? elementOf(target.commonAncestorContainer) : target;
+  const doc = element.ownerDocument;
+  const reading = readingOf(doc);
+  const span = isRange ? rangeSpan(reading, target) : elementSpan(reading, element);
+  const quote = span === null ? undefined : quoteOf(reading.text, span[0], span[1]);
+  const fitted = pathOf(element);
+  const named = fitted.whole || quote === undefined ? fitted : undefined;
+  return {
+    ...(named !== undefined ? { path: named.path } : {}),
+    ...placeIn(named?.element ?? element, at),
+    ...(quote !== undefined ? { quote } : {}),
+    label: quote !== undefined ? labelFor(quote.exact) : element.localName.toLowerCase(),
+  };
+}
+
+function elementAt(doc: Document, path: string): Element | null {
+  try {
+    return doc.querySelector(path);
+  } catch {
+    return null; // a path that is no selector (an agent may send one) names nothing
+  }
+}
+
+// How many characters before and after a place agree with the quote's prefix and suffix.
+function agreement(text: string, at: number, length: number, quote: Quote): number {
+  let n = 0;
+  for (let i = 1; i <= quote.prefix.length && text[at - i] === quote.prefix[quote.prefix.length - i]; i++) n++;
+  for (let i = 0; i < quote.suffix.length && text[at + length + i] === quote.suffix[i]; i++) n++;
+  return n;
+}
+
+function rangeOver(doc: Document, reading: Reading, start: number, end: number): Range {
+  const range = doc.createRange();
+  range.setStart(reading.nodes[reading.nodeAt[start]!]!, reading.offsetAt[start]!);
+  range.setEnd(reading.nodes[reading.nodeAt[end - 1]!]!, reading.offsetAt[end - 1]! + 1);
+  return range;
+}
+
+// The anchor's spot in `doc`, or null when it is not there any more. With a quote: the element the
+// path names when it still holds the quote; otherwise the place in the whole text whose context
+// agrees best with the quote's prefix and suffix (the first, when tied), in the smallest element
+// holding all of it. A quote found nowhere gives null even when the path still names an element: its
+// words changed, so it is not the spot. With no quote, the path alone.
+// One call: one walk of the body building its read text, one indexOf scan of that text for the quote,
+// and up to prefix + suffix character comparisons at each place it is found.
+export function locate(anchor: Anchor, doc: Document): { element: Element; range: Range | null } | null {
+  const named = anchor.path === undefined ? null : elementAt(doc, anchor.path);
+  if (anchor.quote === undefined) return named === null ? null : { element: named, range: null };
+  const quote = { exact: readAs(anchor.quote.exact).replace(/^ | $/g, ""), prefix: readAs(anchor.quote.prefix), suffix: readAs(anchor.quote.suffix) };
+  if (quote.exact === "") return null; // only white space: nothing a person reads
+  const reading = readingOf(doc);
+  const { text } = reading;
+  let best = -1;
+  let bestScore = -1;
+  let inNamed = false;
+  for (let at = text.indexOf(quote.exact); at >= 0; at = text.indexOf(quote.exact, at + 1)) {
+    const end = at + quote.exact.length;
+    const held = named !== null && named.contains(reading.nodes[reading.nodeAt[at]!]!) && named.contains(reading.nodes[reading.nodeAt[end - 1]!]!);
+    const score = agreement(text, at, quote.exact.length, quote);
+    // a place in the named element beats any outside it; among equals, the better context, then the first
+    if ((held && !inNamed) || (held === inNamed && score > bestScore)) {
+      best = at;
+      bestScore = score;
+      inNamed = held;
+    }
+  }
+  if (best < 0) return null;
+  const range = rangeOver(doc, reading, best, best + quote.exact.length);
+  if (inNamed) return { element: named!, range };
+  return { element: elementOf(range.commonAncestorContainer), range };
+}
+
+// The artifact file a page at this address is (see pageAddress). The runtime runs only in pages the
+// content port serves under PAGE_PREFIX from a file the version holds, so neither fallback to
+// DEFAULT_FILE below can happen where comments run.
+export function fileOf(pathname: string): string {
+  if (!pathname.startsWith(PAGE_PREFIX)) return DEFAULT_FILE;
+  return pageAddress(pathname.slice(PAGE_PREFIX.length)).file ?? DEFAULT_FILE;
+}
