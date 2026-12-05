@@ -226,9 +226,9 @@ the server, or it opens a different data folder.
 ## Connecting models
 
 TraceFolio keeps settings for AI models: which providers it may call, a key for each, and which
-model each kind of work uses. This version stores them and checks that they work. Nothing in
-TraceFolio sends a page or a comment to a model yet; later versions will use these settings. What
-does reach a provider today is listing its models and the **Test** button, described below.
+model each kind of work uses. What reaches a provider is listing its models, the **Test** button
+(both described below), and **Send to Model** in the comments, which asks the person's `current`
+model (see [Comments](README.md#comments)).
 
 Everyone signed in with a name (not an agent token) has the **Models** page, from the gallery's
 **Models** link. Admins see two more sections there: **Providers** and **Default roles for
@@ -313,7 +313,7 @@ A role is a kind of work. Each one can be given a provider, a model and a thinki
 | `smol` | quick, small jobs |
 | `think` | jobs that need more reasoning |
 | `vision` | jobs with images |
-| `comments` | work on comments |
+| `comments` | work on comments (not used yet: Send to Model uses `current`) |
 | `current` | the model picked in the picker (personal only) |
 
 The level is `low`, `medium` or `high`, or none, which leaves it to the provider. It decides how
@@ -378,8 +378,8 @@ remote, is in [Security](../SECURITY.md#model-keys-and-providers).
 
 ## The folio command
 
-`folio` publishes, reads, shares and exports from a terminal, for people and for agents. From the
-clone:
+`folio` publishes, reads, shares, exports and answers comments from a terminal, for people and for
+agents. From the clone:
 
 ```
 bun src/cli/folio.ts --help

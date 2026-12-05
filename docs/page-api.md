@@ -231,6 +231,8 @@ value. What it tells depends on the current version's `user` declaration:
   delete any asset), `"people.add"` (change the sharing), `"comments.read"` and `"comments.write"`
   (read and write the artifact's comments), `"comments.moderate"` (delete anyone's comment)
   or `"data.write"` (see `db`). Any other name is false. It resolves null when the call fails.
+  The comments actions only say what the viewer may do in the viewer: a page gets no comments API
+  (`use("comments")` resolves `null`), and the viewer itself shows the comments.
 - `profiles(ids)` resolves one entry per id: `{id, name, avatarUrl, color, email, isMe, guest, roles}`.
   Only people who can open the artifact resolve, and only with the `profile` scope; anyone else gets
   `name` "" and `email` null. `guest` is always false and `roles` always null.
@@ -291,7 +293,9 @@ is `"granted"` and every other is `"unavailable"`, and no dialog is shown.
 ## Names TraceFolio does not serve
 
 Each of these resolves `null`: `comments`, `room`, `sample`, `tts`, `dictation`, `files` and `mcp`. They
-may be declared, and the declaration is kept with the version, but they do nothing.
+may be declared, and the declaration is kept with the version, but they do nothing. TraceFolio's
+viewer has comments of its own (see [Comments](README.md#comments)), but a page cannot read, post
+or open them.
 
 `desktop` may not be declared: declaring it refuses the publish.
 
@@ -325,6 +329,11 @@ setting items as properties), with these differences:
   a new tab. The page's own files and `#` links behave as usual.
 - **Workers.** `new Worker(url)` for one of the page's own scripts works. Module workers do not.
 - **WebRTC.** `RTCPeerConnection` and its relatives are removed from the page's window.
+- **Comment pins.** For a viewer who can comment, TraceFolio draws the numbered pins of the open
+  comment threads in one element it adds to the page's root element, inside a closed shadow root.
+  While the viewer is in comment mode, the page's own listeners hear no pointer, mouse or touch
+  events, and the next click picks a spot instead of reaching the page. The page is never told what
+  a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
   `not_granted`, and live listeners hear no changes. `publish`, `edit` and `sync` reject `not_granted`.
