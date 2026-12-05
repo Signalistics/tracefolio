@@ -56,14 +56,15 @@ async function publishVersion(id: string, base: number, page: string, files: Rec
 
 // ---- the browser ----
 
-type Tab = { page: Page; errors: string[] };
+// `requests`: every request the tab made to the app, as "METHOD /path?query".
+type Tab = { page: Page; errors: string[]; requests: string[] };
 
 // A fresh tab signed in through the gateway (identity on app-origin requests only, as Caddy adds it).
 // Every shadow root a content-origin document attaches is kept on its window as __folioTestRoots, so a
 // test can look inside the runtime's closed one; nothing else of the page changes.
 async function openTab(headers: Record<string, string> = bob): Promise<Tab> {
   const page = await browser.newPage();
-  const tab: Tab = { page, errors: [] };
+  const tab: Tab = { page, errors: [], requests: [] };
   page.on("pageerror", (e) => tab.errors.push(String(e)));
   await page.evaluateOnNewDocument((origin) => {
     if (location.origin !== origin) return;
@@ -80,6 +81,7 @@ async function openTab(headers: Record<string, string> = bob): Promise<Tab> {
   page.on("request", (req) => {
     if (req.isInterceptResolutionHandled()) return;
     const toApp = req.url().startsWith(`${r.app}/`);
+    if (toApp) tab.requests.push(`${req.method()} ${new URL(req.url()).pathname}${new URL(req.url()).search}`);
     void req.continue(toApp ? { headers: { ...req.headers(), ...headers } } : undefined);
   });
   return tab;
@@ -363,7 +365,43 @@ describe("comment mode", () => {
   });
 });
 
+describe("comment mode and links", () => {
+  test("in comment mode a click on a link picks it and does not follow it", async () => {
+    const id = await publish(r, `<title>Links</title><p><a id="go" href="other.html">Go to the other file</a></p>`, {}, {
+      "other.html": `<title>Other</title><p id="there">Over there</p>`,
+    });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await commentMode(page);
+      await clickInFrame(page, "#go");
+      await waitFor(page, "the box", () => document.querySelector("#folio-comments-list .composer textarea") !== null);
+      expect(await textOf(page, "#folio-comments-list .composer .where")).toBe("“Go to the other file”");
+      await Bun.sleep(500); // time for a navigation the click might have started
+      expect(await inFrame(page, () => [document.getElementById("go") !== null, location.pathname.endsWith("other.html")])).toEqual([true, false]);
+    } finally {
+      await close(tab);
+    }
+  });
+});
+
 describe("pins and the panel", () => {
+  test("the pins' host is put back when the page removes it", async () => {
+    const id = await publish(r, PAGE);
+    await startThread(id, { text: "kept", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await inFrame(page, () => (window as unknown as { __folioTestRoots: ShadowRoot[] }).__folioTestRoots[0]!.host.remove());
+      await untilFrame(page, "the host back on the root element", () =>
+        (window as unknown as { __folioTestRoots: ShadowRoot[] }).__folioTestRoots[0]!.host.parentNode === document.documentElement);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+    } finally {
+      await close(tab);
+    }
+  });
+
   const TALL = `<title>Tall</title>
 <p id="top">The spot near the top of the page.</p>
 <div style="height: 3000px"></div>
