@@ -62,6 +62,9 @@ type Job = {
 };
 
 const running = new Set<Job>();
+// Databases whose server is stopping (stopAnswers ran): an answer started on one fails at once. Per
+// database, never process-wide: tests run many servers in one process.
+const closing = new WeakSet<Database>();
 
 // ---- the job ----
 
@@ -203,6 +206,12 @@ function askerMayStill(job: Job): boolean {
 function startJob(
   db: Database, cfg: AnswerConfig, viewer: Viewer, artifactId: string, threadId: string, commentId: string, version: number, fetchImpl: typeof fetch,
 ): void {
+  if (closing.has(db)) {
+    // A request that slipped in while the server stops: nothing may hold the database open, and
+    // nothing may stay answering.
+    saveEnding(db, artifactId, threadId, commentId, { state: "failed", error: RESTART_REASON }, "");
+    return;
+  }
   const job: Job = {
     db, cfg, viewer, artifactId, threadId, commentId, version, controller: new AbortController(), text: "", bytes: 0, sent: 0, sentAt: 0,
     timer: null, ended: false, unsubscribe: () => {}, settled: Promise.resolve(),
@@ -321,14 +330,17 @@ export function failUnfinished(db: Database): number {
   }).immediate();
 }
 
-// At stop: every running answer fails with the restart reason; resolves once each job has settled, so
-// none writes to a closed database.
-export async function stopAnswers(): Promise<void> {
-  for (const job of running) end(job, { state: "failed", error: RESTART_REASON });
-  await answersSettled();
+// At the server's stop: every answer running on `db` fails with the restart reason, and so does any
+// started on it from now on; resolves once each of its jobs has settled, so none writes to the
+// database after it closes. Answers on other databases run on.
+export async function stopAnswers(db: Database): Promise<void> {
+  closing.add(db);
+  const mine = () => [...running].filter((j) => j.db === db);
+  for (const job of mine()) end(job, { state: "failed", error: RESTART_REASON });
+  while (mine().length > 0) await Promise.all(mine().map((j) => j.settled));
 }
 
-// Resolves when no answer is running.
+// Resolves when no answer is running, on any database.
 export async function answersSettled(): Promise<void> {
   while (running.size > 0) await Promise.all([...running].map((j) => j.settled));
 }

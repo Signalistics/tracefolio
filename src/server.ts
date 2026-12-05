@@ -173,7 +173,7 @@ export function startServer(cfg: Config): RunningServer {
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = Promise.all([checksStopped, stopAnswers(), thumbnails.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
+        stopping = Promise.all([checksStopped, stopAnswers(db), thumbnails.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
       }
       return stopping;
     },

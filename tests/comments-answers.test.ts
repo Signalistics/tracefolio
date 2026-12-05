@@ -63,7 +63,7 @@ beforeEach(async () => {
   unsubscribe = onChange((artifact, e) => events.push({ artifact, e }));
 });
 afterEach(async () => {
-  await stopAnswers(); // a safety net: each test has already ended its answers
+  await stopAnswers(db); // a safety net: each test has already ended its answers
   unsubscribe();
   Object.assign(ANSWERS, SAVED);
   db.close();
@@ -71,11 +71,11 @@ afterEach(async () => {
 });
 afterAll(() => fake.stop());
 
-async function make(): Promise<string> {
+async function make(on: Database = db, onCfg: Config = cfg): Promise<string> {
   const page = new TextEncoder().encode(PAGE);
   const files = [{ path: "other.html", data: new TextEncoder().encode(OTHER) }];
-  const { id } = await createArtifact(db, cfg, { owner: "erin", author: "erin", page, files });
-  setGrants(db, id, SHARES, () => true);
+  const { id } = await createArtifact(on, onCfg, { owner: "erin", author: "erin", page, files });
+  setGrants(on, id, SHARES, () => true);
   return id;
 }
 
@@ -424,9 +424,48 @@ describe("RF4: the provider dies, or the server restarts, mid-answer", () => {
     const [a, b] = [ask(id), ask(id)];
     await arrived(id, a);
     await arrived(id, b);
-    await stopAnswers();
+    await stopAnswers(db);
     for (const t of [a, b]) expect(row(t.comments[1]!.id)).toEqual({ state: "failed", text: "Hel", error: RESTART });
     await until(() => fake.hungUp() === 2, "both requests to be dropped");
+  });
+
+  test("stopAnswers ends only its own database's answers", async () => {
+    const otherDir = await mkdtemp(join(tmpdir(), "folio-answers-other-"));
+    const otherCfg = loadConfig({ FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_DATA: otherDir });
+    const other = openDb(otherDir);
+    try {
+      const otherProvider = addInstanceProvider(other, otherCfg, { name: "fake", baseUrl: fake.url, api: "openai-chat", key: KEY }).id;
+      setChoice(other, "bob", "current", { providerId: otherProvider, model: "the-model", level: null });
+      const [id, otherId] = [await make(), await make(other, otherCfg)];
+      fake.setMode("drip");
+      const mine = ask(id);
+      const theirs = sendToModel(other, otherCfg, bob, otherId, { text: "Hi", version: 1 });
+      await arrived(id, mine);
+      await until(() => fake.requests.length === 2, "both requests to be sent");
+      await stopAnswers(db);
+      expect(row(mine.comments[1]!.id).state).toBe("failed");
+      await until(() => fake.hungUp() === 1, "this database's request to be dropped");
+      await Bun.sleep(50);
+      expect(fake.hungUp()).toBe(1);
+      expect((other.query("SELECT state FROM comments WHERE id = ?").get(theirs.comments[1]!.id) as { state: string }).state).toBe("answering");
+      await stopAnswers(other);
+      expect((other.query("SELECT state FROM comments WHERE id = ?").get(theirs.comments[1]!.id) as { state: string }).state).toBe("failed");
+    } finally {
+      await stopAnswers(other);
+      other.close();
+      await rm(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an answer asked for once stopAnswers has run is stored, and fails at once with the restart reason", async () => {
+    const id = await make();
+    await stopAnswers(db);
+    const t = ask(id);
+    expect(t.comments).toHaveLength(2);
+    expect(t.comments[1]!.answer).toMatchObject({ state: "failed", error: RESTART, canAskAgain: true });
+    expect(row(t.comments[1]!.id)).toEqual({ state: "failed", text: "", error: RESTART });
+    await answersSettled();
+    expect(fake.requests).toHaveLength(0);
   });
 });
 
