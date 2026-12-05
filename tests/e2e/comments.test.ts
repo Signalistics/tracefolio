@@ -466,6 +466,7 @@ describe("pins and the panel", () => {
       await press(page, "#folio-comments", "Resolved");
       await press(page, card(1), "Reopen");
       await waitFor(page, "the card to leave Resolved", (s: string) => document.querySelector(s) === null, card(1));
+      expect(await textOf(page, "#folio-comments-list")).toBe("No resolved comments.");
       await press(page, "#folio-comments", "Open");
       await page.waitForSelector(card(1), { timeout: WAIT_MS });
       expect(await pinOn(page, 1, "#first")).toBe(true);
@@ -597,6 +598,29 @@ describe("versions and files", () => {
     }
   });
 
+  test("a move to another version reads the comments again once its stream is open", async () => {
+    const id = await publish(r, PAGE);
+    await publishVersion(id, 1, `${PAGE}<p>And a third paragraph.</p>`);
+    await startThread(id, { text: "on one", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    const lists = () => tab.requests.filter((q) => q === `GET /api/artifacts/${id}/comments?show=open`).length;
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      const before = lists();
+      expect(before).toBe(1);
+      await page.select("#folio-version", "1");
+      await untilFrame(page, "version 1", () => document.readyState === "complete" && !document.body.innerText.includes("third paragraph"));
+      const deadline = Date.now() + WAIT_MS;
+      while (lists() === before && Date.now() < deadline) await Bun.sleep(50);
+      expect(lists()).toBe(before + 1);
+      expect(tab.requests.some((q) => q.startsWith(`GET /api/artifacts/${id}/events?v=1`))).toBe(true);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+    } finally {
+      await close(tab);
+    }
+  });
+
   // RF2
   test("a page that rebuilds its body after load with the same words keeps its pin, and nothing is called missing", async () => {
     const id = await publish(r, `<title>Rebuilt</title>
@@ -620,6 +644,58 @@ describe("versions and files", () => {
 });
 
 describe("the page is not trusted", () => {
+  // A hostile page can hold the runtime's port: its script runs before the handshake, so it can catch the
+  // port as the runtime sets its onmessage, and send the shell what it likes. No hook in the product.
+  const PORT_THIEF = `<script>
+    const set = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
+    Object.defineProperty(MessagePort.prototype, "onmessage", { configurable: true, get: set.get, set(fn) { window.stolen = this; set.set.call(this, fn); } });
+    window.say = (id, method, args) => new Promise((resolve) => {
+      const heard = (e) => {
+        if (e.data?.id !== id) return;
+        window.stolen.removeEventListener("message", heard);
+        resolve(e.data);
+      };
+      window.stolen.addEventListener("message", heard);
+      window.stolen.postMessage({ id, cap: "comments.ui", method, args });
+    });
+  </script>`;
+  type Thief = { stolen?: MessagePort; say: (id: number, method: string, args: unknown[]) => Promise<unknown> };
+
+  test("a page holding the port: a pick with the mode off and a pin for a thread not held do nothing; a pin reads its thread once", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    const thread = await startThread(id, { text: "Start of it", anchor: quoteOf("#first", "First paragraph") });
+    await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, bob, { text: "A reply not read yet" });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    const reads = () => tab.requests.filter((q) => q === `GET /api/artifacts/${id}/comments/${thread.id}`).length;
+    const say = (n: number, method: string, args: unknown[]) =>
+      inFrame(page, (n: number, method: string, args: unknown[]) => (window as unknown as Thief).say(n, method, args), n, method, args);
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await untilFrame(page, "the port in the page's hands", () => (window as unknown as Thief).stolen !== undefined);
+      expect(reads()).toBe(0); // the list's first comment and count; nothing read ahead
+
+      expect(await say(9001, "picked", [{ file: "index.html", path: "#second", label: "Planted" }])).toEqual({ id: 9001, ok: true, value: null });
+      expect(await say(9002, "pin", ["not-a-thread"])).toEqual({ id: 9002, ok: true, value: null });
+      expect(await say(9003, "placed", [{ missing: ["not-a-thread", thread.id, 7] }])).toEqual({ id: 9003, ok: true, value: null });
+      expect(await say(9004, "nonsense", [1, 2, 3])).toEqual({ id: 9004, ok: true, value: null });
+      expect(await shown(page, "#folio-comments")).toBe(false);
+      expect(await page.$("#folio-comments-list .composer")).toBeNull();
+      expect(await page.$eval("#folio-comment", (e) => e.getAttribute("aria-pressed"))).toBe("false");
+
+      // Five pins for the thread at once: one read, then none once it is read.
+      await Promise.all([9005, 9006, 9007, 9008, 9009].map((n) => say(n, "pin", [thread.id])));
+      await waitFor(page, "the thread read whole", (s: string) => document.querySelectorAll(`${s} .comment`).length === 2, card(1));
+      // `placed` counts for the ids the shell holds, and only those: the page may say its own spots are gone.
+      expect(await textOf(page, `${card(1)} .thread-note`)).toBe("The spot this was on is not on this version.");
+      await say(9010, "pin", [thread.id]);
+      expect(reads()).toBe(1);
+      expect(tab.requests.filter((q) => q.includes("/comments") && !q.startsWith("GET "))).toEqual([]);
+    } finally {
+      await close(tab);
+    }
+  });
+
   // RF3
   test("a thread deleted while a reply is half typed: Comment says so and keeps the text", async () => {
     const id = await publish(r, PAGE);

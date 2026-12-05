@@ -91,6 +91,7 @@ let offeredLink = null; // the outside link the bar is showing: {href, shownAt}
 let stream = null; // the open view's event stream: {source, version}
 let streamRetryMs = STREAM_RETRY_MIN_MS;
 let streamRetryTimer = 0;
+let followedBefore = false; // a stream has been opened in this view before (for any version)
 let following = true; // the view shows the current version, not one the viewer picked from the list
 let comments = null; // the Comments button and panel (comments.js), once the artifact's info is read
 // Versions this view's page made itself by a files publish: it is already running them, so their
@@ -287,6 +288,8 @@ const bridge = startBridge(frame, base, () => frameLink, {
 // `reopened`: the view had a stream for this version that failed, so even its first open follows a gap.
 function follow(version, reopened = false) {
   if (closed || stream?.version === version) return;
+  const moved = followedBefore; // this stream replaces one for another version
+  followedBefore = true;
   unfollow();
   const source = new EventSource(`${base}/events?v=${encodeURIComponent(version)}`);
   stream = { source, version };
@@ -300,11 +303,13 @@ function follow(version, reopened = false) {
     unfollow();
   });
   // Every open after the first (the browser's own reconnect, or the shell's retry) follows a gap in which
-  // news may have been missed (Folio or the gateway restarting, a dropped connection).
+  // news may have been missed (Folio or the gateway restarting, a dropped connection). A view that moved
+  // to this version may have missed comment news while it had no stream, so it reads its comments again.
   let opens = reopened ? 1 : 0;
   source.addEventListener("open", () => {
     streamRetryMs = STREAM_RETRY_MIN_MS;
     if (opens++ > 0) catchUp(version);
+    else if (moved) comments?.resync();
   });
   // The browser retries a dropped connection itself, but gives up for good on a response that is not
   // a stream. Then the shell retries, and asks whether the view still stands: a viewer who lost

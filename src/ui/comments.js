@@ -5,15 +5,17 @@
 // each viewer may do with a thread or a comment (the views' canDelete), and checks all that is sent.
 //
 // The page in the frame is not trusted. It is told only the open threads' ids, numbers and anchors (and
-// whether each was made on the version shown), whether comment mode is on, and which spot to show; no comment's text or author, and no stream event,
-// ever goes to it. What it says (fromPage) is acted on only as written there, and never makes a
-// request to the server by itself.
+// whether each was made on the version shown), whether comment mode is on, and which spot to show. No
+// comment's text or author, and no stream event, ever goes to it. What it says (fromPage) is acted on
+// only as written there: it changes nothing on the server, and the one request it may cause is the read
+// of a thread its pin opens, once.
+//
+// A list gives each thread with its first comment and its count. A thread is read whole when it is
+// opened (in the panel, or by its pin), once, and again whenever a `comments` event names it.
 import { SESSION_EXPIRED, api } from "./api.js";
 import { el } from "./dom.js";
 import { fullTime, timeAgo } from "./format.js";
 
-// Threads of more than one comment are read whole after a list comes, this many at a time.
-const READS_AT_ONCE = 4;
 const NEW = "new"; // the key of the new thread's box
 
 const $ = (id) => document.getElementById(id);
@@ -65,6 +67,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   let missing = new Set(); // threads whose spot the document in the frame cannot find
   const threads = new Map(); // id -> {view, stamp}
   const reads = new Map(); // id -> the number of the newest read of it; an older answer is dropped
+  const inFlight = new Map(); // id -> how many reads of it are on their way
   const gone = new Set(); // deleted while open in the panel: kept up, with what was typed
   const deletingHere = new Set();
   const errors = new Map(); // thread id -> what the server said to a Resolve, Reopen or Delete
@@ -147,16 +150,19 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     if (show === "open") listed = true;
     else resolvedListed = true;
     changed();
-    const partial = views.map((v) => viewOf(v.id)).filter((v) => v && v.comments.length < v.count).map((v) => v.id);
-    const worker = async () => {
-      while (partial.length > 0 && allowed) await readThread(partial.shift());
-    };
-    await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, partial.length) }, worker));
+    if (active !== null) readWhole(active); // the thread open in the panel, if the list gave only its start
+  }
+
+  // An opened thread held only as the list gave it is read whole: one read at a time, and none once it is whole.
+  function readWhole(id) {
+    const view = viewOf(id);
+    if (view && view.comments.length < view.count && !inFlight.get(id)) void readThread(id);
   }
 
   async function readThread(id) {
     const mine = (reads.get(id) ?? 0) + 1;
     reads.set(id, mine);
+    inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
     let view;
     try {
       ({ thread: view } = await api(`${base}/comments/${encoded(id)}`));
@@ -166,6 +172,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
         else failed(err);
       }
       return;
+    } finally {
+      inFlight.set(id, inFlight.get(id) - 1);
     }
     if (reads.get(id) !== mine || !allowed) return;
     upsert(view);
@@ -300,7 +308,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     boxes.get(NEW)?.textarea.focus();
   }
 
-  // `fromPanel`: the person opened it here, so its spot is shown in the page.
+  // `fromPanel`: the person opened it here, so its spot is shown in the page. Opened either way, by
+  // the person or by its pin, it is read whole if it is not yet.
   function openThread(id, fromPanel) {
     const view = viewOf(id);
     if (!view) return;
@@ -310,10 +319,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     if (!gone.has(id)) filter = isOpen(view) ? "open" : "resolved";
     panel.hidden = false;
     changed();
-    if (fromPanel) {
-      pushToPage("comments.reveal", { id });
-      if (view.comments.length < view.count) void readThread(id);
-    }
+    if (fromPanel) pushToPage("comments.reveal", { id });
+    readWhole(id);
     list.querySelector(`article[data-n="${view.n}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
@@ -428,6 +435,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     const shown = sorted([...threads.values()].map((t) => t.view).filter((v) => gone.has(v.id) || isOpen(v) === (filter === "open")));
     const cards = [...(composing ? [composerCard()] : []), ...shown.map(threadCard)];
     if (cards.length === 0 && filter === "open" && listed) cards.push(el("p", "comments-empty", "No open comments. Press Comment, then click the page."));
+    if (cards.length === 0 && filter === "resolved" && resolvedListed) cards.push(el("p", "comments-empty", "No resolved comments."));
     list.replaceChildren(...cards);
     if (focused?.isConnected && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
@@ -461,7 +469,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   // The page's `comments.ui` calls. None is trusted: a pick counts only while the shell has turned
   // comment mode on, and only opens the box; a pin or a list of missing spots counts only for threads
-  // held here. None makes a request to the server.
+  // held here. None changes anything on the server; a pin's thread, opened, may be read once (readWhole).
   function fromPage(method, args) {
     if (!allowed) return;
     if (method === "ready") {
