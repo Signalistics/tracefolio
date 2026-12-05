@@ -230,4 +230,15 @@ describe("copies the shell keeps", () => {
     const source = readFileSync(join(ROOT, "src", "ui", "bridge.js"), "utf8");
     expect(source).toContain(`if (path === ${JSON.stringify(INDEX_FILE)}) {\n      form.set("page", blob);`);
   });
+
+  // The pins are drawn inside the page's frame, which cannot load the shell's stylesheet, so the runtime
+  // writes the viewer's light colours for them again.
+  test("runtime/src/comments.ts draws the pins in the colours of src/ui/tokens.css", () => {
+    const tokens = readFileSync(join(ROOT, "src", "ui", "tokens.css"), "utf8");
+    const runtime = readFileSync(join(ROOT, "runtime", "src", "comments.ts"), "utf8");
+    const light = (name: string) => new RegExp(`^  --${name}: (#[0-9a-f]{6});$`, "m").exec(tokens)?.[1]; // the first, :root's
+    expect(runtime).toContain(`background: ${light("pin")};`);
+    expect(runtime).toContain(`color: ${light("pin-text")};`);
+    expect(runtime).toContain(`solid ${light("accent")};`);
+  });
 });

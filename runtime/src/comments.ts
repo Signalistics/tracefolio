@@ -1,0 +1,312 @@
+// Comments in the page: comment mode and the pins. The viewer shell (src/ui/comments.js) holds every
+// thread; the page is told only each open thread's id, number and anchor, whether comment mode is on,
+// and which spot to show. It tells the shell which spot was picked, which pin was clicked, which threads'
+// spots it cannot find, and that the person left comment mode. No comment's text or author ever comes
+// here. Anchors are described and found by ./anchor; nothing here decides what an anchor is.
+//
+//   shell → page (pushes)  comments.mode {on}, comments.threads {threads: [{id, n, anchor}], active}, comments.reveal {id}
+//   page → shell (calls)   comments.ui: ready [], picked [anchor], pin [id], placed [{missing}], left []
+//
+// The runtime adds one element to the page, the pins' host, on the root element (so a page that rebuilds
+// its body keeps it, and it is put back if the page removes it), drawn inside a closed shadow root.
+import type { Anchor } from "../../src/domain/comments/anchor";
+import { describe, fileOf, locate } from "./anchor";
+import { call, onPush } from "./bridge";
+
+type Thread = { id: string; n: number; anchor: Anchor };
+// A thread of this file and where its spot is: the element found (null: not found), since when it has
+// gone unfound, and its pin.
+type Spot = { thread: Thread; element: Element | null; unfoundSince: number | null; pin: HTMLButtonElement };
+
+// Spots are found again at most this often while the page changes its DOM.
+const RELOCATE_MS = 250;
+// A spot unfound for this long is reported missing; found again, it is taken off the list at once.
+const MISSING_AFTER_MS = 1000;
+const PIN_SIZE = 24;
+
+// The pin's look, from the viewer's tokens (src/ui/tokens.css: --pin, --pin-text, --accent, --font);
+// the page's frame cannot load the shell's stylesheet, so they are written here (tests/hygiene.test.ts
+// holds them equal). The page's Content-Security-Policy allows inline styles.
+const STYLE = `
+.pin { position: absolute; box-sizing: border-box; width: ${PIN_SIZE}px; height: ${PIN_SIZE}px; margin: 0; padding: 0;
+  display: grid; place-items: center; border: 2px solid #ffffff; border-radius: 50% 50% 50% 2px; background: #d97706;
+  color: #ffffff; font: 700 12px/1 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 2px 8px rgb(0 0 0 / 0.15); cursor: pointer; pointer-events: auto; }
+.pin[aria-current="true"] { outline: 3px solid #2d5bd0; }
+.pin:focus-visible { outline: 3px solid #2d5bd0; outline-offset: 1px; }
+.outline { position: absolute; box-sizing: border-box; border: 2px solid #2d5bd0; border-radius: 4px; background: rgb(45 91 208 / 0.08); pointer-events: none; }
+[hidden] { display: none !important; }
+`;
+
+// The host's own box: over the whole viewport, letting every click through but the pins', whatever the page's CSS says.
+const HOST_STYLE = "all: initial !important; display: block !important; position: fixed !important; inset: 0 !important; " +
+  "z-index: 2147483647 !important; pointer-events: none !important; overflow: hidden !important; contain: strict !important;";
+
+// The events comment mode keeps from the page while it is on: the click that picks a spot, and the
+// pointer, mouse and touch events around it.
+const HELD = [
+  "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointerenter", "pointerleave", "pointercancel",
+  "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave",
+  "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchmove", "touchend", "touchcancel",
+];
+
+const isThread = (t: unknown): t is Thread => {
+  const v = t as Thread | null;
+  return typeof v === "object" && v !== null && typeof v.id === "string" && typeof v.n === "number" &&
+    typeof v.anchor === "object" && v.anchor !== null && typeof v.anchor.file === "string";
+};
+
+const tell = (method: string, args: unknown[]): void => {
+  call("comments.ui", method, args).catch(() => {}); // a page with no viewer, or one revoked, has no one to tell
+};
+
+// Does nothing with no shell: a page opened on its own, or an exported copy (both top level).
+export function installComments(): void {
+  if (window.parent === window) return;
+  const file = fileOf(window.location.pathname); // read before the page's scripts can change the address
+  const spots = new Map<string, Spot>();
+  let active: string | null = null;
+  let mode = false;
+  let hovered: Element | null = null;
+  let host: HTMLElement | null = null;
+  let shadow: ShadowRoot | null = null;
+  let outline: HTMLElement | null = null;
+  let missingSent = new Set<string>();
+  let lastLocate = 0;
+  let locateTimer = 0;
+  let missingTimer = 0;
+  let placeQueued = false;
+
+  // ---- the host ----
+
+  function ensureHost(): ShadowRoot {
+    if (host === null) {
+      host = document.createElement("folio-comments");
+      host.setAttribute("style", HOST_STYLE);
+      shadow = host.attachShadow({ mode: "closed" });
+      const style = document.createElement("style");
+      style.textContent = STYLE;
+      outline = document.createElement("div");
+      outline.className = "outline";
+      outline.hidden = true;
+      shadow.append(style, outline);
+    }
+    if (host.parentNode !== document.documentElement && document.documentElement !== null) document.documentElement.append(host);
+    return shadow!;
+  }
+
+  // ---- placing ----
+
+  function requestPlace(): void {
+    if (placeQueued) return;
+    placeQueued = true;
+    requestAnimationFrame(place);
+  }
+
+  // Reads the found elements' boxes again (never finds them again, unless one left the document).
+  function place(): void {
+    placeQueued = false;
+    let left = false;
+    for (const spot of spots.values()) {
+      const { element, pin } = spot;
+      if (element !== null && !element.isConnected) left = true;
+      const box = element?.isConnected ? element.getBoundingClientRect() : null;
+      // A spot whose element has no box (hidden) gets no pin, and is not missing either.
+      if (box === null || (box.width === 0 && box.height === 0 && element!.getClientRects().length === 0)) {
+        pin.hidden = true;
+        continue;
+      }
+      pin.hidden = false;
+      // The pin's tip, its bottom left corner, stands on the anchor's point in the element's box.
+      pin.style.left = `${box.left + box.width * (spot.thread.anchor.x ?? 0)}px`;
+      pin.style.top = `${box.top + box.height * (spot.thread.anchor.y ?? 0) - PIN_SIZE}px`;
+    }
+    if (outline !== null) {
+      const box = mode && hovered?.isConnected ? hovered.getBoundingClientRect() : null;
+      outline.hidden = box === null;
+      if (box !== null) Object.assign(outline.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+    }
+    if (left) scheduleLocate();
+  }
+
+  // ---- finding ----
+
+  function scheduleLocate(): void {
+    if (locateTimer !== 0 || spots.size === 0) return;
+    locateTimer = window.setTimeout(relocate, Math.max(0, lastLocate + RELOCATE_MS - Date.now()));
+  }
+
+  function relocate(): void {
+    clearTimeout(locateTimer);
+    locateTimer = 0;
+    lastLocate = Date.now();
+    const now = Date.now();
+    for (const spot of spots.values()) {
+      let found: Element | null = null;
+      try {
+        found = locate(spot.thread.anchor, document)?.element ?? null;
+      } catch {
+        // an anchor that cannot be read finds nothing
+      }
+      spot.element = found;
+      spot.unfoundSince = found !== null ? null : spot.unfoundSince ?? now;
+    }
+    reportMissing();
+    requestPlace();
+  }
+
+  // Tells the shell when the set of threads missing for a second or more changes.
+  function reportMissing(): void {
+    clearTimeout(missingTimer);
+    const now = Date.now();
+    const missing = new Set<string>();
+    let nextDue = Infinity;
+    for (const [id, spot] of spots) {
+      if (spot.unfoundSince === null) continue;
+      const due = spot.unfoundSince + MISSING_AFTER_MS;
+      if (due <= now) missing.add(id);
+      else nextDue = Math.min(nextDue, due);
+    }
+    if (nextDue !== Infinity) missingTimer = window.setTimeout(reportMissing, nextDue - now);
+    if (missing.size === missingSent.size && [...missing].every((id) => missingSent.has(id))) return;
+    missingSent = missing;
+    tell("placed", [{ missing: [...missing] }]);
+  }
+
+  function showThreads(data: unknown): void {
+    const given = (data as { threads?: unknown; active?: unknown } | null) ?? {};
+    const threads = Array.isArray(given.threads) ? given.threads.filter(isThread).filter((t) => t.anchor.file === file) : [];
+    active = typeof given.active === "string" ? given.active : null;
+    const root = threads.length > 0 ? ensureHost() : shadow;
+    const kept = new Set(threads.map((t) => t.id));
+    for (const [id, spot] of spots) {
+      if (kept.has(id)) continue;
+      spot.pin.remove();
+      spots.delete(id);
+    }
+    for (const thread of threads) {
+      let spot = spots.get(thread.id);
+      if (spot === undefined) {
+        const pin = document.createElement("button");
+        pin.type = "button";
+        pin.className = "pin";
+        pin.hidden = true;
+        pin.addEventListener("click", () => tell("pin", [thread.id]));
+        root!.append(pin);
+        spot = { thread, element: null, unfoundSince: null, pin };
+        spots.set(thread.id, spot);
+      }
+      spot.thread = thread;
+      spot.pin.textContent = String(thread.n);
+      spot.pin.setAttribute("aria-label", `Comment ${thread.n}`);
+      spot.pin.setAttribute("aria-current", String(thread.id === active));
+    }
+    relocate();
+  }
+
+  function reveal(data: unknown): void {
+    const id = (data as { id?: unknown } | null)?.id;
+    const element = typeof id === "string" ? spots.get(id)?.element : null;
+    if (element?.isConnected) element.scrollIntoView({ block: "center" });
+  }
+
+  // ---- comment mode ----
+
+  function setMode(on: boolean): void {
+    mode = on;
+    hovered = null;
+    if (on) {
+      ensureHost();
+      if (pickSelection()) return;
+    }
+    requestPlace();
+  }
+
+  // A selection already made is the spot: picked at once, and let go, so the next comment is not on it too.
+  function pickSelection(): boolean {
+    const selection = getSelection();
+    if (selection === null || selection.isCollapsed || selection.rangeCount === 0 || selection.toString().trim() === "") return false;
+    const range = selection.getRangeAt(0);
+    const start = range.getClientRects()[0];
+    const anchor = describe(range, start ? { clientX: start.left, clientY: start.top } : undefined);
+    selection.collapseToEnd();
+    picked(anchor);
+    return true;
+  }
+
+  function picked(anchor: Omit<Anchor, "file">): void {
+    mode = false;
+    hovered = null;
+    requestPlace();
+    tell("picked", [{ file, ...anchor }]);
+  }
+
+  // Registered as the runtime starts, before any of the page's own listeners, in the capture phase on
+  // the window: the first to hear every event, so while the mode is on the page hears none of these.
+  // A click on a pin is the pin's own.
+  function hold(event: Event): void {
+    if (!mode || event.target === host) return;
+    event.stopImmediatePropagation();
+    if (event.cancelable && !event.type.startsWith("touch")) event.preventDefault(); // a touch still makes its click
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.type === "pointermove" || event.type === "mousemove") {
+      if (target !== hovered) {
+        hovered = target;
+        requestPlace();
+      }
+    } else if (event.type === "click" && event.isTrusted && target !== null) {
+      const { clientX, clientY } = event as MouseEvent;
+      picked(describe(target, { clientX, clientY }));
+    }
+  }
+
+  for (const type of HELD) window.addEventListener(type, hold, { capture: true, passive: false });
+  window.addEventListener("keydown", (event) => {
+    if (!mode || event.key !== "Escape") return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    setMode(false);
+    tell("left", []);
+  }, true);
+
+  // ---- keeping the pins in place ----
+
+  // The DOM changed: boxes are read again, and spots found again (at most every RELOCATE_MS) when text or
+  // elements came or went. The host is put back if the page took it away; changes to the host are its own.
+  new MutationObserver((records) => {
+    if (spots.size === 0 && !mode) return; // nothing drawn
+    let structure = false;
+    for (const record of records) {
+      if (record.target === host) continue;
+      const ours = record.type === "childList" && [...record.addedNodes, ...record.removedNodes].every((node) => node === host);
+      if (ours) continue;
+      if (record.type !== "attributes" || record.attributeName === "id") structure = true;
+    }
+    if (host !== null && host.parentNode !== document.documentElement) ensureHost();
+    if (structure) scheduleLocate();
+    requestPlace();
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+
+  const sized = new ResizeObserver(requestPlace);
+  const observeSizes = () => {
+    if (document.documentElement) sized.observe(document.documentElement);
+    if (document.body) sized.observe(document.body);
+  };
+  observeSizes();
+  document.addEventListener("DOMContentLoaded", () => {
+    observeSizes();
+    scheduleLocate();
+  });
+  window.addEventListener("scroll", requestPlace, { capture: true, passive: true });
+  window.addEventListener("resize", requestPlace, { passive: true });
+  window.addEventListener("load", requestPlace, { capture: true, passive: true }); // an image's too
+  window.addEventListener("transitionend", requestPlace, { capture: true, passive: true });
+  window.addEventListener("animationend", requestPlace, { capture: true, passive: true });
+
+  // ---- the shell ----
+
+  onPush("comments.mode", (data) => setMode((data as { on?: unknown } | null)?.on === true));
+  onPush("comments.threads", showThreads);
+  onPush("comments.reveal", reveal);
+  tell("ready", []);
+}

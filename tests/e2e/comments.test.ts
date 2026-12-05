@@ -1,0 +1,584 @@
+// End-to-end: comments in the viewer, in real headless Chrome against a real server. The shell's
+// Comments button and panel, comment mode and the pins the runtime draws in the page. The page is
+// not trusted, so the last tests look through the whole framed document, its shadow roots included,
+// for any comment's text or author.
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import puppeteer, { type Browser, type Frame, type Page } from "puppeteer-core";
+import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
+
+const WAIT_MS = 10_000;
+setDefaultTimeout(60_000);
+
+const as = (name: string) => ({ ...GATEWAY, "Remote-User": name });
+const bob = as("bob"); // the owner
+const alice = as("alice");
+
+let r: Running;
+let browser: Browser;
+
+beforeAll(async () => {
+  r = await start();
+  browser = await puppeteer.launch({ executablePath: r.cfg.chromePath!, headless: true });
+});
+
+afterAll(async () => {
+  await browser?.close();
+  await stop(r);
+});
+
+// ---- the server ----
+
+async function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<any> {
+  const res = await fetch(`${r.app}${path}`, {
+    method,
+    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  expect(res.ok, `${method} ${path}: ${text}`).toBe(true);
+  return JSON.parse(text);
+}
+
+const grant = (id: string, level: string) => call("PUT", `/api/artifacts/${id}/grants`, bob, { grants: [{ principal: "user:alice", level }] });
+const startThread = async (id: string, body: Record<string, unknown>, headers = bob) =>
+  (await call("POST", `/api/artifacts/${id}/comments`, headers, { version: 1, ...body })).thread;
+const threadsOf = async (id: string, show = "all") => (await call("GET", `/api/artifacts/${id}/comments?show=${show}`, bob)).threads;
+const quoteOf = (path: string, exact: string) => ({ path, quote: { exact, prefix: "", suffix: "" } });
+
+async function publishVersion(id: string, base: number, page: string, files: Record<string, string> = {}): Promise<void> {
+  const form = new FormData();
+  form.set("page", page);
+  form.set("base_version", String(base));
+  for (const [path, text] of Object.entries(files)) form.set(`file:${path}`, new File([text], "f"));
+  const res = await fetch(`${r.app}/api/artifacts/${id}/versions`, { method: "POST", headers: GATEWAY, body: form });
+  expect(res.status).toBe(200);
+}
+
+// ---- the browser ----
+
+type Tab = { page: Page; errors: string[] };
+
+// A fresh tab signed in through the gateway (identity on app-origin requests only, as Caddy adds it).
+// Every shadow root a content-origin document attaches is kept on its window as __folioTestRoots, so a
+// test can look inside the runtime's closed one; nothing else of the page changes.
+async function openTab(headers: Record<string, string> = bob): Promise<Tab> {
+  const page = await browser.newPage();
+  const tab: Tab = { page, errors: [] };
+  page.on("pageerror", (e) => tab.errors.push(String(e)));
+  await page.evaluateOnNewDocument((origin) => {
+    if (location.origin !== origin) return;
+    const real = Element.prototype.attachShadow;
+    const roots: ShadowRoot[] = [];
+    Object.defineProperty(window, "__folioTestRoots", { value: roots });
+    Element.prototype.attachShadow = function (init: ShadowRootInit) {
+      const root = real.call(this, init);
+      roots.push(root);
+      return root;
+    };
+  }, r.content);
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    if (req.isInterceptResolutionHandled()) return;
+    const toApp = req.url().startsWith(`${r.app}/`);
+    void req.continue(toApp ? { headers: { ...req.headers(), ...headers } } : undefined);
+  });
+  return tab;
+}
+
+async function waitFor<A extends unknown[]>(page: Page, what: string, fn: (...args: A) => unknown, ...args: A): Promise<void> {
+  try {
+    await page.waitForFunction(fn as never, { timeout: WAIT_MS }, ...(args as unknown as never[]));
+  } catch {
+    throw new Error(`timed out waiting for ${what}`);
+  }
+}
+
+const frameOf = async (page: Page): Promise<Frame | null> => (await (await page.$("#folio-frame"))?.contentFrame()) ?? null;
+
+// Asks the framed document until `fn` answers truthy, and returns that answer.
+async function untilFrame<T, A extends unknown[]>(page: Page, what: string, fn: (...args: A) => T, ...args: A): Promise<NonNullable<T>> {
+  const deadline = Date.now() + WAIT_MS;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const frame = await frameOf(page);
+      if (frame) {
+        last = await frame.evaluate(fn as never, ...(args as unknown as never[]));
+        if (last) return last as NonNullable<T>;
+      }
+    } catch {
+      // the frame is navigating; ask again
+    }
+    await Bun.sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}; last saw ${JSON.stringify(last)}`);
+}
+
+async function inFrame<T, A extends unknown[]>(page: Page, fn: (...args: A) => T, ...args: A): Promise<T> {
+  return (await (await frameOf(page))!.evaluate(fn as never, ...(args as unknown as never[]))) as T;
+}
+
+type Pin = { text: string | null; label: string | null; current: string | null; left: number; bottom: number };
+
+// The pins the runtime shows in the page, read from inside its shadow root.
+const pinsShown = (): Pin[] =>
+  ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [])
+    .flatMap((root) => [...root.querySelectorAll("button")])
+    .filter((b) => b.getClientRects().length > 0)
+    .map((b) => {
+      const box = b.getBoundingClientRect();
+      return { text: b.textContent, label: b.getAttribute("aria-label"), current: b.getAttribute("aria-current"), left: box.left, bottom: box.bottom };
+    });
+
+const pins = (page: Page) => inFrame(page, pinsShown);
+
+// Whether the pin numbered `n` stands on the element `selector` names: its tip (the bottom left corner) in the element's box.
+async function pinOn(page: Page, n: number, selector: string): Promise<boolean> {
+  return untilFrame(page, `pin ${n} on ${selector}`, (n: number, selector: string) => {
+    const roots = (window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [];
+    const pin = roots.flatMap((root) => [...root.querySelectorAll("button")]).find((b) => b.textContent === String(n) && b.getClientRects().length > 0);
+    const el = document.querySelector(selector);
+    if (!pin || !el) return false;
+    const p = pin.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return p.left >= box.left - 1 && p.left <= box.right + 1 && p.bottom >= box.top - 1 && p.bottom <= box.bottom + 1;
+  }, n, selector);
+}
+
+// A real click on an element of the framed page, through the mouse.
+async function clickInFrame(page: Page, selector: string): Promise<void> {
+  const handle = await (await frameOf(page))!.$(selector);
+  const box = (await handle!.boundingBox())!;
+  await page.mouse.click(box.x + Math.min(20, box.width / 2), box.y + box.height / 2);
+}
+
+// Clicks the shown button with exactly this text inside the first element `scope` names, in the shell,
+// once there is one. Found and clicked in one step, since the panel draws its cards afresh as news comes.
+async function press(page: Page, scope: string, text: string): Promise<void> {
+  await waitFor(page, `a "${text}" button in ${scope}`, (scope: string, text: string) => {
+    const found = [...(document.querySelector(scope)?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === text && b.getClientRects().length > 0);
+    found?.click();
+    return found !== undefined;
+  }, scope, text);
+}
+
+// Clicks the element `selector` names in the shell, once there is one.
+async function pressOn(page: Page, selector: string): Promise<void> {
+  await waitFor(page, selector, (s: string) => {
+    const found = document.querySelector<HTMLElement>(s);
+    found?.click();
+    return found !== null;
+  }, selector);
+}
+
+const card = (n: number) => `#folio-comments-list article[data-n="${n}"]`;
+const shown = (page: Page, selector: string) => page.evaluate((s: string) => {
+  const el = document.querySelector(s);
+  return el !== null && el.getClientRects().length > 0;
+}, selector);
+const textOf = (page: Page, selector: string) => page.$eval(selector, (e) => e.textContent?.replace(/\s+/g, " ").trim() ?? "");
+
+async function openViewer(id: string, headers = bob): Promise<Tab> {
+  const tab = await openTab(headers);
+  await tab.page.goto(`${r.app}/a/${id}`);
+  await untilFrame(tab.page, "the page in the frame", () => document.readyState === "complete" && document.body?.innerText.trim() !== "");
+  return tab;
+}
+
+async function openPanel(page: Page): Promise<void> {
+  await waitFor(page, "the Comments button", () => document.querySelector<HTMLElement>("#folio-comments-toggle")?.hidden === false);
+  if (!(await shown(page, "#folio-comments"))) await page.click("#folio-comments-toggle");
+  await waitFor(page, "the panel", () => (document.querySelector("#folio-comments")?.getClientRects().length ?? 0) > 0);
+}
+
+// Starts comment mode, and waits until the page has it (its pins' host is there once the mode reaches it).
+async function commentMode(page: Page): Promise<void> {
+  await page.click("#folio-comment");
+  await waitFor(page, "the hint", () => document.querySelector<HTMLElement>("#folio-comment-hint")?.hidden === false);
+  // While the mode is on, the page's own listeners hear no mouse event.
+  await untilFrame(page, "the mode in the page", () => {
+    let heard = false;
+    const listen = () => {
+      heard = true;
+    };
+    addEventListener("mousemove", listen, true);
+    dispatchEvent(new MouseEvent("mousemove"));
+    removeEventListener("mousemove", listen, true);
+    return !heard;
+  });
+}
+
+async function close(tab: Tab): Promise<void> {
+  await tab.page.close();
+  expect(tab.errors).toEqual([]);
+}
+
+const PAGE = `<title>Plan</title>
+<p id="first">First paragraph of the plan, a spot to comment on.</p>
+<p id="second">Second paragraph, with other words in it.</p>`;
+
+describe("who sees comments", () => {
+  test("a viewer at view level sees no Comments button; the owner's shows the open count", async () => {
+    const id = await publish(r, PAGE);
+    await grant(id, "view");
+    await startThread(id, { text: "one", anchor: quoteOf("#first", "First paragraph") });
+    await startThread(id, { text: "two" });
+    const done = await startThread(id, { text: "three" });
+    await call("PATCH", `/api/artifacts/${id}/comments/${done.id}`, bob, { resolved: true });
+
+    const owner = await openViewer(id);
+    try {
+      await waitFor(owner.page, "the count", () => document.querySelector("#folio-comments-toggle")?.textContent?.replace(/\s+/g, " ").trim() === "Comments 2");
+      expect(await shown(owner.page, "#folio-comment")).toBe(true);
+      expect(await pinOn(owner.page, 1, "#first")).toBe(true);
+    } finally {
+      await close(owner);
+    }
+
+    const viewer = await openViewer(id, alice);
+    try {
+      await viewer.page.waitForSelector("#folio-version:not([disabled]), #folio-reload:not([disabled])", { timeout: WAIT_MS });
+      expect(await shown(viewer.page, "#folio-comments-toggle")).toBe(false);
+      expect(await shown(viewer.page, "#folio-comment")).toBe(false);
+      expect(await shown(viewer.page, "#folio-comments")).toBe(false);
+      expect(await pins(viewer.page)).toEqual([]);
+    } finally {
+      await close(viewer);
+    }
+  });
+});
+
+describe("comment mode", () => {
+  test("a click on a paragraph opens the box; Comment stores a thread there, and the page never heard the click", async () => {
+    const id = await publish(r, `${PAGE}<script>
+      window.heard = [];
+      for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) addEventListener(type, () => heard.push(type), true);
+      document.getElementById("first").addEventListener("click", () => heard.push("first"));
+    </script>`);
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await commentMode(page);
+      expect(await textOf(page, "#folio-comment-hint")).toContain("Click a spot on the page, or select some text first. Esc cancels.");
+      await clickInFrame(page, "#first");
+      await waitFor(page, "the box", () => document.querySelector("#folio-comments-list .composer textarea") !== null);
+      expect(await page.evaluate(() => document.activeElement === document.querySelector("#folio-comments-list .composer textarea"))).toBe(true);
+      expect(await page.$eval("#folio-comments-list .composer textarea", (e) => (e as HTMLTextAreaElement).placeholder)).toBe("Write a comment");
+      expect(await textOf(page, "#folio-comments-list .composer .where")).toBe("“First paragraph of the plan, a spot to comment on.”");
+      expect(await page.$eval("#folio-comment", (e) => e.getAttribute("aria-pressed"))).toBe("false");
+      expect(await shown(page, "#folio-comment-hint")).toBe(false);
+      await page.keyboard.type("Is this the right spot?");
+      await press(page, "#folio-comments-list .composer", "Comment");
+
+      await waitFor(page, "the new card", (s: string) => document.querySelector(s) !== null, card(1));
+      const [thread] = await threadsOf(id);
+      expect(thread.comments[0].text).toBe("Is this the right spot?");
+      expect(thread.anchor.file).toBe("index.html");
+      expect(thread.anchor.quote.exact.startsWith("First paragraph of the plan")).toBe(true);
+      expect(thread.version).toBe(1);
+      expect(await pinOn(page, thread.n, "#first")).toBe(true);
+      expect((await pins(page)).map((p) => p.label)).toEqual([`Comment ${thread.n}`]);
+      expect(await inFrame(page, () => (window as unknown as { heard: string[] }).heard)).toEqual([]);
+
+      // Escape in the shell leaves the mode; the next click is the page's own.
+      await commentMode(page);
+      await page.keyboard.press("Escape");
+      await waitFor(page, "the mode to end", () => document.querySelector("#folio-comment")?.getAttribute("aria-pressed") === "false");
+      expect(await shown(page, "#folio-comment-hint")).toBe(false);
+      await clickInFrame(page, "#second");
+      await untilFrame(page, "the page to hear the click", () => (window as unknown as { heard: string[] }).heard.includes("click"));
+
+      // Escape in the page does too.
+      await commentMode(page);
+      await page.$eval("#folio-frame", (f) => (f as HTMLIFrameElement).focus());
+      await page.keyboard.press("Escape");
+      await waitFor(page, "the page to end the mode", () => document.querySelector("#folio-comment")?.getAttribute("aria-pressed") === "false");
+      expect(await shown(page, "#folio-comment-hint")).toBe(false);
+      await inFrame(page, () => { (window as unknown as { heard: string[] }).heard.length = 0; });
+      await clickInFrame(page, "#first");
+      await untilFrame(page, "the page to hear the click", () => (window as unknown as { heard: string[] }).heard.includes("first"));
+      expect(await page.$("#folio-comments-list .composer")).toBeNull();
+      expect(await threadsOf(id)).toHaveLength(1);
+    } finally {
+      await close(tab);
+    }
+  });
+
+  test("a selection made before Comment is pressed opens the box at once with that text as the quote", async () => {
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await inFrame(page, () => {
+        const text = document.getElementById("second")!.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, "Second paragraph, with ".length);
+        range.setEnd(text, "Second paragraph, with other words".length);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+      });
+      await page.click("#folio-comment");
+      await waitFor(page, "the box", () => document.querySelector("#folio-comments-list .composer textarea") !== null);
+      expect(await textOf(page, "#folio-comments-list .composer .where")).toBe("“other words”");
+      expect(await page.$eval("#folio-comment", (e) => e.getAttribute("aria-pressed"))).toBe("false");
+      await page.keyboard.type("Which words?");
+      await press(page, "#folio-comments-list .composer", "Comment");
+      await waitFor(page, "the new card", (s: string) => document.querySelector(s) !== null, card(1));
+      const [thread] = await threadsOf(id);
+      expect(thread.anchor.quote.exact).toBe("other words");
+      expect(await pinOn(page, 1, "#second")).toBe(true);
+    } finally {
+      await close(tab);
+    }
+  });
+
+  test("Comment on the whole page stores a thread with no anchor and draws no pin", async () => {
+    const id = await publish(r, PAGE);
+    await startThread(id, { text: "on the first", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await commentMode(page);
+      await press(page, "#folio-comment-hint", "Comment on the whole page");
+      await waitFor(page, "the box", () => document.querySelector("#folio-comments-list .composer textarea") !== null);
+      expect(await textOf(page, "#folio-comments-list .composer .where")).toBe("The whole page");
+      await page.keyboard.type("About all of it");
+      await press(page, "#folio-comments-list .composer", "Comment");
+      await waitFor(page, "the new card", (s: string) => document.querySelector(s) !== null, card(2));
+      const whole = (await threadsOf(id)).find((t: { n: number }) => t.n === 2);
+      expect(whole.anchor).toBeNull();
+      expect(await textOf(page, `${card(2)} .where`)).toBe("The whole page");
+      // Opening thread 1 marks its pin; by then the page has had every list sent before it.
+      await pressOn(page, `${card(1)} .where`);
+      const marked = await untilFrame(page, "pin 1 marked", (): Pin[] | null => {
+        const roots = (window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [];
+        const all = roots.flatMap((root) => [...root.querySelectorAll("button")]).filter((b) => b.getClientRects().length > 0);
+        return all.some((b) => b.getAttribute("aria-current") === "true") ? all.map((b) => ({ text: b.textContent, label: null, current: null, left: 0, bottom: 0 })) : null;
+      });
+      expect(marked.map((p) => p.text)).toEqual(["1"]);
+    } finally {
+      await close(tab);
+    }
+  });
+});
+
+describe("pins and the panel", () => {
+  const TALL = `<title>Tall</title>
+<p id="top">The spot near the top of the page.</p>
+<div style="height: 3000px"></div>
+<p id="far">The spot far down the page.</p>`;
+
+  test("a pin opens its thread in the panel; a thread opened in the panel shows its spot and marks its pin", async () => {
+    const id = await publish(r, TALL);
+    await startThread(id, { text: "near", anchor: quoteOf("#top", "The spot near the top") });
+    await startThread(id, { text: "far away", anchor: quoteOf("#far", "The spot far down") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      expect(await pinOn(page, 1, "#top")).toBe(true);
+      expect(await shown(page, "#folio-comments")).toBe(false);
+      const pin = (await pins(page)).find((p) => p.text === "1")!;
+      const frameBox = (await (await page.$("#folio-frame"))!.boundingBox())!;
+      await page.mouse.click(frameBox.x + pin.left + 8, frameBox.y + pin.bottom - 8);
+      await waitFor(page, "the panel on thread 1", (s: string) => document.querySelector(s)?.classList.contains("active") === true, card(1));
+      expect(await shown(page, "#folio-comments")).toBe(true);
+
+      await pressOn(page, `${card(2)} .where`);
+      await untilFrame(page, "the far spot in view", () => {
+        const box = document.getElementById("far")!.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight;
+      });
+      expect(await pinOn(page, 2, "#far")).toBe(true);
+      await untilFrame(page, "pin 2 marked", () =>
+        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [])
+          .flatMap((root) => [...root.querySelectorAll("button")]).find((b) => b.textContent === "2")?.getAttribute("aria-current") === "true");
+      expect((await pins(page)).filter((p) => p.current === "true").map((p) => p.text)).toEqual(["2"]);
+    } finally {
+      await close(tab);
+    }
+  });
+
+  test("reply, Resolve, Reopen, delete a reply and the thread after the question", async () => {
+    const id = await publish(r, PAGE);
+    await startThread(id, { text: "Starting words", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.waitForSelector(`${card(1)} .box textarea`, { timeout: WAIT_MS });
+      expect(await textOf(page, `${card(1)} .num`)).toBe("#1");
+      expect(await textOf(page, `${card(1)} .where`)).toBe("“First paragraph”");
+      expect(await page.$(`${card(1)} .ver`)).toBeNull(); // made on the version on screen
+      await page.type(`${card(1)} .box textarea`, "A reply\non two lines");
+      await press(page, `${card(1)} .box`, "Comment");
+      await waitFor(page, "the reply", (s: string) => document.querySelectorAll(`${s} .comment`).length === 2, card(1));
+      expect(await page.$$eval(`${card(1)} .comment .text`, (els) => els.map((e) => e.textContent))).toEqual(["Starting words", "A reply\non two lines"]);
+      expect(await page.$eval(`${card(1)} .comment .text`, (e) => getComputedStyle(e).whiteSpace)).toBe("pre-wrap");
+      expect((await page.$$eval(`${card(1)} .comment .who`, (els) => els.map((e) => e.textContent)))).toEqual(["bob", "bob"]);
+      expect((await threadsOf(id))[0].count).toBe(2);
+
+      await press(page, `${card(1)}`, "Resolve");
+      await waitFor(page, "the card to leave Open", (s: string) => document.querySelector(s) === null, card(1));
+      await untilFrame(page, "the pin to go", () =>
+        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? []).flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
+      await waitFor(page, "the count", () => document.querySelector("#folio-comments-toggle")?.textContent?.replace(/\s+/g, " ").trim() === "Comments 0");
+      expect(await textOf(page, "#folio-comments-list")).toBe("No open comments. Press Comment, then click the page.");
+      await press(page, "#folio-comments", "Resolved");
+      await press(page, card(1), "Reopen");
+      await waitFor(page, "the card to leave Resolved", (s: string) => document.querySelector(s) === null, card(1));
+      await press(page, "#folio-comments", "Open");
+      await page.waitForSelector(card(1), { timeout: WAIT_MS });
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      expect((await threadsOf(id, "open"))).toHaveLength(1);
+
+      await pressOn(page, `${card(1)} .where`);
+      await press(page, `${card(1)} .comment + .comment`, "Delete");
+      expect(await textOf(page, `${card(1)} .question`)).toContain("Delete this comment?");
+      await press(page, `${card(1)} .question`, "Delete");
+      await waitFor(page, "the reply to go", (s: string) => document.querySelectorAll(`${s} .comment`).length === 1, card(1));
+
+      await press(page, `${card(1)} .actions`, "Delete");
+      expect(await textOf(page, `${card(1)} .question`)).toContain("Delete this thread and its replies?");
+      await press(page, `${card(1)} .question`, "Cancel");
+      expect(await page.$(`${card(1)} .question`)).toBeNull();
+      await press(page, `${card(1)} .actions`, "Delete");
+      await press(page, `${card(1)} .question`, "Delete");
+      await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
+      expect(await threadsOf(id)).toEqual([]);
+      await untilFrame(page, "the pin to go", () =>
+        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? []).flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
+    } finally {
+      await close(tab);
+    }
+  });
+
+  test("live: a thread, a reply and a delete made by someone else appear without a reload", async () => {
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      const thread = await startThread(id, { text: "Seen from afar", anchor: quoteOf("#second", "Second paragraph") }, alice);
+      await waitFor(page, "alice's card", (s: string) => document.querySelector(s)?.textContent?.includes("Seen from afar") === true, card(1));
+      expect(await pinOn(page, 1, "#second")).toBe(true);
+      await waitFor(page, "the count", () => document.querySelector("#folio-comments-toggle")?.textContent?.replace(/\s+/g, " ").trim() === "Comments 1");
+      await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, alice, { text: "And a reply" });
+      await waitFor(page, "alice's reply", (s: string) => document.querySelector(s)?.textContent?.includes("And a reply") === true, card(1));
+      await call("DELETE", `/api/artifacts/${id}/comments/${thread.id}`, alice);
+      await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
+      await untilFrame(page, "the pin to go", () =>
+        ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? []).flatMap((root) => [...root.querySelectorAll("button")]).every((b) => b.getClientRects().length === 0));
+    } finally {
+      await close(tab);
+    }
+  });
+});
+
+describe("versions and files", () => {
+  test("a kept spot keeps its pin in version 2, a removed one is said to be gone, and another file pins only its own threads", async () => {
+    const id = await publish(r, `<title>Versions</title>
+<p id="keep">Kept words stay in every version.</p>
+<p id="drop">Dropped words leave in version two.</p>`);
+    await startThread(id, { text: "keep", anchor: quoteOf("#keep", "Kept words stay") });
+    await startThread(id, { text: "drop", anchor: quoteOf("#drop", "Dropped words leave") });
+    await publishVersion(id, 1, `<title>Versions</title>
+<p>A new opening line.</p>
+<p id="keep">Kept words stay in every version.</p>
+<p><a id="other" href="other.html">The other file</a></p>`, { "other.html": `<title>Other</title><p id="here">Words of the other file.</p>` });
+    await startThread(id, { text: "other", version: 2, anchor: { file: "other.html", ...quoteOf("#here", "Words of the other file") } });
+
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      expect(await pinOn(page, 1, "#keep")).toBe(true);
+      await waitFor(page, "thread 2 said to be gone", (s: string) => document.querySelector(`${s} .thread-note`)?.textContent === "The spot this was on is not on this version.", card(2));
+      expect(await textOf(page, `${card(1)} .ver`)).toBe("v1");
+      expect(await page.$(`${card(1)} .thread-note`)).toBeNull();
+      expect(await page.$(`${card(3)} .thread-note`)).toBeNull();
+      expect((await pins(page)).map((p) => p.text)).toEqual(["1"]);
+
+      await clickInFrame(page, "#other");
+      await untilFrame(page, "the other file", () => document.getElementById("here") !== null);
+      expect(await pinOn(page, 3, "#here")).toBe(true);
+      await waitFor(page, "thread 2 no longer said to be gone", (s: string) => document.querySelector(`${s} .thread-note`) === null, card(2));
+      await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
+      expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
+      expect((await pins(page)).map((p) => p.text)).toEqual(["3"]);
+    } finally {
+      await close(tab);
+    }
+  });
+
+  // RF2
+  test("a page that rebuilds its body after load with the same words keeps its pin, and nothing is called missing", async () => {
+    const id = await publish(r, `<title>Rebuilt</title>
+<p id="first">Words that are put back in new markup.</p>
+<script>addEventListener("load", () => setTimeout(() => {
+  document.body.innerHTML = '<div class="again"><section><p id="first">Words that are put back in new markup.</p></section></div>';
+}, 300));</script>`);
+    await startThread(id, { text: "rebuilt", anchor: quoteOf("body > p:nth-of-type(1)", "Words that are put back") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await untilFrame(page, "the rebuilt body", () => document.querySelector(".again") !== null);
+      await Bun.sleep(1500); // past the second a spot must stay unfound before it is called missing
+      expect(await pinOn(page, 1, ".again #first")).toBe(true);
+      expect(await page.$$("#folio-comments-list .thread-note")).toHaveLength(0);
+    } finally {
+      await close(tab);
+    }
+  });
+});
+
+describe("the page is not trusted", () => {
+  // RF3
+  test("a thread deleted while a reply is half typed: Comment says so and keeps the text", async () => {
+    const id = await publish(r, PAGE);
+    const thread = await startThread(id, { text: "Soon gone", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Half a thou");
+      await call("DELETE", `/api/artifacts/${id}/comments/${thread.id}`, bob);
+      await press(page, `${card(1)} .box`, "Comment");
+      await waitFor(page, "the thread said to be deleted", (s: string) => document.querySelector(s)?.textContent?.includes("This thread was deleted.") === true, card(1));
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Half a thou");
+    } finally {
+      await close(tab);
+    }
+  });
+
+  test("no comment text, and no author, is ever in the framed document", async () => {
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const sentence = "Purple elephants dance at midnight";
+    const thread = await startThread(id, { text: sentence, anchor: quoteOf("#first", "First paragraph") }, alice);
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await waitFor(page, "the thread", (s: string, t: string) => document.querySelector(s)?.textContent?.includes(t) === true, card(1), sentence);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      const later = "Quiet llamas hum softly";
+      await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, alice, { text: later });
+      await waitFor(page, "the live reply", (s: string, t: string) => document.querySelector(s)?.textContent?.includes(t) === true, card(1), later);
+      const everything = await inFrame(page, () => {
+        const roots = (window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [];
+        return [document.documentElement.outerHTML, ...roots.map((root) => root.innerHTML)].join("\n");
+      });
+      expect(everything).toContain("First paragraph of the plan");
+      expect(everything).toContain('aria-label="Comment 1"');
+      for (const word of [sentence, later, "alice"]) expect(everything).not.toContain(word);
+    } finally {
+      await close(tab);
+    }
+  });
+});

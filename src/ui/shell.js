@@ -5,6 +5,7 @@
 // a new version reloads a view that shows the current one, and db news and a revoke go into the page.
 import { SESSION_EXPIRED, api, apiResponse, signInAgainLink, whenSignedOut } from "./api.js";
 import { DECLINE_COOLDOWN_MS, startBridge } from "./bridge.js";
+import { mountComments } from "./comments.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
 import { mountPicker } from "./picker.js";
@@ -91,6 +92,7 @@ let stream = null; // the open view's event stream: {source, version}
 let streamRetryMs = STREAM_RETRY_MIN_MS;
 let streamRetryTimer = 0;
 let following = true; // the view shows the current version, not one the viewer picked from the list
+let comments = null; // the Comments button and panel (comments.js), once the artifact's info is read
 // Versions this view's page made itself by a files publish: it is already running them, so their
 // news does not reload it.
 const publishedHere = new Set();
@@ -115,6 +117,7 @@ function showMessage(heading, text, action = null) {
 // Ends the view: the page is unloaded and no timer brings it back.
 function closeView(heading, text, action) {
   closed = true;
+  comments?.withdraw();
   unfollow();
   withdrawLink();
   clearTimeout(refreshTimer);
@@ -273,6 +276,7 @@ frame.addEventListener("load", checkLoad);
 // The page's capabilities: its calls go through the shell, which alone acts as the viewer.
 const bridge = startBridge(frame, base, () => frameLink, {
   onPublished: publishedByThisView, onMoveToLive: moveToLive, declineCooldownMs: DECLINE_COOLDOWN_MS,
+  onComments: (method, args) => comments?.fromPage(method, args),
 });
 
 // ---- live updates ----
@@ -288,6 +292,8 @@ function follow(version, reopened = false) {
   stream = { source, version };
   source.addEventListener("version", (event) => newVersion(JSON.parse(event.data).n));
   source.addEventListener("db", (event) => bridge.push("db", JSON.parse(event.data), version));
+  // Comments are the shell's alone: the page never hears these.
+  source.addEventListener("comments", (event) => comments?.event(JSON.parse(event.data)));
   // The page hears it at once; the shell's access check (checkAccess) takes the frame down.
   source.addEventListener("revoked", () => {
     bridge.push("revoked", null, version);
@@ -318,6 +324,7 @@ function follow(version, reopened = false) {
 // live data (a listener whose data did not change tells its page nothing).
 function catchUp(version) {
   bridge.push("resync", null, version);
+  comments?.resync();
   newVersion();
 }
 
@@ -345,6 +352,7 @@ async function newVersion(heard) {
   const n = heard ?? fresh.artifact.currentVersion;
   info.artifact = fresh.artifact;
   info.versions = fresh.versions;
+  comments?.infoChanged(fresh);
   renderTitle();
   renderVersions();
   versionPicker.value = String(frameLink?.version ?? wanted);
@@ -612,6 +620,8 @@ async function start() {
   renderPin();
   pinButton.disabled = false;
   if (info.grants) setUpShare();
+  comments = mountComments({ base, pushToPage: bridge.pushToPage, versionOnScreen: () => frameLink?.version ?? null });
+  comments.infoChanged(info);
   const asked = new URLSearchParams(location.search).get("v");
   following = asked === null || Number(asked) === info.artifact.currentVersion;
   try {
