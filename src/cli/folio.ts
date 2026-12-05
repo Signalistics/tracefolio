@@ -250,7 +250,8 @@ function onlyFlags(values: Opts, allowed: string[], form: string): void {
 }
 
 const LIST_FLAGS = ["all", "resolved", "waiting"];
-const COMMENT_VERBS = ["read", "add", "reply", "resolve", "reopen"];
+const COMMENT_VERBS = ["read", "add", "reply", "resolve", "reopen"] as const;
+const isCommentVerb = (verb: string): verb is (typeof COMMENT_VERBS)[number] => (COMMENT_VERBS as readonly string[]).includes(verb);
 
 async function comments(args: string[], io: Io, client: () => FolioClient): Promise<number> {
   const { values, positionals } = parse(args, {
@@ -278,7 +279,7 @@ async function comments(args: string[], io: Io, client: () => FolioClient): Prom
     return printed((await client().threads(id, shown[0])).map((thread) => threadLine(thread, unmarked)));
   }
 
-  if (!COMMENT_VERBS.includes(verb)) throw new UsageError(`unknown comments command: ${verb}`);
+  if (!isCommentVerb(verb)) throw new UsageError(`unknown comments command: ${verb}`);
   onlyFlags(values, verb === "add" ? ["quote", "for-agent"] : [], `comments ${verb}`);
   switch (verb) {
     case "read": {
@@ -301,8 +302,6 @@ async function comments(args: string[], io: Io, client: () => FolioClient): Prom
       const n = positiveInt(exactly(rest, 1, `comments <id> ${verb} <n>`)[0]!, "<n>");
       return printed([threadLine(await resolveComment(client(), id, n, verb === "reopen"), unmarked)]);
     }
-    default:
-      throw new UsageError(`unknown comments command: ${verb}`);
   }
 }
 
