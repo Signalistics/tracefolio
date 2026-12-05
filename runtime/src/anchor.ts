@@ -104,8 +104,11 @@ function rangeSpan(reading: Reading, range: Range): [number, number] | null {
   });
 }
 
-// An id a selector can hold as written, with no escaping (jsdom has no CSS.escape).
+// An id, and a tag name, that a selector can hold as written, with no escaping (jsdom has no
+// CSS.escape). The parser accepts tag names such as Word's <o:p> or <foo.bar>, which a selector would
+// read as something else.
 const PLAIN_ID = /^[A-Za-z_][\w-]*$/;
+const PLAIN_TAG = /^[A-Za-z][\w-]*$/;
 
 // The element a node is, or is in (the root element for the document itself).
 function elementOf(node: Node): Element {
@@ -114,18 +117,20 @@ function elementOf(node: Node): Element {
 }
 
 // One step of a path. The name is the element's own: lower case for every HTML element, while an SVG
-// element such as foreignObject keeps its case, since a selector in lower case would not find it.
+// element such as foreignObject keeps its case, since a selector in lower case would not find it. An
+// element whose name is not plain is counted among all its siblings instead: *:nth-child(k).
 function stepOf(el: Element): { step: string; stops: boolean } {
   const doc = el.ownerDocument;
   if (el === doc.body || el === doc.documentElement) return { step: el.localName, stops: true };
   // an id step longer than a whole path would leave nothing that fits, so such an id is not used
   const byId = `#${el.id}`;
   if (PLAIN_ID.test(el.id) && bytes(byId) <= ANCHOR_LIMITS.pathBytes && doc.querySelectorAll(byId).length === 1) return { step: byId, stops: true };
+  const plain = PLAIN_TAG.test(el.localName);
   let k = 1;
   for (let sib = el.previousElementSibling; sib !== null; sib = sib.previousElementSibling) {
-    if (sib.localName === el.localName && sib.namespaceURI === el.namespaceURI) k++;
+    if (!plain || (sib.localName === el.localName && sib.namespaceURI === el.namespaceURI)) k++;
   }
-  return { step: `${el.localName}:nth-of-type(${k})`, stops: false };
+  return { step: plain ? `${el.localName}:nth-of-type(${k})` : `*:nth-child(${k})`, stops: false };
 }
 
 // The path naming `el`, or, when that would pass its limit, the path of the nearest ancestor whose

@@ -56,6 +56,20 @@ group("describe(element)", () => {
     expect(describe(one(longId, "img")).path).toBe("body > div:nth-of-type(1) > img:nth-of-type(1)");
   });
 
+  test("a tag name a selector cannot hold as written is counted among all its siblings", () => {
+    const doc = page(`<foo.bar>x</foo.bar><foo class="bar">y</foo><p>first</p><p><span>s</span><o:p>inside <i>deep</i><img></o:p></p>`);
+    const [fooBar, foo, , p2] = [...doc.body.children] as Element[];
+    expect(describe(fooBar!).path).toBe("body > *:nth-child(1)");
+    expect(doc.querySelector(describe(fooBar!).path!)).toBe(fooBar!);
+    expect(doc.querySelector(describe(foo!).path!)).toBe(foo!);
+    const op = p2!.children[1]!;
+    expect(op.localName).toBe("o:p");
+    expect(describe(op).path).toBe("body > p:nth-of-type(2) > *:nth-child(2)");
+    for (const el of [op, one(doc, "i"), one(doc, "img")]) expect(doc.querySelector(describe(el).path!)).toBe(el);
+    // an anchor with no quote under such an element is found by its path
+    expect(locate(anchorOf(describe(one(doc, "img"))), doc)?.element).toBe(one(doc, "img"));
+  });
+
   test("an SVG element keeps its name as the document has it, so the path still finds it", () => {
     const doc = page(`<svg><foreignObject><p>inside</p></foreignObject></svg>`);
     const p = one(doc, "p");
