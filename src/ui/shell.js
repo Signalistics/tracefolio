@@ -173,12 +173,14 @@ function linkFailed(err) {
 }
 
 // The page now in the frame saves its storage before the frame moves on (the bridge waits at most a
-// second for it), so the next document's snapshot has everything the page wrote. A move made after
-// another one has started is dropped: the newer one is what the viewer asked for.
+// second for it), so the next document's snapshot has everything the page wrote. `before`, when given,
+// is awaited too, before the frame moves. A move made after another one has started is dropped: the
+// newer one is what the viewer asked for.
 let moves = 0;
-async function moveFrame(pick) {
+async function moveFrame(pick, before = null) {
   const mine = ++moves;
   await bridge.flush();
+  if (before !== null) await before();
   if (closed || mine !== moves) return;
   const link = pick();
   frameLink = link;
@@ -186,13 +188,15 @@ async function moveFrame(pick) {
 }
 
 function load(link) {
-  // A link of another access epoch: who may see what changed, so what this viewer may do with comments may have too.
-  if (shownEpoch !== null && link.epoch !== shownEpoch) void accessChanged();
+  // A link of another access epoch: who may see what changed, so what this viewer may do with comments may
+  // have too. The artifact's info is read (and the comments told) before the frame moves, so the next
+  // document is never sent threads its viewer may no longer read.
+  const accessMoved = shownEpoch !== null && link.epoch !== shownEpoch;
   shownEpoch = link.epoch;
   versionPicker.value = String(link.version);
   renderExport(link.version);
   follow(link.version);
-  void moveFrame(() => link);
+  void moveFrame(() => link, accessMoved ? accessChanged : null);
 }
 
 // Reads the artifact's info again after its access changed, for the comments to follow it (their button,

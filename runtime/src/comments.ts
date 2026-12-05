@@ -47,10 +47,13 @@ const HOST_STYLE = "all: initial !important; display: block !important; position
 // The events comment mode keeps from the page while it is on: the click that picks a spot, and the
 // pointer, mouse and touch events around it.
 const HELD = [
-  "pointerdown", "pointerup", "pointermove", "pointerrawupdate", "pointerover", "pointerout", "pointerenter", "pointerleave", "pointercancel",
+  "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointerenter", "pointerleave", "pointercancel",
   "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave",
   "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchmove", "touchend", "touchcancel",
 ];
+// Held too, but listened to only while the mode is on: a listener for it makes the browser hand every raw
+// pointer move to the page's main thread.
+const RAW_MOVES = "pointerrawupdate";
 
 const isThread = (t: unknown): t is Thread => {
   const v = t as Thread | null;
@@ -223,9 +226,16 @@ export function installComments(): void {
 
   // ---- comment mode ----
 
+  // Whether raw pointer moves are listened to follows the mode.
+  function holdRawMoves(): void {
+    if (mode) window.addEventListener(RAW_MOVES, hold, true);
+    else window.removeEventListener(RAW_MOVES, hold, true);
+  }
+
   function setMode(on: boolean): void {
     mode = on;
     hovered = null;
+    holdRawMoves();
     if (on) {
       ensureHost();
       if (pickSelection()) return;
@@ -249,14 +259,15 @@ export function installComments(): void {
   function picked(anchor: Omit<Anchor, "file">): void {
     mode = false;
     hovered = null;
+    holdRawMoves();
     watch(spots.size > 0);
     requestPlace();
     tell("picked", [{ file, ...anchor }]);
   }
 
   // Registered as the runtime starts, before any of the page's own listeners, in the capture phase on
-  // the window: the first to hear every event, so while the mode is on the page hears none of these.
-  // A click on a pin is the pin's own.
+  // the window: the first to hear every event, so while the mode is on the page hears none of these
+  // (raw pointer moves alone are listened to from when the mode goes on). A click on a pin is the pin's own.
   function hold(event: Event): void {
     if (!mode || event.target === host) return;
     event.stopImmediatePropagation();

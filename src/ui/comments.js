@@ -332,7 +332,12 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   // the person or by its pin, it is read whole if it is not yet.
   function openThread(id, fromPanel) {
     const view = viewOf(id);
-    if (!view || isKept(id)) return; // open already
+    if (!view) return;
+    if (isKept(id)) {
+      // Open already: its card is brought into view, and nothing is drawn again.
+      cards.get(id)?.node.scrollIntoView({ block: "nearest" });
+      return;
+    }
     for (const other of [...gone]) if (other !== id) drop(other);
     active = id;
     asking = null;
@@ -533,6 +538,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     allowed = false;
     mode = false;
     listed = resolvedListed = false;
+    listFailed.open = listFailed.resolved = false;
     active = composing = asking = null;
     filter = "open";
     for (const id of [...threads.keys()]) drop(id);

@@ -57,8 +57,11 @@ async function publishVersion(id: string, base: number, page: string, files: Rec
 // ---- the browser ----
 
 // `requests`: every request the tab made to the app, as "METHOD /path?query".
-// `trouble`, when a test sets it, says which app requests fail: "busy" answers 503, "drop" fails as a network would.
-type Tab = { page: Page; errors: string[]; requests: string[]; trouble: ((request: string) => "busy" | "drop" | null) | null };
+// `trouble`, when a test sets it, says which app requests fail or wait: "busy" answers 503, "drop" fails as a
+// network would, "late" goes through after LATE_MS.
+type Trouble = "busy" | "drop" | "late";
+type Tab = { page: Page; errors: string[]; requests: string[]; trouble: ((request: string) => Trouble | null) | null };
+const LATE_MS = 1500;
 
 // A fresh tab signed in through the gateway (identity on app-origin requests only, as Caddy adds it).
 // Every shadow root a content-origin document attaches is kept on its window as __folioTestRoots, so a
@@ -93,7 +96,9 @@ async function openTab(headers: Record<string, string> = bob): Promise<Tab> {
       void req.abort("failed");
       return;
     }
-    void req.continue(toApp ? { headers: { ...req.headers(), ...headers } } : undefined);
+    const go = () => void req.continue(toApp ? { headers: { ...req.headers(), ...headers } } : undefined);
+    if (trouble === "late") setTimeout(go, LATE_MS);
+    else go();
   });
   return tab;
 }
@@ -440,8 +445,16 @@ describe("what the runtime costs a page", () => {
     try {
       const quiet = await windowListeners(page);
       for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) expect(has(quiet, type)).toEqual([[type, true, true]]);
-      expect(has(quiet, "pointerrawupdate")).toEqual([["pointerrawupdate", true, false]]);
+      expect(has(quiet, "pointerrawupdate")).toEqual([]); // only in comment mode
       for (const type of ["scroll", "resize", "transitionend", "animationend"]) expect(has(quiet, type)).toEqual([]); // nothing drawn
+
+      await commentMode(page);
+      expect(has(await windowListeners(page), "pointerrawupdate")).toEqual([["pointerrawupdate", true, false]]);
+      await page.keyboard.press("Escape");
+      await waitFor(page, "the mode to end", () => document.querySelector("#folio-comment")?.getAttribute("aria-pressed") === "false");
+      const left = Date.now() + WAIT_MS;
+      while (has(await windowListeners(page), "pointerrawupdate").length > 0 && Date.now() < left) await Bun.sleep(50);
+      expect(has(await windowListeners(page), "pointerrawupdate")).toEqual([]);
 
       const thread = await startThread(id, { text: "a pin", anchor: quoteOf("#first", "First paragraph") }, alice);
       expect(await pinOn(page, 1, "#first")).toBe(true);
@@ -633,6 +646,36 @@ describe("pins and the panel", () => {
         ((window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [])
           .flatMap((root) => [...root.querySelectorAll("button")]).find((b) => b.textContent === "2")?.getAttribute("aria-current") === "true");
       expect((await pins(page)).filter((p) => p.current === "true").map((p) => p.text)).toEqual(["2"]);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("the pin of the thread already open brings its card into view", async () => {
+    const id = await publish(r, PAGE);
+    await startThread(id, { text: "The pinned one", anchor: quoteOf("#first", "First paragraph") });
+    for (let i = 2; i <= 12; i++) await startThread(id, { text: `Whole page thread ${i}, long enough to take a few lines of the panel's width.` });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.waitForSelector(`${card(1)} .box textarea`, { timeout: WAIT_MS });
+      await page.waitForSelector(card(12), { timeout: WAIT_MS });
+      // Whether the card `s` names is (want true) or is not (want false) wholly in the list's view.
+      const inView = (s: string, want: boolean) => {
+        const list = document.getElementById("folio-comments-list")!.getBoundingClientRect();
+        const box = document.querySelector(s)!.getBoundingClientRect();
+        return (box.top >= list.top - 1 && box.bottom <= list.bottom + 1) === want;
+      };
+      await page.$eval("#folio-comments-list", (e) => e.scrollTo({ top: e.scrollHeight }));
+      await waitFor(page, "card 1 scrolled out of view", inView, card(1), false);
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      const pin = (await pins(page)).find((p) => p.text === "1")!;
+      const frameBox = (await (await page.$("#folio-frame"))!.boundingBox())!;
+      await page.mouse.click(frameBox.x + pin.left + 8, frameBox.y + pin.bottom - 8);
+      await waitFor(page, "card 1 in view", inView, card(1), true);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();
@@ -919,6 +962,34 @@ describe("the page is not trusted", () => {
       const heard = await inFrame(page, () => (window as unknown as Thief).heard.join("\n"));
       expect(heard).toContain('"push":"comments.threads"');
       for (const word of ["Start of it", "A reply not read yet", "bob"]) expect(heard).not.toContain(word);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("after access drops, the reloaded page is sent no thread, even when the artifact's info comes late", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    await grant(id, "comment");
+    await startThread(id, { text: "Seen before the change", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id, alice);
+    const { page } = tab;
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await inFrame(page, () => {
+        (window as unknown as { before: boolean }).before = true;
+      });
+      tab.trouble = (q) => (q === `GET /api/artifacts/${id}` ? "late" : null); // the info read again after the change
+      await grant(id, "view");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // the shell checks its link
+      await untilFrame(page, "the page loaded again under its new link", () =>
+        !(window as unknown as { before?: boolean }).before && document.readyState === "complete" && (window as unknown as Thief).stolen !== undefined);
+      await waitFor(page, "the comments to go", () => document.querySelector<HTMLElement>("#folio-comments-toggle")?.hidden === true);
+      await Bun.sleep(500); // time for the new document's word to the shell, and any answer
+      const heard = await inFrame(page, () => (window as unknown as Thief).heard);
+      const threadLists = heard.map((m) => JSON.parse(m)).filter((m) => m.push === "comments.threads");
+      expect(threadLists.filter((m) => m.data.threads.length > 0)).toEqual([]);
+      expect(await pins(page)).toEqual([]);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();
