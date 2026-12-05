@@ -211,7 +211,10 @@ describe("Send to Model", () => {
     const t = await startOn(id, bob, { then: "model" });
     const answerId = t.comments[1].id;
     const deadline = Date.now() + 5000;
-    while ((await thread(id, t.n)).comments[1].text !== "Hel" && Date.now() < deadline) await Bun.sleep(5);
+    while ((await thread(id, t.n)).comments[1].text !== "Hel") {
+      if (Date.now() > deadline) throw new Error("timed out waiting for the first piece of the answer");
+      await Bun.sleep(5);
+    }
     const stopped = (await okJson(await call("POST", `/api/artifacts/${id}/comments/${t.n}/answers/${answerId}/stop`, bob))).thread;
     expect(stopped.comments[1]).toMatchObject({ id: answerId, text: "Hel", answer: { state: "stopped", canAskAgain: true } });
     await answersSettled();

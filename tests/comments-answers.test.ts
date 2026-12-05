@@ -282,12 +282,14 @@ describe("refusals that store nothing", () => {
     refused(() => ask(id, {}, bot), "needs_person");
     refused(() => ask(id, { text: " " }), "invalid");
     setChoice(db, "bob", "current", null);
-    expect(() => ask(id)).toThrow(ModelError);
+    let thrown: unknown = null;
     try {
       ask(id);
     } catch (e) {
-      expect((e as ModelError).code).toBe("no_model");
+      thrown = e;
     }
+    expect(thrown).toBeInstanceOf(ModelError);
+    expect((thrown as ModelError).code).toBe("no_model");
     expect(count()).toBe(0);
   });
 
