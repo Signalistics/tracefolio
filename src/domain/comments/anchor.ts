@@ -1,6 +1,7 @@
 // Domain rule: the shape of a comment's anchor, the spot on a page a thread is about: an element (a
 // path, with an optional point inside it as fractions of its box), a quote of the page's text, or
 // both. Pure (no Bun or Node import): the page runtime bundles it to build anchors the server accepts.
+import { INDEX_FILE } from "../paths";
 import { CommentError } from "./errors";
 
 export type Quote = { exact: string; prefix: string; suffix: string };
@@ -11,8 +12,6 @@ export type Anchor = { file: string; path?: string; x?: number; y?: number; quot
 // is sent: it is how much of a quote names its spot when no label was sent (see labelFor).
 export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128, labelChars: 60 };
 
-// The file an anchor is on when it names none: the page itself.
-export const DEFAULT_FILE = "index.html";
 const ANCHOR_KEYS = new Set(["file", "path", "x", "y", "quote", "label"]);
 const QUOTE_KEYS = new Set(["exact", "prefix", "suffix"]);
 
@@ -88,7 +87,7 @@ export function checkedAnchor(raw: unknown): Anchor {
   const a = plainObject(raw, "an anchor");
   onlyKeys(a, ANCHOR_KEYS, "an anchor");
   const L = ANCHOR_LIMITS;
-  const file = text(a.file, "file", L.fileBytes, bytes, "bytes", true) ?? DEFAULT_FILE;
+  const file = text(a.file, "file", L.fileBytes, bytes, "bytes", true) ?? INDEX_FILE; // an anchor that names no file is on the page itself
   const path = text(a.path, "path", L.pathBytes, bytes, "bytes", true);
   const x = fraction(a.x, "x");
   const y = fraction(a.y, "y");

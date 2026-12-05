@@ -15,7 +15,7 @@ import { Marked, type Token } from "marked";
 import { isDeclarable } from "../domain/capabilities";
 import { ARTIFACT_ID } from "../domain/ids";
 import { mediaType } from "../domain/mediatype";
-import { safePath } from "../domain/paths";
+import { INDEX_FILE, safePath } from "../domain/paths";
 import { decodeEntities, escapeHtml } from "../domain/skeleton";
 import { isObject } from "../domain/values";
 import { FolioApiError, type Details, type FileUpload, type FolioClient } from "./client";
@@ -181,7 +181,7 @@ function loadFolder(root: string, claudeId: string): Folder {
     if (kind !== "plain" && path === META_COPY) throw new Error(`${META_COPY} is reserved`);
     files.set(path, readFileSync(abs));
   }
-  if (kind === "plain" && !files.has("index.html")) throw new Error("no index.html");
+  if (kind === "plain" && !files.has(INDEX_FILE)) throw new Error(`no ${INDEX_FILE}`);
   // claude.ai declares names Folio refuses (flags, paste, desktop...): the page is imported without them.
   const declared = kind === "plain" ? meta.capabilities : null;
   const dropped = declared === null ? [] : Object.keys(declared).filter((name) => !isDeclarable(name));
@@ -304,7 +304,7 @@ function render(folder: Folder, rewrite: Rewrite): Map<string, Uint8Array> {
   if (folder.kind === "plain") return out;
   out.set(META_COPY, folder.metaBytes);
   const shown = [...out.keys()].filter((p) => p !== META_COPY);
-  out.set("index.html", folder.kind === "docs" ? docsPage(folder.meta, new TextDecoder().decode(out.get("document.md")!)) : placeholderPage(folder.meta, shown));
+  out.set(INDEX_FILE, folder.kind === "docs" ? docsPage(folder.meta, new TextDecoder().decode(out.get("document.md")!)) : placeholderPage(folder.meta, shown));
   return out;
 }
 
@@ -379,7 +379,7 @@ export async function importClaudeDir(client: FolioClient, root: string, opts: {
       if (f.meta.description !== null) details.description = f.meta.description;
       if (f.type !== null) details.type = f.type;
       if (f.capabilities !== null) details.capabilities = f.capabilities;
-      const made = await client.create(blob(files.get("index.html")!), details, toUploads(files, "index.html"));
+      const made = await client.create(blob(files.get(INDEX_FILE)!), details, toUploads(files, INDEX_FILE));
       map[f.claudeId] = { folioId: made.id, url: made.url, sourceHash: f.sourceHash, version: made.version, sentHash: treeHash(files), assets: {} };
       saveMap(mapPath, map);
       created.add(f.claudeId);
@@ -430,13 +430,13 @@ async function settle(client: FolioClient, f: Folder, entry: Entry, links: Map<s
     if (f.capabilities !== null) details.capabilities = f.capabilities;
     const live = await client.liveManifest(entry.folioId);
     const remove = Object.keys(live.manifest).filter((path) => !finals.has(path));
-    result = await client.publish(entry.folioId, entry.version, blob(finals.get("index.html")!), details, toUploads(finals, "index.html"), remove);
+    result = await client.publish(entry.folioId, entry.version, blob(finals.get(INDEX_FILE)!), details, toUploads(finals, INDEX_FILE), remove);
   } else {
     const originals = render(f, identity);
     const changed = new Map([...finals].filter(([path, data]) => !Buffer.from(data).equals(originals.get(path)!)));
     if (changed.size > 0) {
-      const page = changed.get("index.html");
-      result = await client.publish(entry.folioId, entry.version, page === undefined ? undefined : blob(page), details, toUploads(changed, "index.html"));
+      const page = changed.get(INDEX_FILE);
+      result = await client.publish(entry.folioId, entry.version, page === undefined ? undefined : blob(page), details, toUploads(changed, INDEX_FILE));
     }
   }
   if (result !== null) entry.version = result.version;

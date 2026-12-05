@@ -24,10 +24,13 @@ export function safePath(p: string): string {
   return p;
 }
 
-// Where the content port serves a version's files: PAGE_PREFIX, then "<token>", "<token>/" or
-// "<token>/<percent-encoded file path>". The token alone, or with a trailing slash, names the index.
-export const PAGE_PREFIX = "/v/";
+// An artifact's entry file, its page: the one file every version has, and the file meant wherever
+// none is named.
 export const INDEX_FILE = "index.html";
+
+// Where the content port serves a version's files: PAGE_PREFIX, then "<token>", "<token>/" or
+// "<token>/<percent-encoded file path>". The token alone, or with a trailing slash, names INDEX_FILE.
+export const PAGE_PREFIX = "/v/";
 
 // What the rest of a page address after PAGE_PREFIX names: its view token, and the published path,
 // or null when the rest is not a path a version could hold. Pure, so the page runtime bundles it too.

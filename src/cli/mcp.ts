@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { randomBase62 } from "../domain/ids";
+import { INDEX_FILE } from "../domain/paths";
 import {
   actOnArtifact, addComment, artifactId, artifactLine, AS_LEVELS, checkDataCall, checkShareLevel, conflictMessage, dataCall, DATA_VERBS, dataText, exportToFile, grantLine, ID_ACTIONS,
   moreArtifacts, publishPage, publishTarget, refuseExisting, replyComment, requireFile, resolveComment, SHARE_LEVELS_OR_NONE, shareWith, sharePrincipal, threadLine, threadReading, UsageError, uploadFor,
@@ -102,14 +103,14 @@ export function folioMcpServer(env: Env): McpServer {
   });
 
   tool("read", `Read one file of an artifact: the text of a UTF-8 file under 1 MiB. Anything else (an image, a large file) is not returned; give out to save it to a file and get its path.`, {
-    url, path: z.string().optional().describe("the file's published path (default index.html)"),
+    url, path: z.string().optional().describe(`the file's published path (default ${INDEX_FILE})`),
     version: z.number().int().positive().optional().describe("a version (default the current one)"),
     out: z.string().optional().describe("save the file here instead of returning its text"),
     force: z.boolean().optional().describe("overwrite out if it exists"),
   }, async (a) => {
     const id = artifactId(a.url);
     refuseExisting(a.out, a.force === true);
-    const path = a.path ?? "index.html";
+    const path = a.path ?? INDEX_FILE;
     const data = await client().file(id, path, a.version);
     if (a.out !== undefined) {
       writeNew(a.out, data, a.force === true);

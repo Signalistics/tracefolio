@@ -6,6 +6,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { mediaType } from "../domain/mediatype";
+import { INDEX_FILE } from "../domain/paths";
 import { isObject } from "../domain/values";
 import {
   actOnArtifact, addComment, artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, dataText, exportToFile, grantLine, isDataVerb, moreArtifacts,
@@ -144,7 +145,7 @@ async function read(args: string[], io: Io, client: () => FolioClient): Promise<
   const out = str(values, "o");
   const force = values.force === true;
   refuseExisting(out, force);
-  const data = await client().file(id, str(values, "path") ?? "index.html", version);
+  const data = await client().file(id, str(values, "path") ?? INDEX_FILE, version);
   if (out === undefined) io.bytes(data);
   else writeNew(out, data, force);
   return 0;

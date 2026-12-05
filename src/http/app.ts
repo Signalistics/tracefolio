@@ -27,6 +27,7 @@ import { checkDownload } from "../domain/downloads";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
 import { isPinned, pin, unpin } from "../domain/pins";
+import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
 import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
@@ -821,7 +822,7 @@ export function appHandler(
     if (!version) throw notFound();
     const epoch = accessEpoch(db, id);
     const { token, expiresAt } = issueViewToken(cfg, { artifactId: id, version: version.n, user: actingUser(viewer), epoch });
-    return json({ src: `${cfg.publicContentOrigin}/v/${token}/index.html`, version: version.n, expiresAt, epoch });
+    return json({ src: `${cfg.publicContentOrigin}${PAGE_PREFIX}${token}/${INDEX_FILE}`, version: version.n, expiresAt, epoch });
   };
 
   // The stream is for the version the view shows (`v`, else the current one); it filters db events with the rules in force.

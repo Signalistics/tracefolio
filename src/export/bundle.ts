@@ -9,13 +9,12 @@ import {
   LimitError, NotFoundError, assertWithinLimit, createArtifact, getArtifact, getVersion, type Capabilities, type FileIn,
 } from "../domain/artifacts";
 import { isTextType } from "../domain/mediatype";
-import { BadPathError, safePath } from "../domain/paths";
+import { BadPathError, INDEX_FILE, safePath } from "../domain/paths";
 import { isObject } from "../domain/values";
 import { blobPath } from "../store/blobs";
 import { MAX_EXPORT_BYTES } from "./stored";
 
 const MANIFEST = "folio.json";
-const INDEX = "index.html";
 // A zip can say it holds far more than it weighs, so what it unpacks to is capped, not just its size.
 const MAX_UNPACKED_BYTES = 1024 * 2 ** 20;
 
@@ -122,10 +121,10 @@ export async function importBundle(
   for (const [name, data] of Object.entries(entries)) {
     if (name === MANIFEST) continue;
     const path = safePath(name);
-    if (path === INDEX) page = data;
+    if (path === INDEX_FILE) page = data;
     else files.push({ path, data });
   }
-  if (page === undefined) throw new BadBundleError(`the zip has no ${INDEX}`);
+  if (page === undefined) throw new BadBundleError(`the zip has no ${INDEX_FILE}`);
   const { id } = await createArtifact(db, cfg, {
     owner, author, page, files,
     title: info.title, description: info.description ?? undefined, icon: info.icon ?? undefined,

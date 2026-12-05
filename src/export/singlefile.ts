@@ -9,6 +9,7 @@ import { NotFoundError, getVersion } from "../domain/artifacts";
 import { cssRefText, cssRefs, parseMap } from "../domain/cdn";
 import { isObject } from "../domain/values";
 import { decodeEntities } from "../domain/skeleton";
+import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
 import { imageResolverCode, imagesScriptsCouldName } from "./scriptimages";
 import { budgetNote, exportReader, type ExportReader, type StoredFile } from "./stored";
 
@@ -133,9 +134,9 @@ export async function exportSingleFile(db: Database, cfg: Config, id: string, v:
   const version = getVersion(db, id, v);
   if (!version) throw new NotFoundError(id);
   // A made-up token: only the path after it is looked at.
-  const base = `${cfg.publicContentOrigin}/v/-/index.html`;
+  const base = `${cfg.publicContentOrigin}${PAGE_PREFIX}-/${INDEX_FILE}`;
   const reader = exportReader(db, cfg, id, version);
-  const page = await reader.read("index.html", base);
+  const page = await reader.read(INDEX_FILE, base);
   if (!page) throw new NotFoundError(id);
   const html = text(page);
   const inline = inliner(cfg, reader);

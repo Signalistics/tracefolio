@@ -16,7 +16,8 @@ import { ask } from "../models/ask";
 import { ModelError } from "../models/errors";
 import { formatChoice, resolve } from "../models/roles";
 import { blobPath } from "../../store/blobs";
-import { bytes, DEFAULT_FILE, invalid } from "./anchor";
+import { INDEX_FILE } from "../paths";
+import { bytes, invalid } from "./anchor";
 import { CommentError } from "./errors";
 import {
   NO_SUCH_COMMENT, addReply, addThread, announce, askableAgain, authorOf, checkedNewThread, checkedText, checkedVersion, contextFor,
@@ -150,8 +151,8 @@ async function messagesFor(job: Job) {
   const at = rows.findIndex((r) => r.id === job.commentId);
   if (thread === null || artifact === null || version === null || at === -1) return null;
   const anchor = storedAnchor(thread);
-  const wanted = anchor?.file ?? DEFAULT_FILE;
-  const file = Object.hasOwn(version.manifest, wanted) ? wanted : DEFAULT_FILE;
+  const wanted = anchor?.file ?? INDEX_FILE;
+  const file = Object.hasOwn(version.manifest, wanted) ? wanted : INDEX_FILE;
   const source = new TextDecoder().decode(await Bun.file(blobPath(job.cfg.dataDir, version.manifest[file]!.sha)).bytes());
   return answerMessages({
     title: artifact.title, file, source, anchor, comments: rows.slice(0, at).filter(shown).map((r) => ({ who: who(db, r), text: r.text })),

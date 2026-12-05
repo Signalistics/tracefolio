@@ -11,7 +11,7 @@ import { localize, localizeCss, type Fetcher } from "./cdn";
 import { emitChange } from "./changes";
 import { newId } from "./ids";
 import { baseType, inferredType, isBareType, isContentType, isTextType, mediaType } from "./mediatype";
-import { BadPathError, safePath } from "./paths";
+import { BadPathError, INDEX_FILE, safePath } from "./paths";
 import { isWholeDocument, pageTitle, wrapPage } from "./skeleton";
 
 export { BadPathError };
@@ -143,7 +143,6 @@ export class BadCursorError extends Error {
   }
 }
 
-const INDEX = "index.html";
 const SHA_NAME = /^[0-9a-f]{64}$/;
 const DAY_MS = 86_400_000;
 const TRASH_DAYS = 30;
@@ -154,7 +153,7 @@ const ORPHAN_GRACE_MS = DAY_MS;
 // ---- size classes ----
 
 function sizeLimit(cfg: Config, path: string, type: string): { max: number; code: LimitCode } {
-  if (path === INDEX) return { max: cfg.limits.pageBytes, code: "page_too_large" };
+  if (path === INDEX_FILE) return { max: cfg.limits.pageBytes, code: "page_too_large" };
   if (isTextType(type)) return { max: cfg.limits.textBytes, code: "file_too_large" };
   if (baseType(type).startsWith("video/")) return { max: cfg.limits.videoBytes, code: "file_too_large" };
   return { max: cfg.limits.binaryBytes, code: "file_too_large" };
@@ -167,7 +166,7 @@ function tooLarge(path: string, max: number, code: LimitCode): LimitError {
 // Refuses a file of `size` bytes that is over the limit for its class, going by its path alone
 // (for a size known before any bytes are read, such as a zip entry's).
 export function assertWithinLimit(cfg: Config, path: string, size: number): void {
-  const { max, code } = sizeLimit(cfg, path, path === INDEX ? "text/html" : mediaType(path, undefined));
+  const { max, code } = sizeLimit(cfg, path, path === INDEX_FILE ? "text/html" : mediaType(path, undefined));
   if (size > max) throw tooLarge(path, max, code);
 }
 
@@ -221,25 +220,25 @@ function prepareFiles(cfg: Config, page: Uint8Array | undefined, files: FileIn[]
   const add = (path: string, data: Incoming["data"], contentType?: string, text = false) => {
     if (seen.has(path)) throw new BadPathError(path, "listed twice");
     seen.add(path);
-    const type = path === INDEX ? "text/html" : fileType(path, contentType, strict, text);
+    const type = path === INDEX_FILE ? "text/html" : fileType(path, contentType, strict, text);
     const { max, code } = sizeLimit(cfg, path, type);
     // The page is checked once, below, as sent; the wrapped copy added here is not charged again.
-    if (path !== INDEX && data instanceof Uint8Array && data.length > max) throw tooLarge(path, max, code);
+    if (path !== INDEX_FILE && data instanceof Uint8Array && data.length > max) throw tooLarge(path, max, code);
     incoming.push({ path, data, type, max, code });
   };
 
   if (page) {
     // The limit applies to the page as sent; the skeleton Folio wraps around it is not charged.
-    if (page.length > cfg.limits.pageBytes) throw tooLarge(INDEX, cfg.limits.pageBytes, "page_too_large");
+    if (page.length > cfg.limits.pageBytes) throw tooLarge(INDEX_FILE, cfg.limits.pageBytes, "page_too_large");
     if (strict && !isWholeDocument(new TextDecoder().decode(page))) {
       throw new ContentError("not_a_document", "the page must be a whole document, starting with <!doctype html>");
     }
     // Wrapping means decoding, so a page in another charset is stored exactly as it was sent.
-    add(INDEX, isUtf8(page) ? new TextEncoder().encode(wrapPage(new TextDecoder().decode(page))) : page);
+    add(INDEX_FILE, isUtf8(page) ? new TextEncoder().encode(wrapPage(new TextDecoder().decode(page))) : page);
   }
   for (const file of files) {
     const path = safePath(file.path);
-    if (path === INDEX) throw new BadPathError(path, "the page is sent as `page`, not as a file");
+    if (path === INDEX_FILE) throw new BadPathError(path, "the page is sent as `page`, not as a file");
     add(path, file.data, file.contentType, file.text);
   }
   return incoming;
@@ -253,9 +252,9 @@ async function localizeIncoming(db: Database, cfg: Config, incoming: Incoming[],
   const text = { max: cfg.limits.textBytes, code: "file_too_large" as const };
   for (const item of incoming) {
     const isCss = /\.css$/i.test(item.path);
-    if (!isCss && item.path !== INDEX && !/\.html$/i.test(item.path)) continue;
+    if (!isCss && item.path !== INDEX_FILE && !/\.html$/i.test(item.path)) continue;
     const bytes = item.data instanceof Uint8Array ? item.data : await new Response(capped(item.data, { ...item, ...text })).bytes();
-    if (item.path !== INDEX && bytes.length > text.max) throw tooLarge(item.path, text.max, text.code);
+    if (item.path !== INDEX_FILE && bytes.length > text.max) throw tooLarge(item.path, text.max, text.code);
     // ignoreBOM keeps a leading BOM in the string, so re-encoding writes it back.
     let source: string;
     let utf8 = true;
@@ -524,8 +523,8 @@ export async function publishVersion(
 ): Promise<PublishResult> {
   const capabilities = input.capabilities === undefined ? undefined : parseCapabilities(input.capabilities);
   const remove = (input.remove ?? []).map(safePath);
-  if (remove.includes(INDEX)) throw new BadPathError(INDEX, "the page cannot be removed");
-  const touched = new Set([...(input.page ? [INDEX] : []), ...input.files.map((f) => f.path), ...remove]);
+  if (remove.includes(INDEX_FILE)) throw new BadPathError(INDEX_FILE, "the page cannot be removed");
+  const touched = new Set([...(input.page ? [INDEX_FILE] : []), ...input.files.map((f) => f.path), ...remove]);
   if (input.ifMatch) checkIfMatch(input.ifMatch, touched);
   const ifMatch = input.ifMatch;
   const perFile = ifMatch !== undefined && touched.size > 0 && [...touched].every((path) => Object.hasOwn(ifMatch, path));

@@ -3,8 +3,8 @@
 // that may have changed since. It draws nothing and sends nothing, and reads only the document it is
 // handed (an element's own document for describe), so it runs in jsdom as in the page. The anchor's
 // limits and label come from the comments domain (src/domain/comments/anchor.ts); none is restated here.
-import { ANCHOR_LIMITS, DEFAULT_FILE, bytes, firstChars, labelFor, type Anchor, type Quote } from "../../src/domain/comments/anchor";
-import { PAGE_PREFIX, pageAddress } from "../../src/domain/paths";
+import { ANCHOR_LIMITS, bytes, firstChars, labelFor, type Anchor, type Quote } from "../../src/domain/comments/anchor";
+import { INDEX_FILE, PAGE_PREFIX, pageAddress } from "../../src/domain/paths";
 
 // What a person reads: no text inside these, and every run of HTML white space read as one space, so
 // a page whose markup is reflowed still matches.
@@ -237,8 +237,8 @@ export function locate(anchor: Anchor, doc: Document): { element: Element; range
 
 // The artifact file a page at this address is (see pageAddress). The runtime runs only in pages the
 // content port serves under PAGE_PREFIX from a file the version holds, so neither fallback to
-// DEFAULT_FILE below can happen where comments run.
+// INDEX_FILE below can happen where comments run.
 export function fileOf(pathname: string): string {
-  if (!pathname.startsWith(PAGE_PREFIX)) return DEFAULT_FILE;
-  return pageAddress(pathname.slice(PAGE_PREFIX.length)).file ?? DEFAULT_FILE;
+  if (!pathname.startsWith(PAGE_PREFIX)) return INDEX_FILE;
+  return pageAddress(pathname.slice(PAGE_PREFIX.length)).file ?? INDEX_FILE;
 }
