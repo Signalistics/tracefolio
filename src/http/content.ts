@@ -10,7 +10,7 @@ import { isDisabled } from "../domain/accounts";
 import { ASSET_PATH, POSTER_TYPE, findAsset } from "../domain/assets";
 import { cdnEntry } from "../domain/cdn";
 import { baseType, isTextType } from "../domain/mediatype";
-import { safePath } from "../domain/paths";
+import { PAGE_PREFIX, pageAddress } from "../domain/paths";
 import { isTabId, readStorage, storageScript } from "../domain/storage";
 import { verifyViewToken, type ViewGrant } from "../domain/viewtoken";
 import { blobPath, hasBlob } from "../store/blobs";
@@ -57,7 +57,6 @@ const IMMUTABLE = "public, max-age=31536000, immutable";
 const PAGE_FILE = "private, max-age=300";
 
 const SHA = /^[0-9a-f]{64}$/;
-const INDEX = "index.html";
 
 // How a route's successful responses are cached and whether a page may fetch them cross-origin
 // (the page's opaque origin makes its own fetch('data.json') cross-origin).
@@ -68,7 +67,7 @@ const notFound = () => errorResponse(404, "not_found", "not found");
 const EXPIRED_MESSAGE = "this view link has expired; reopen the artifact";
 
 // The routes a page may fetch cross-origin (its opaque origin makes even its own files cross-origin).
-const CORS_PREFIXES = ["/v/", "/_blob/", "/_cdn/"];
+const CORS_PREFIXES = [PAGE_PREFIX, "/_blob/", "/_cdn/"];
 // An HTTP field-name list, "x-requested-with, content-type": only this is echoed back to a preflight.
 const HEADER_LIST = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+(?:[ \t]*,[ \t]*[!#$%&'*+.^_`|~0-9A-Za-z-]+)*$/;
 const PREFLIGHT_MAX_AGE_SEC = "600";
@@ -103,9 +102,9 @@ export function contentHandler(db: Database, cfg: Config, opts: { anonymous?: bo
       } else if (req.method !== "GET" && req.method !== "HEAD") {
         res = errorResponse(405, "method_not_allowed", "the content port only serves GET and HEAD", { Allow: "GET, HEAD" });
       } else {
-        if (path.startsWith("/v/")) {
+        if (path.startsWith(PAGE_PREFIX)) {
           route = { cache: PAGE_FILE, cors: true };
-          res = await pageFile(db, cfg, req, path.slice("/v/".length), route, anonymous);
+          res = await pageFile(db, cfg, req, path.slice(PAGE_PREFIX.length), route, anonymous);
         } else if (path.startsWith("/_blob/")) {
           route = { cache: IMMUTABLE, cors: true };
           res = asset(db, cfg, req, path.slice("/_blob/".length));
@@ -146,10 +145,9 @@ function blob(cfg: Config, req: Request, sha: string, type: string): Response {
   return serveBlob(req, blobPath(cfg.dataDir, sha), textType(type));
 }
 
-// rest is "<token>", "<token>/" or "<token>/<percent-encoded file path>".
+// rest is the address after PAGE_PREFIX (see pageAddress).
 async function pageFile(db: Database, cfg: Config, req: Request, rest: string, route: Route, anonymous: boolean): Promise<Response> {
-  const slash = rest.indexOf("/");
-  const token = slash < 0 ? rest : rest.slice(0, slash);
+  const { token, file: filePath } = pageAddress(rest);
   if (token === "") return notFound();
   const grant = verifyViewToken(cfg, token, new Date());
   if ("error" in grant) {
@@ -166,7 +164,6 @@ async function pageFile(db: Database, cfg: Config, req: Request, rest: string, r
   const version = getVersion(db, grant.artifactId, grant.version);
   if (!version) return notFound();
 
-  const filePath = decodeFilePath(slash < 0 ? "" : rest.slice(slash + 1));
   // Own properties only: a path such as "constructor" must not find something on Object.prototype.
   if (filePath === null || !Object.hasOwn(version.manifest, filePath)) return notFound();
   const entry = version.manifest[filePath] as ManifestEntry;
@@ -216,16 +213,6 @@ function strictUtf8(bytes: Uint8Array): string | null {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return null;
-  }
-}
-
-// The published path a URL names, or null when it is not one a version could hold.
-function decodeFilePath(encoded: string): string | null {
-  if (encoded === "") return INDEX;
-  try {
-    return safePath(decodeURIComponent(encoded));
-  } catch {
-    return null; // malformed escapes and unsafe paths alike are simply not found
   }
 }
 

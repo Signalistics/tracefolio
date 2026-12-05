@@ -23,3 +23,22 @@ export function safePath(p: string): string {
   }
   return p;
 }
+
+// Where the content port serves a version's files: PAGE_PREFIX, then "<token>", "<token>/" or
+// "<token>/<percent-encoded file path>". The token alone, or with a trailing slash, names the index.
+export const PAGE_PREFIX = "/v/";
+export const INDEX_FILE = "index.html";
+
+// What the rest of a page address after PAGE_PREFIX names: its view token, and the published path,
+// or null when the rest is not a path a version could hold. Pure, so the page runtime bundles it too.
+export function pageAddress(rest: string): { token: string; file: string | null } {
+  const slash = rest.indexOf("/");
+  const token = slash < 0 ? rest : rest.slice(0, slash);
+  const encoded = slash < 0 ? "" : rest.slice(slash + 1);
+  if (encoded === "") return { token, file: INDEX_FILE };
+  try {
+    return { token, file: safePath(decodeURIComponent(encoded)) };
+  } catch {
+    return { token, file: null }; // malformed escapes and unsafe paths alike are simply not found
+  }
+}

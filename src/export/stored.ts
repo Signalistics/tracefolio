@@ -7,7 +7,7 @@ import type { Config } from "../config";
 import type { VersionRecord } from "../domain/artifacts";
 import { ASSET_PATH, POSTER_TYPE, findAsset } from "../domain/assets";
 import { cdnEntry } from "../domain/cdn";
-import { safePath } from "../domain/paths";
+import { PAGE_PREFIX, pageAddress } from "../domain/paths";
 import { blobPath, hasBlob } from "../store/blobs";
 
 export type StoredFile = { bytes: Uint8Array; type: string; url: string };
@@ -61,17 +61,9 @@ function locate(db: Database, cfg: Config, artifactId: string, version: VersionR
   if (url.origin !== new URL(cfg.publicContentOrigin).origin) return null;
 
   const path = url.pathname;
-  if (path.startsWith("/v/")) {
-    const slash = path.indexOf("/", "/v/".length);
-    let file = "index.html";
-    if (slash >= 0 && slash < path.length - 1) {
-      try {
-        file = safePath(decodeURIComponent(path.slice(slash + 1)));
-      } catch {
-        return null;
-      }
-    }
-    if (!Object.hasOwn(version.manifest, file)) return null;
+  if (path.startsWith(PAGE_PREFIX)) {
+    const { file } = pageAddress(path.slice(PAGE_PREFIX.length));
+    if (file === null || !Object.hasOwn(version.manifest, file)) return null;
     const entry = version.manifest[file]!;
     return inBlob(cfg, entry.sha, entry.type, url.href);
   }
