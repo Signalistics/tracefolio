@@ -7,8 +7,9 @@ export type Quote = { exact: string; prefix: string; suffix: string };
 export type Anchor = { file: string; path?: string; x?: number; y?: number; quote?: Quote; label: string };
 
 // Bytes as UTF-8 for what is stored as given; characters (code points) for a quote, which is cut from
-// the page's text, so a slice of it by string length always fits.
-export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128 };
+// the page's text, so a slice of it by string length always fits. `labelChars` is not a limit on what
+// is sent: it is how much of a quote names its spot when no label was sent (see labelFor).
+export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128, labelChars: 60 };
 
 // The file an anchor is on when it names none: the page itself.
 export const DEFAULT_FILE = "index.html";
@@ -64,7 +65,24 @@ function checkedQuote(raw: unknown): Quote | undefined {
   };
 }
 
-// The anchor as stored, or CommentError("invalid") saying in words what is wrong with it.
+// The name of a quote's spot when none was sent: the start of the quote, up to `labelChars` characters
+// (code points, so a pair of UTF-16 units is never cut), and shorter only where those would pass
+// `labelBytes`, so a label made here is one that checkedAnchor would accept if sent.
+export function labelFor(exact: string): string {
+  let label = "";
+  let used = 0;
+  let count = 0;
+  for (const char of exact) {
+    used += bytes(char);
+    if (count === ANCHOR_LIMITS.labelChars || used > ANCHOR_LIMITS.labelBytes) break;
+    label += char;
+    count++;
+  }
+  return label;
+}
+
+// The anchor as stored, or CommentError("invalid") saying in words what is wrong with it. A quote sent
+// with no label is named by labelFor; a label sent, even an empty one, is kept as sent.
 export function checkedAnchor(raw: unknown): Anchor {
   const a = plainObject(raw, "an anchor");
   onlyKeys(a, ANCHOR_KEYS, "an anchor");
@@ -74,7 +92,7 @@ export function checkedAnchor(raw: unknown): Anchor {
   const x = fraction(a.x, "x");
   const y = fraction(a.y, "y");
   const quote = checkedQuote(a.quote);
-  const label = text(a.label, "label", L.labelBytes, bytes, "bytes", false) ?? "";
+  const label = text(a.label, "label", L.labelBytes, bytes, "bytes", false) ?? (quote === undefined ? "" : labelFor(quote.exact));
   if (path === undefined && quote === undefined) invalid("an anchor needs a path or a quote");
   return {
     file,

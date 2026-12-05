@@ -9,7 +9,7 @@ import { loadConfig, type Config } from "../src/config";
 import { setGrants, type Grant } from "../src/domain/access";
 import { createArtifact, publishVersion, trashArtifact } from "../src/domain/artifacts";
 import { onChange, type ChangeEvent } from "../src/domain/changes";
-import { ANCHOR_LIMITS, checkedAnchor } from "../src/domain/comments/anchor";
+import { ANCHOR_LIMITS, checkedAnchor, labelFor } from "../src/domain/comments/anchor";
 import { CommentError, type CommentErrorCode } from "../src/domain/comments/errors";
 import {
   LIMITS, changeThread, checkedText, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread,
@@ -370,10 +370,32 @@ describe("anchor", () => {
     ["null", null],
   ])("%s is invalid", (_, raw) => refused(() => checkedAnchor(raw), "invalid"));
 
-  test("a quote alone is kept, with file index.html and empty context and label", () => {
+  test("a quote alone is kept, with file index.html, empty context and the quote as its label", () => {
     expect(checkedAnchor({ quote: { exact: "the words" } })).toEqual({
-      file: "index.html", quote: { exact: "the words", prefix: "", suffix: "" }, label: "",
+      file: "index.html", quote: { exact: "the words", prefix: "", suffix: "" }, label: "the words",
     });
+  });
+
+  test("a quote sent with no label is named by its first 60 characters, counted by code points", () => {
+    const quote = (exact: string) => ({ quote: { exact } });
+    expect(checkedAnchor(quote("a".repeat(100))).label).toBe("a".repeat(60));
+    expect(checkedAnchor(quote("a".repeat(60))).label).toBe("a".repeat(60));
+    expect(labelFor("a".repeat(59) + "😀😀")).toBe("a".repeat(59) + "😀"); // a pair of UTF-16 units is one character, never cut
+    expect(checkedAnchor({ ...quote("the words"), label: "my label" }).label).toBe("my label");
+    expect(checkedAnchor({ ...quote("the words"), label: "" }).label).toBe(""); // sent empty is sent, not left out
+    expect(checkedAnchor({ path: "main > p" }).label).toBe(""); // no quote to name it by
+  });
+
+  test("a label made from a quote never passes the label's byte limit", () => {
+    const L = ANCHOR_LIMITS;
+    for (const unit of ["é", "字", "😀"]) {
+      const label = labelFor(unit.repeat(100));
+      expect(new TextEncoder().encode(label).length).toBeLessThanOrEqual(L.labelBytes);
+      expect(label).toBe(unit.repeat(Array.from(label).length));
+      expect(Array.from(label).length).toBeLessThanOrEqual(60);
+    }
+    expect(Array.from(labelFor("é".repeat(100)))).toHaveLength(60);
+    expect(checkedAnchor({ quote: { exact: "字".repeat(100) } }).label).toBe("字".repeat(42)); // 126 bytes; a 43rd would be 129
   });
 });
 
