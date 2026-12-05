@@ -12,7 +12,9 @@
 //   cut         streams up to the last piece of text, then ends cleanly without the style's end mark
 //   no-done     a Chat stream without [DONE] (its finish_reason still says it finished)
 //   done-only   a Chat stream without a finish_reason ([DONE] still says it finished)
-//   fails-midway the stream's end mark is replaced by the style's error (or, for Responses, incomplete)
+//   fails-midway the stream's end mark is replaced by the style's error (or, for Responses, incomplete
+//               for a reason other than the token limit)
+//   length      the answer "Hel", then the style's token-limit mark in place of its end (streamed or not)
 //   parts       a Chat answer whose content is a list of parts: text parts and a thinking part, as some
 //               services send when the model reasons
 //   null-message a Chat answer whose message is null
@@ -21,7 +23,7 @@
 //   endless-error 500 to every request, with a body that never ends
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
 export type FakeMode =
-  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error";
+  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "length" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error";
 export const LONG_ERROR = "e".repeat(5000);
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
@@ -67,6 +69,26 @@ const ANSWERS: Record<string, unknown> = {
   "/v1/messages": { content: [{ type: "thinking", thinking: THINKING }, { type: "text", text: "Hello" }] },
 };
 
+// What a stream sends after its first piece of text in length, and what a whole answer is: "Hel", cut
+// short by the token limit, each style in its own mark.
+const LENGTH_ENDS: Record<string, string[]> = {
+  "/chat/completions": [event({ choices: [{ delta: {}, finish_reason: "length" }] }), "data: [DONE]\n\n"],
+  "/responses": [event({ type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }, "response.incomplete")],
+  "/v1/messages": [event({ type: "message_delta", delta: { stop_reason: "max_tokens" } }, "message_delta"), event({ type: "message_stop" }, "message_stop")],
+};
+const LENGTH_ANSWERS: Record<string, unknown> = {
+  "/chat/completions": { choices: [{ message: { role: "assistant", content: "Hel", reasoning_content: THINKING }, finish_reason: "length" }] },
+  "/responses": {
+    status: "incomplete",
+    incomplete_details: { reason: "max_output_tokens" },
+    output: [
+      { type: "reasoning", summary: [{ type: "summary_text", text: THINKING }] },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hel" }] },
+    ],
+  },
+  "/v1/messages": { stop_reason: "max_tokens", content: [{ type: "thinking", thinking: THINKING }, { type: "text", text: "Hel" }] },
+};
+
 // A Chat answer as a list of parts: the text parts are the answer, the thinking part is not.
 const THINKING_PART = { type: "thinking", thinking: [{ type: "text", text: THINKING }] };
 const PARTS_ANSWER = { choices: [{ message: { role: "assistant", content: [THINKING_PART, { type: "text", text: "Hel" }, { type: "text", text: "lo" }] } }] };
@@ -78,10 +100,11 @@ const PARTS_STREAM = [
   "data: [DONE]\n\n",
 ];
 
-// What a stream sends in place of its end mark in fails-midway.
+// What a stream sends in place of its end mark in fails-midway. Responses' is incomplete for a reason that
+// is not the token limit (that one is an answer, see LENGTH_ENDS).
 const FAILURES: Record<string, string> = {
   "/chat/completions": event({ error: { message: "the server went away" } }),
-  "/responses": event({ type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }, "response.incomplete"),
+  "/responses": event({ type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } }, "response.incomplete"),
   "/v1/messages": event({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, "error"),
 };
 const ODD_LIST = [{ id: "model-one" }, { id: "x".repeat(300) }, {}, null, { id: "" }, { id: 7 }, { id: "has space" }, { id: "tab\tin" }, { id: "model-one" }, { id: "model-two" }];
@@ -184,8 +207,10 @@ export function fakeProvider() {
       const chat = url.pathname === "/chat/completions";
       if (mode === "null-message" && chat) return Response.json({ choices: [{ message: null }] });
       if (mode === "parts" && chat) return body?.stream === true ? stream(req, PARTS_STREAM, false) : Response.json(PARTS_ANSWER);
-      if (body?.stream !== true) return Response.json(ANSWERS[url.pathname]);
-      if (mode === "drip") return stream(req, events.slice(0, events.findIndex((e) => e.includes('"Hel"')) + 1), true);
+      if (body?.stream !== true) return Response.json((mode === "length" ? LENGTH_ANSWERS : ANSWERS)[url.pathname]);
+      const firstText = events.findIndex((e) => e.includes('"Hel"'));
+      if (mode === "drip") return stream(req, events.slice(0, firstText + 1), true);
+      if (mode === "length") return stream(req, [...events.slice(0, firstText + 1), ...LENGTH_ENDS[url.pathname]!], false);
       const lastText = events.findLastIndex((e) => e.includes('"lo"'));
       if (mode === "cut") return stream(req, events.slice(0, lastText + 1), false);
       if (mode === "no-done") return stream(req, events.filter((e) => !e.includes("[DONE]")), false);

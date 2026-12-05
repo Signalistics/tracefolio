@@ -2,7 +2,7 @@
 // anthropic-version, system messages apart from the conversation, images as a base64 source. A level
 // turns on adaptive thinking with the level as its effort, and max_tokens leaves room for the thinking
 // and the answer; no level sends neither (the model's own). The answer is the text blocks; thinking
-// blocks are never the answer.
+// blocks are never the answer. An answer cut short by the token limit has stop_reason "max_tokens".
 // Model list: GET <base>/v1/models.
 import type { Level } from "../roles";
 import { cutOff, events } from "./sse";
@@ -26,8 +26,10 @@ function content(m: AskMessage) {
   return [...m.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mediaType, data: i.base64 } })), { type: "text", text: m.text }];
 }
 
-type Event = { type?: unknown; delta?: { type?: unknown; text?: unknown }; error?: unknown };
-type Answer = { content?: { type?: unknown; text?: unknown }[] };
+type Event = { type?: unknown; delta?: { type?: unknown; text?: unknown; stop_reason?: unknown }; error?: unknown };
+type Answer = { stop_reason?: unknown; content?: { type?: unknown; text?: unknown }[] };
+
+const finishOf = (stopReason: unknown): Finish => (stopReason === "max_tokens" ? "length" : "stop");
 
 function textOf(answer: Answer): string {
   if (!Array.isArray(answer?.content)) throw new ProviderFailure(`answered without content: ${JSON.stringify(answer)}`);
@@ -45,19 +47,22 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/v1/messages`, method: "POST", headers: headers(req.key), body });
   if (!req.stream) {
-    yield textOf((await readJson(res)) as Answer);
-    return "stop";
+    const answer = (await readJson(res)) as Answer;
+    yield textOf(answer);
+    return finishOf(answer.stop_reason);
   }
   let finished = false;
+  let finish: Finish = "stop";
   for await (const data of events(res)) {
     const event = data as Event;
     if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event.error ?? event)}`);
     const delta = event?.delta;
     if (event?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string" && delta.text !== "") yield delta.text;
+    if (event?.type === "message_delta") finish = finishOf(delta?.stop_reason);
     if (event?.type === "message_stop") finished = true;
   }
   if (!finished) throw cutOff();
-  return "stop";
+  return finish;
 }
 
 export async function models(req: ListRequest): Promise<string[]> {

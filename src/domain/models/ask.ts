@@ -10,12 +10,12 @@ import type { ApiStyle } from "./catalog";
 import * as anthropic from "./clients/anthropic";
 import * as openaiChat from "./clients/openai-chat";
 import * as openaiResponses from "./clients/openai-responses";
-import { ProviderFailure, replyLimit, tooMuch, type AskMessage, type Client } from "./clients/wire";
+import { ProviderFailure, replyLimit, tooMuch, type AskMessage, type Client, type Finish } from "./clients/wire";
 import { ModelError, type ModelErrorCode } from "./errors";
 import { providerById, providerKey, setDiscovered, usableProvider, type Provider } from "./providers";
 import { checkedChoice, checkedPerson, resolve, type Level, type ModelChoice, type Slot } from "./roles";
 
-export type { AskImage, AskMessage } from "./clients/wire";
+export type { AskImage, AskMessage, Finish } from "./clients/wire";
 export type AskInput = {
   slot?: Slot;
   choice?: ModelChoice;
@@ -23,7 +23,8 @@ export type AskInput = {
   onText?: (whole: string, delta: string) => void; // given: the answer is streamed and each piece passed on
   signal?: AbortSignal;
 };
-export type Answer = { text: string; provider: string; model: string; level: Level | null };
+// finish: "stop" for a whole answer, "length" for one the provider cut short at its token limit.
+export type Answer = { text: string; provider: string; model: string; level: Level | null; finish: Finish };
 
 // Mutable so tests can shorten them.
 export const TIMEOUTS = { discoveryMs: 15_000, testMs: 15_000, askMs: 300_000 };
@@ -128,13 +129,14 @@ async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: strin
   const { provider, choice } = target(db, person, input);
   const key = providerKey(db, cfg, provider.id);
   const { onText } = input;
-  const text = await exchange(provider, key, ms, input.signal, async (signal) => {
+  const { text, finish } = await exchange(provider, key, ms, input.signal, async (signal) => {
     let whole = "";
     const req = { baseUrl: provider.baseUrl, key, model: choice.model, level: choice.level, messages, stream: onText !== undefined, signal, fetchImpl };
     // Driven by hand: `for await` would drop the client's return value, which says how the answer ended.
     const sending = CLIENTS[provider.api].send(req);
     try {
-      for (let step = await sending.next(); !step.done; step = await sending.next()) {
+      let step = await sending.next();
+      while (!step.done) {
         const delta = step.value;
         if (whole.length + delta.length > replyLimit()) throw tooMuch(); // before the caller is handed more
         whole += delta;
@@ -143,13 +145,14 @@ async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: strin
         } catch (err) {
           throw new CallerFault(err);
         }
+        step = await sending.next();
       }
+      return { text: whole, finish: step.value };
     } finally {
       await sending.return("stop"); // as `for await` does on leaving early: the client closes what it holds; the value is unused
     }
-    return whole;
   });
-  return { text, provider: provider.name, model: choice.model, level: choice.level };
+  return { text, provider: provider.name, model: choice.model, level: choice.level, finish };
 }
 
 // Asks the person's model (by role, or a choice of a provider they may use) and returns the answer;

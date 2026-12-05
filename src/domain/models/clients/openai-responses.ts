@@ -1,7 +1,9 @@
 // Domain rule: the OpenAI Responses style. POST <base>/responses with the messages as input items, the
 // level as reasoning.effort (left out when none is set), images as input_image, and store: false so the
 // provider keeps nothing. The answer is the output_text parts of its message items; reasoning items are
-// never the answer. Key header, data URLs and the model list are the Chat style's (openai-chat.ts).
+// never the answer. An answer that ends incomplete because of max_output_tokens is cut short by the token
+// limit, which is an answer; a stream that ends incomplete for any other reason is the provider's failure.
+// Key header, data URLs and the model list are the Chat style's (openai-chat.ts).
 import { bearer, dataUrl } from "./openai-chat";
 import { cutOff, events } from "./sse";
 import { call, ProviderFailure, readJson, type AskMessage, type Finish, type SendRequest } from "./wire";
@@ -13,8 +15,11 @@ function content(m: AskMessage) {
   return [{ type: "input_text", text: m.text }, ...m.images.map((i) => ({ type: "input_image", image_url: dataUrl(i) }))];
 }
 
-type Event = { type?: unknown; delta?: unknown; response?: { error?: unknown; incomplete_details?: unknown } };
-type Answer = { output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[] };
+type IncompleteDetails = { reason?: unknown } | null;
+type Event = { type?: unknown; delta?: unknown; response?: { error?: unknown; incomplete_details?: IncompleteDetails } };
+type Answer = { status?: unknown; incomplete_details?: IncompleteDetails; output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[] };
+
+const hitTokenLimit = (details: IncompleteDetails | undefined): boolean => details?.reason === "max_output_tokens";
 
 function textOf(answer: Answer): string {
   if (!Array.isArray(answer?.output)) throw new ProviderFailure(`answered without output: ${JSON.stringify(answer)}`);
@@ -36,20 +41,25 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/responses`, method: "POST", headers: bearer(req.key), body });
   if (!req.stream) {
-    yield textOf((await readJson(res)) as Answer);
-    return "stop";
+    const answer = (await readJson(res)) as Answer;
+    yield textOf(answer);
+    return answer.status === "incomplete" && hitTokenLimit(answer.incomplete_details) ? "length" : "stop";
   }
   let finished = false;
+  let finish: Finish = "stop";
   for await (const data of events(res)) {
     const event = data as Event;
     if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event)}`);
     if (event?.type === "response.failed") throw new ProviderFailure(`failed: ${JSON.stringify(event.response?.error ?? event)}`);
     if (event?.type === "response.incomplete") {
-      throw new ProviderFailure(`the answer was cut off: ${JSON.stringify(event.response?.incomplete_details ?? event)}`);
+      const details = event.response?.incomplete_details;
+      if (!hitTokenLimit(details)) throw new ProviderFailure(`the answer was cut off: ${JSON.stringify(details ?? event)}`);
+      finished = true;
+      finish = "length";
     }
     if (event?.type === "response.output_text.delta" && typeof event.delta === "string" && event.delta !== "") yield event.delta;
     if (event?.type === "response.completed") finished = true;
   }
   if (!finished) throw cutOff();
-  return "stop";
+  return finish;
 }
