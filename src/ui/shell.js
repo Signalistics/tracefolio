@@ -313,8 +313,9 @@ function follow(version, reopened = false) {
   stream = { source, version };
   source.addEventListener("version", (event) => newVersion(JSON.parse(event.data).n));
   source.addEventListener("db", (event) => bridge.push("db", JSON.parse(event.data), version));
-  // Comments are the shell's alone: the page never hears these.
+  // Comments, and a model's answer as it arrives, are the shell's alone: the page never hears these.
   source.addEventListener("comments", (event) => comments?.event(JSON.parse(event.data)));
+  source.addEventListener("comment-text", (event) => comments?.text(JSON.parse(event.data)));
   // The page hears it at once; the shell's access check (checkAccess) takes the frame down.
   source.addEventListener("revoked", () => {
     bridge.push("revoked", null, version);

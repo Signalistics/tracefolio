@@ -3,9 +3,12 @@
 // holds the state and says what each card shows; here it is drawn. A card is built once and then
 // updated in place: `update` writes only what changed, so a change to one thread touches that card
 // alone, a click never lands on a card replaced under it, and a box being typed in is never rebuilt
-// (it keeps its text, its focus and its caret). Words from people, agents and models go in as text only.
+// (it keeps its text, its focus and its caret). A comment's text is drawn again only when it changed, as
+// light Markdown made of DOM nodes (richtext.js); every other word from people, agents and models goes in
+// as text. What a viewer may do is the views' flags; what each control does, comments.js's.
 import { el } from "./dom.js";
 import { fullTime, timeAgo } from "./format.js";
+import { richText } from "./richtext.js";
 
 // A button whose click is its own, not the card's under it.
 export function button(text, className, onClick) {
@@ -44,30 +47,86 @@ function whereOf(anchor) {
   return `“${typeof anchor.label === "string" ? anchor.label : ""}”`;
 }
 
-// The box to write in. The panel keeps it from update to update; `send` and `cancel` are its buttons'.
+// The line under a box's buttons: the model Send to Model asks, or that none is chosen, with the way to
+// the Models page. `current` is {model, remote}, or null for no model.
+function modelLine(line, current) {
+  if (current === null) {
+    const link = el("a", "", "Models page");
+    link.href = "/models";
+    line.replaceChildren("No model is chosen. Choose one on the ", link, ".");
+  } else {
+    const remote = current.remote ? " It is remote: the page and the comments leave this machine." : "";
+    line.replaceChildren(`Send to Model asks ${current.model}.${remote}`);
+  }
+}
+
+// The box to write in. The panel keeps it from update to update. `send(then)` is its sending buttons'
+// (then null, "model" or "agent"), `cancel()` its Cancel's. Returns {node, textarea, error, busy(on),
+// setModel(current)}: busy holds the sending buttons while a request is out; setModel says which model
+// Send to Model asks ({model, remote}, null for none, which holds Send to Model too, undefined for not known).
 export function makeBox({ send, cancel }) {
   const textarea = el("textarea");
   textarea.placeholder = "Write a comment";
   textarea.setAttribute("aria-label", "Write a comment");
-  const sendButton = button("Comment", "button small primary", send);
+  const comment = button("Comment", "button small", () => send(null));
+  const toModel = button("Send to Model", "button small primary", () => send("model"));
+  const toAgent = button("Leave for an agent", "button small plain", () => send("agent"));
   const actions = el("div", "box-actions");
-  actions.append(sendButton, button("Cancel", "button small plain", cancel));
+  actions.append(comment, toModel, toAgent, button("Cancel", "button small plain", cancel));
+  const line = el("p", "box-model");
+  line.hidden = true;
   const error = el("p", "box-error error");
   error.setAttribute("role", "alert");
   error.hidden = true;
   const node = el("div", "box");
-  node.append(textarea, actions, error);
-  return { node, textarea, send: sendButton, error };
+  node.append(textarea, actions, line, error);
+  let busy = false;
+  let noModel = false;
+  let said; // the line's model as last drawn, so a read that changed nothing draws nothing
+  const hold = () => {
+    comment.disabled = busy;
+    toAgent.disabled = busy;
+    toModel.disabled = busy || noModel;
+  };
+  return {
+    node,
+    textarea,
+    error,
+    busy(on) {
+      busy = on;
+      hold();
+    },
+    setModel(current) {
+      const key = JSON.stringify(current);
+      if (key === said) return;
+      said = key;
+      noModel = current === null;
+      line.hidden = current === undefined;
+      if (current !== undefined) modelLine(line, current);
+      hold();
+    },
+  };
 }
 
-// One comment: its author, its time and its text, and Delete where it may be deleted here.
-function commentItem(onDelete) {
+// Where a model's answer stands, by its view's `answer.state`, in the words shown under it; null for done.
+const ANSWER_WORDS = { answering: "Answering…", stopped: "Stopped", cut: "Cut short", failed: "The model could not answer.", done: null };
+
+// One comment: its author, its time and its text, and Delete where it may be deleted here. A model's
+// answer also says where it stands (with Stop while it runs) and why it failed when its view says, with
+// Ask again where its view allows. `act` holds ask(id) for the delete question, stop(id), askAgain(id).
+function commentItem(act) {
   const node = el("div", "comment");
   const who = el("span", "who");
   const time = el("time");
-  const text = el("p", "text");
+  const text = el("div", "text");
+  const answer = el("div", "answer");
+  const words = el("span", "answer-state");
+  const reason = el("p", "answer-reason");
   let shown = null;
-  const remove = button("Delete", "button small plain", () => onDelete(shown.id));
+  let drawnText = null;
+  const remove = button("Delete", "button small plain", () => act.ask(shown.id));
+  const stop = button("Stop", "button small", () => act.stop(shown.id));
+  const again = button("Ask again", "button small", () => act.askAgain(shown.id));
   return {
     node,
     // `actionable`: the thread is open in the panel, and not deleted.
@@ -78,9 +137,27 @@ function commentItem(onDelete) {
         time.dateTime = comment.at;
         time.title = fullTime(comment.at);
       }
-      setText(text, comment.text);
+      if (comment.text !== drawnText) {
+        text.replaceChildren(richText(comment.text, document));
+        drawnText = comment.text;
+      }
       shown = comment;
-      syncChildren(node, [...(actionable && comment.canDelete ? [remove] : []), who, time, text]);
+      const state = comment.answer?.state;
+      const stateWords = state === undefined ? null : ANSWER_WORDS[state] ?? null;
+      setClass(node, "answering", state === "answering");
+      if (stateWords !== null) setText(words, stateWords);
+      const controls = [...(comment.answer?.canStop ? [stop] : []), ...(comment.answer?.canAskAgain ? [again] : [])];
+      syncChildren(answer, [...(stateWords !== null ? [words] : []), ...controls]);
+      const why = state === "failed" && typeof comment.answer.error === "string" ? comment.answer.error : null;
+      if (why !== null) setText(reason, why);
+      syncChildren(node, [
+        ...(actionable && comment.canDelete ? [remove] : []),
+        who,
+        time,
+        text,
+        ...(answer.childNodes.length > 0 ? [answer] : []),
+        ...(why !== null ? [reason] : []),
+      ]);
     },
   };
 }
@@ -94,7 +171,8 @@ function questionRow(confirm, cancel) {
 }
 
 // A thread's card. `act` holds what its controls do for this thread: open(), setResolved(resolved),
-// ask(commentId?) for the question, confirm(commentId?) once it is answered, cancelQuestion().
+// ask(commentId?) for the question, confirm(commentId?) once it is answered, cancelQuestion(),
+// stop(commentId) and askAgain(commentId) for a model's answer, stopWaiting().
 // `update(state)` draws it as `state` says:
 //   view       the thread's view
 //   open       the thread is not resolved
@@ -115,6 +193,8 @@ export function threadCard(act) {
   const resolve = button("", "button small plain", () => act.setResolved(state.open));
   const note = el("p", "thread-note");
   const items = new Map(); // comment id -> commentItem
+  const waiting = el("div", "waiting");
+  waiting.append(el("span", "", "Waiting for an agent"), button("Stop waiting", "button small plain", () => act.stopWaiting()));
   const question = questionRow(() => act.confirm(state.asking.comment), () => act.cancelQuestion());
   const actions = el("div", "actions");
   actions.append(button("Delete", "button small plain", () => act.ask(undefined)));
@@ -146,7 +226,7 @@ export function threadCard(act) {
       seen.add(comment.id);
       let item = items.get(comment.id);
       if (item === undefined) {
-        item = commentItem((id) => act.ask(id));
+        item = commentItem(act);
         items.set(comment.id, item);
       }
       item.update(comment, active && !gone);
@@ -162,6 +242,7 @@ export function threadCard(act) {
       head,
       ...(noteText !== null ? [note] : []),
       ...shownItems,
+      ...(view.waiting && !gone ? [waiting] : []),
       ...(asked ? [question.node] : []),
       ...(active ? [state.box.node] : []),
       ...(active && view.canDelete && !gone ? [actions] : []),

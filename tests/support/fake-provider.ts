@@ -16,6 +16,7 @@
 //               for a reason other than the token limit); not streamed, only Responses answers it
 //               (status incomplete for that reason), the other styles answer as in normal
 //   length      the answer "Hel", then the style's token-limit mark in place of its end (streamed or not)
+//   bold        streams the answer "**Hello**" (as "**Hel" and "lo**"), for a reader that shows Markdown
 //   parts       a Chat answer whose content is a list of parts: text parts and a thinking part, as some
 //               services send when the model reasons
 //   null-message a Chat answer whose message is null
@@ -24,7 +25,7 @@
 //   endless-error 500 to every request, with a body that never ends
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
 export type FakeMode =
-  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "length" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error";
+  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "length" | "bold" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error";
 export const LONG_ERROR = "e".repeat(5000);
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
@@ -223,6 +224,7 @@ export function fakeProvider() {
       const firstText = events.findIndex((e) => e.includes('"Hel"'));
       if (mode === "drip") return stream(req, events.slice(0, firstText + 1), true);
       if (mode === "length") return stream(req, [...events.slice(0, firstText + 1), ...LENGTH_ENDS[url.pathname]!], false);
+      if (mode === "bold") return stream(req, events.map((e) => e.replace('"Hel"', '"**Hel"').replace('"lo"', '"lo**"')), false);
       const lastText = events.findLastIndex((e) => e.includes('"lo"'));
       if (mode === "cut") return stream(req, events.slice(0, lastText + 1), false);
       if (mode === "no-done") return stream(req, events.filter((e) => !e.includes("[DONE]")), false);

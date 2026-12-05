@@ -2,7 +2,9 @@
 // buttons, comment mode's hint, and the panel beside the page (a sheet from the bottom on a narrow
 // screen) with a card for each thread and a box to write in. Display only: the server decides who may
 // read and write comments (the artifact's info carries openComments only for a viewer who may), what
-// each viewer may do with a thread or a comment (the views' canDelete), and checks all that is sent.
+// each viewer may do with a thread or a comment (the views' canDelete, an answer's canStop and
+// canAskAgain), which model Send to Model asks (/api/models), and checks all that is sent, refusing in
+// its own words what it will not do.
 //
 // The page in the frame is not trusted. It is told only the open threads' ids, numbers and anchors (and
 // whether each was made on the version shown), whether comment mode is on, and which spot to show. No
@@ -17,6 +19,7 @@
 // draws the cards, kept by thread id and updated in place.
 import { SESSION_EXPIRED, api } from "./api.js";
 import { composerCard, emptyNote, failedRow, makeBox, syncChildren, threadCard } from "./comment-cards.js";
+import { currentResolved } from "./picker.js";
 
 const NEW = "new"; // the key of the new thread's box
 
@@ -25,9 +28,9 @@ const isOpen = (view) => view.resolved === null;
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // `pushToPage(kind, data)` reaches the document in the frame (bridge.js); `versionOnScreen()` is the
-// version the frame shows. Returns {fromPage(method, args), event(data), resync(), infoChanged(info),
-// withdraw()}: the page's `comments.ui` calls, the stream's `comments` events, a gap in the stream,
-// the artifact's info read again, and the view closing.
+// version the frame shows. Returns {fromPage(method, args), event(data), text(data), resync(),
+// infoChanged(info), withdraw()}: the page's `comments.ui` calls, the stream's `comments` and
+// `comment-text` events, a gap in the stream, the artifact's info read again, and the view closing.
 export function mountComments({ base, pushToPage, versionOnScreen }) {
   const modeButton = $("folio-comment");
   const toggle = $("folio-comments-toggle");
@@ -62,6 +65,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   let composer = null; // the new thread's card, once made
   const failedRows = { open: null, resolved: null };
   const emptyNotes = { open: emptyNote("No open comments. Press Comment, then click the page."), resolved: emptyNote("No resolved comments.") };
+  let current; // the model Send to Model asks: {model, remote}, null for none, undefined until read
+  let modelReads = 0; // counts reads of it, so an older answer is dropped
 
   const viewOf = (id) => threads.get(id)?.view;
   // The thread open in the panel stays shown, with its box, whatever happens to it elsewhere (resolved by
@@ -230,25 +235,31 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     render();
   }
 
-  async function send(key) {
+  // `then`: null for Comment, "model" for Send to Model (which names the version on screen, whose page
+  // the model is shown), "agent" for Leave for an agent.
+  async function send(key, then) {
     const box = boxes.get(key);
     if (!box) return;
     if (gone.has(key)) {
       render();
       return;
     }
-    box.send.disabled = true;
+    box.busy(true);
     box.error.hidden = true;
     try {
       let view;
       if (key === NEW) {
         const body = { text: box.textarea.value, version: versionOnScreen() };
         if (composing?.anchor) body.anchor = composing.anchor; // as the page gave it: the server checks it
+        if (then !== null) body.then = then;
         ({ thread: view } = await api(`${base}/comments`, { method: "POST", body }));
         composing = null;
         boxes.delete(NEW);
       } else {
-        ({ thread: view } = await api(`${base}/comments/${encoded(key)}/replies`, { method: "POST", body: { text: box.textarea.value } }));
+        const body = { text: box.textarea.value };
+        if (then !== null) body.then = then;
+        if (then === "model") body.version = versionOnScreen();
+        ({ thread: view } = await api(`${base}/comments/${encoded(key)}/replies`, { method: "POST", body }));
         box.textarea.value = "";
       }
       if (!allowed) return;
@@ -262,7 +273,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
         box.error.hidden = false;
       });
     } finally {
-      box.send.disabled = false;
+      box.busy(false);
     }
   }
 
@@ -295,6 +306,14 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   const deleteComment = (id, commentId) => act(id, `/replies/${encoded(commentId)}`, { method: "DELETE" }, ({ thread }) => upsert(thread));
 
+  const stopAnswer = (id, commentId) => act(id, `/answers/${encoded(commentId)}/stop`, { method: "POST" }, ({ thread }) => upsert(thread));
+
+  // Asked again of the model with the version on screen, as Send to Model asks.
+  const askAgain = (id, commentId) =>
+    act(id, `/answers/${encoded(commentId)}/retry`, { method: "POST", body: { version: versionOnScreen() } }, ({ thread }) => upsert(thread));
+
+  const stopWaiting = (id) => act(id, "", { method: "PATCH", body: { waiting: false } }, ({ thread }) => upsert(thread));
+
   async function deleteThread(id) {
     deletingHere.add(id);
     try {
@@ -302,6 +321,25 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     } finally {
       deletingHere.delete(id);
     }
+  }
+
+  // ---- the model Send to Model asks ----
+
+  // What the person's current model comes to, as /api/models says: read when the panel opens and when a
+  // box is opened, so a model chosen on the Models page meanwhile shows without a reload. Every box says it.
+  async function readModels() {
+    const mine = ++modelReads;
+    let roles;
+    try {
+      ({ roles } = await api("/api/models"));
+    } catch (err) {
+      if (err?.code !== SESSION_EXPIRED) console.error("Folio: could not read the current model", err);
+      return;
+    }
+    if (mine !== modelReads) return;
+    const resolved = currentResolved(roles);
+    current = resolved === null ? null : { model: resolved.choice.model, remote: resolved.provider.remote };
+    for (const box of boxes.values()) box.setModel(current);
   }
 
   // ---- the panel ----
@@ -315,7 +353,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   function showPanel(open) {
     panel.hidden = !open;
-    if (!open) leave();
+    if (open) void readModels();
+    else leave();
     changed();
   }
 
@@ -323,6 +362,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     composing = { anchor };
     filter = "open";
     panel.hidden = false;
+    void readModels();
     render();
     list.scrollTop = 0;
     boxes.get(NEW)?.textarea.focus();
@@ -343,6 +383,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     asking = null;
     if (!gone.has(id)) filter = isOpen(view) ? "open" : "resolved";
     panel.hidden = false;
+    void readModels();
     changed();
     if (fromPanel) pushToPage("comments.reveal", { id });
     readWhole(id);
@@ -352,7 +393,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   function boxFor(key) {
     let box = boxes.get(key);
     if (box === undefined) {
-      box = makeBox({ send: () => send(key), cancel: () => cancel(key) });
+      box = makeBox({ send: (then) => send(key, then), cancel: () => cancel(key) });
+      box.setModel(current);
       boxes.set(key, box);
     }
     return box;
@@ -374,6 +416,9 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
           asking = null;
           render();
         },
+        stop: (comment) => stopAnswer(id, comment),
+        askAgain: (comment) => askAgain(id, comment),
+        stopWaiting: () => stopWaiting(id),
       });
       cards.set(id, card);
     }
@@ -395,6 +440,12 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
       box: isActive ? boxFor(view.id) : null,
     });
     return card.node;
+  }
+
+  // Draws one thread's card again, when it is on screen: the rest of the panel and the pins stay as they are.
+  function redraw(id) {
+    const view = viewOf(id);
+    if (view !== undefined && !panel.hidden && cards.get(id)?.node.isConnected) drawCard(view);
   }
 
   function failedRowFor(show) {
@@ -512,6 +563,23 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     else void readThread(data.thread);
   }
 
+  // A `comment-text` event from the artifact's stream: more of a model's answer. It is added when it starts
+  // where the text shown ends; any other makes the thread be read again. Shown in the panel only: nothing
+  // of it is ever sent to the page.
+  function text(data) {
+    if (!allowed || !isObject(data) || typeof data.thread !== "string" || typeof data.comment !== "string") return;
+    if (typeof data.at !== "number" || typeof data.text !== "string") return;
+    const view = viewOf(data.thread);
+    const comment = view?.comments.find((c) => c.id === data.comment);
+    if (comment === undefined || data.at !== comment.text.length) {
+      void readThread(data.thread);
+      return;
+    }
+    const grown = { ...comment, text: comment.text + data.text };
+    upsert({ ...view, comments: view.comments.map((c) => (c === comment ? grown : c)) });
+    redraw(data.thread);
+  }
+
   // After a gap in the stream, the lists are read again.
   function resync() {
     if (!allowed) return;
@@ -549,5 +617,5 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     sendThreads();
   }
 
-  return { fromPage, event, resync, infoChanged, withdraw };
+  return { fromPage, event, text, resync, infoChanged, withdraw };
 }

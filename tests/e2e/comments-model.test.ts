@@ -1,0 +1,374 @@
+// End-to-end: Send to Model and Leave for an agent in the viewer's comments panel, in real headless Chrome
+// against a real server whose instance provider is the fake one on this machine (bob's current model).
+// The line under the buttons names the model; an answer grows live in every open view; Stop, Ask again,
+// a failed and a cut answer; a thread left for an agent; and an answer's Markdown shown as elements.
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import { ANSWERS } from "../../src/domain/comments/answers";
+import { addInstanceProvider } from "../../src/domain/models/providers";
+import { setChoice } from "../../src/domain/models/roles";
+import { createAgentToken } from "../../src/domain/tokens";
+import { fakeProvider } from "../support/fake-provider";
+import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
+
+const WAIT_MS = 10_000;
+setDefaultTimeout(60_000);
+
+const as = (name: string) => ({ ...GATEWAY, "Remote-User": name });
+const bob = as("bob"); // the owner, whose current model is the fake's model-one
+const alice = as("alice");
+const AUTHOR = "fake/model-one"; // the answer's author: the model bob's current comes to
+const SAVED_ANSWERS = { ...ANSWERS };
+
+const fake = fakeProvider();
+let r: Running;
+let browser: Browser;
+let providerId: string;
+
+beforeAll(async () => {
+  r = await start();
+  // Two viewers are open at once in some tests: neither tab is put in the background (where it would draw
+  // no frame and run its timers late).
+  const args = ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
+  browser = await puppeteer.launch({ executablePath: r.cfg.chromePath!, headless: true, args });
+  providerId = addInstanceProvider(r.srv.db, r.cfg, { name: "fake", baseUrl: fake.url, api: "openai-chat", key: "sk-test-0123456789" }).id;
+});
+
+afterAll(async () => {
+  await browser?.close();
+  await stop(r); // its stop ends any answer still running
+  Object.assign(ANSWERS, SAVED_ANSWERS);
+  fake.stop();
+});
+
+afterEach(async () => {
+  // Every answer a test starts has ended before it returns.
+  const running = () => r.srv.db.query("SELECT count(*) AS n FROM comments WHERE state = 'answering'").get() as { n: number };
+  const deadline = Date.now() + WAIT_MS;
+  while (running().n > 0 && Date.now() < deadline) await Bun.sleep(50);
+  expect(running().n).toBe(0);
+  Object.assign(ANSWERS, SAVED_ANSWERS);
+  r.srv.db.run("DELETE FROM model_roles");
+  fake.reset();
+});
+
+const useFake = (person: string) => setChoice(r.srv.db, person, "current", { providerId, model: "model-one", level: null });
+
+// ---- the server ----
+
+async function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<any> {
+  const res = await fetch(`${r.app}${path}`, {
+    method,
+    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  expect(res.ok, `${method} ${path}: ${text}`).toBe(true);
+  return JSON.parse(text);
+}
+
+const grant = (id: string, level: string) => call("PUT", `/api/artifacts/${id}/grants`, bob, { grants: [{ principal: "user:alice", level }] });
+const threadsOf = async (id: string) => (await call("GET", `/api/artifacts/${id}/comments?show=all`, bob)).threads;
+
+// ---- the browser ----
+//
+// Clicks are made inside the page (a puppeteer click waits for the tab to draw a frame, which a tab not in
+// front may never do), and waits ask the page on a timer, not on its animation frames, for the same reason.
+
+type Tab = { page: Page; errors: string[] };
+
+// A fresh tab on the artifact's viewer, signed in through the gateway (identity on app-origin requests only).
+async function openViewer(id: string, headers: Record<string, string>): Promise<Tab> {
+  const page = await browser.newPage();
+  const tab: Tab = { page, errors: [] };
+  page.on("pageerror", (e) => tab.errors.push(String(e)));
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    if (req.isInterceptResolutionHandled()) return;
+    void req.continue(req.url().startsWith(`${r.app}/`) ? { headers: { ...req.headers(), ...headers } } : undefined);
+  });
+  await page.goto(`${r.app}/a/${id}`);
+  await waitFor(page, "the Comments button", () => document.querySelector<HTMLElement>("#folio-comments-toggle")?.hidden === false);
+  return tab;
+}
+
+async function waitFor<A extends unknown[]>(page: Page, what: string, fn: (...args: A) => unknown, ...args: A): Promise<void> {
+  try {
+    await page.waitForFunction(fn as never, { timeout: WAIT_MS, polling: 50 }, ...(args as unknown as never[]));
+  } catch {
+    throw new Error(`timed out waiting for ${what}`);
+  }
+}
+
+// Clicks the shown button with exactly this text inside the first element `scope` names, once there is one.
+async function press(page: Page, scope: string, text: string): Promise<void> {
+  await waitFor(page, `a "${text}" button in ${scope}`, (scope: string, text: string) => {
+    const found = [...(document.querySelector(scope)?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === text && b.getClientRects().length > 0);
+    found?.click();
+    return found !== undefined;
+  }, scope, text);
+}
+
+const card = (n: number) => `#folio-comments-list article[data-n="${n}"]`;
+const answer = (n: number) => `${card(n)} .comment + .comment`; // the thread's second comment: the model's answer
+const textOf = (page: Page, selector: string) => page.$eval(selector, (e) => e.textContent?.replace(/\s+/g, " ").trim() ?? "");
+const hasButton = (page: Page, scope: string, text: string) => page.evaluate((scope: string, text: string) =>
+  [...(document.querySelector(scope)?.querySelectorAll("button") ?? [])].some((b) => b.textContent?.trim() === text && b.getClientRects().length > 0), scope, text);
+
+// Waits until the element `selector` names reads (white space folded) exactly `want`.
+const untilText = (page: Page, selector: string, want: string) => waitFor(page, `"${want}" in ${selector}`, (s: string, w: string) =>
+  document.querySelector(s)?.textContent?.replace(/\s+/g, " ").trim() === w, selector, want);
+// Waits until the element `selector` names holds `want` somewhere in its text.
+const untilHolds = (page: Page, selector: string, want: string) => waitFor(page, `"${want}" in ${selector}`, (s: string, w: string) =>
+  document.querySelector(s)?.textContent?.includes(w) === true, selector, want);
+
+// Clicks the element `selector` names, once there is one.
+async function pressOn(page: Page, selector: string): Promise<void> {
+  await waitFor(page, selector, (s: string) => {
+    const found = document.querySelector<HTMLElement>(s);
+    found?.click();
+    return found !== null;
+  }, selector);
+}
+
+async function openPanel(page: Page): Promise<void> {
+  if ((await page.$eval("#folio-comments", (e) => (e as HTMLElement).hidden))) await pressOn(page, "#folio-comments-toggle");
+  await waitFor(page, "the panel", () => (document.querySelector("#folio-comments")?.getClientRects().length ?? 0) > 0);
+}
+
+// Opens the new thread's box for the whole page and types `text` in it.
+async function composeWhole(page: Page, text: string): Promise<void> {
+  await pressOn(page, "#folio-comment");
+  await press(page, "#folio-comment-hint", "Comment on the whole page");
+  await page.waitForSelector("#folio-comments-list .composer textarea", { timeout: WAIT_MS });
+  await page.type("#folio-comments-list .composer textarea", text);
+}
+
+// Opens thread `n` in the panel and types `text` in its box.
+async function replyIn(page: Page, n: number, text: string): Promise<void> {
+  await pressOn(page, `${card(n)} .where`); // already open: the click does nothing
+  await page.waitForSelector(`${card(n)} .box textarea`, { timeout: WAIT_MS });
+  await page.type(`${card(n)} .box textarea`, text);
+}
+
+const PAGE = `<title>Plan</title><p id="first">First paragraph of the plan.</p>`;
+
+describe("the line under the buttons", () => {
+  test("names the model, says when it is remote, and with no model disables Send to Model and links to the Models page", async () => {
+    useFake("bob");
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const owner = await openViewer(id, bob);
+    try {
+      await composeWhole(owner.page, "draft");
+      expect(await owner.page.$$eval("#folio-comments-list .composer .box-actions button", (bs) => bs.map((b) => b.textContent)))
+        .toEqual(["Comment", "Send to Model", "Leave for an agent", "Cancel"]);
+      await untilText(owner.page, "#folio-comments-list .composer .box-model", "Send to Model asks model-one.");
+
+      // A model chosen elsewhere (a provider at a public address) shows when the box is opened again.
+      const remote = addInstanceProvider(r.srv.db, r.cfg, { name: "far", baseUrl: "https://example.com/v1", api: "openai-chat", manualModels: ["far-model"] }).id;
+      setChoice(r.srv.db, "bob", "current", { providerId: remote, model: "far-model", level: null });
+      await press(owner.page, "#folio-comments-list .composer", "Cancel");
+      await composeWhole(owner.page, "again");
+      await untilText(owner.page, "#folio-comments-list .composer .box-model",
+        "Send to Model asks far-model. It is remote: the page and the comments leave this machine.");
+      expect(owner.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await owner.page.close();
+    }
+
+    const viewer = await openViewer(id, alice); // alice has no model
+    try {
+      await composeWhole(viewer.page, "no model");
+      await untilText(viewer.page, "#folio-comments-list .composer .box-model", "No model is chosen. Choose one on the Models page.");
+      expect(await viewer.page.$eval("#folio-comments-list .composer .box-model a", (a) => [a.textContent, a.getAttribute("href")])).toEqual(["Models page", "/models"]);
+      const sendToModel = () => viewer.page.$$eval("#folio-comments-list .composer button", (bs) => bs.find((b) => b.textContent === "Send to Model")?.disabled);
+      expect(await sendToModel()).toBe(true);
+      useFake("alice");
+      await press(viewer.page, "#folio-comments-list .composer", "Cancel");
+      await composeWhole(viewer.page, "a model now");
+      await untilText(viewer.page, "#folio-comments-list .composer .box-model", "Send to Model asks model-one.");
+      expect(await sendToModel()).toBe(false);
+      expect(viewer.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await viewer.page.close();
+    }
+  });
+});
+
+describe("an answer", () => {
+  test("grows in the asker's panel and in another open view, then is the model's, in full", async () => {
+    useFake("bob");
+    ANSWERS.pieceMs = 1000; // "Hel" stays on screen alone for a second before the rest
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const owner = await openViewer(id, bob);
+    const other = await openViewer(id, alice);
+    try {
+      await openPanel(other.page);
+      await composeWhole(owner.page, "Say hello");
+      await press(owner.page, "#folio-comments-list .composer", "Send to Model");
+      for (const { page } of [owner, other]) {
+        await untilText(page, `${answer(1)} .text`, "Hel");
+        await untilHolds(page, `${answer(1)} .answer`, "Answering…");
+      }
+      expect(await hasButton(owner.page, answer(1), "Stop")).toBe(true);
+      for (const { page } of [owner, other]) {
+        await untilText(page, `${answer(1)} .text`, "Hello");
+        await waitFor(page, "the answer to end", (s: string) => document.querySelector(`${s} .answer`) === null, answer(1));
+        expect(await textOf(page, `${answer(1)} .who`)).toBe(AUTHOR);
+        expect(await page.$$eval(`${card(1)} .comment .text`, (els) => els.map((e) => e.textContent))).toEqual(["Say hello", "Hello"]);
+      }
+      expect(owner.errors).toEqual([]); // the shells threw nothing
+      expect(other.errors).toEqual([]);
+    } finally {
+      await owner.page.close();
+      await other.page.close();
+    }
+  });
+
+  test("Stop leaves it Stopped with the text so far", async () => {
+    useFake("bob");
+    fake.setMode("drip"); // sends "Hel", then waits
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id, bob);
+    const { page } = tab;
+    try {
+      await composeWhole(page, "Start and stop");
+      await press(page, "#folio-comments-list .composer", "Send to Model");
+      await untilText(page, `${answer(1)} .text`, "Hel");
+      await press(page, `${answer(1)} .answer`, "Stop");
+      await untilHolds(page, `${answer(1)} .answer`, "Stopped");
+      expect(await textOf(page, `${answer(1)} .text`)).toBe("Hel");
+      expect(await hasButton(page, answer(1), "Stop")).toBe(false);
+      expect((await threadsOf(id))[0].count).toBe(2);
+      expect(tab.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a failed answer shows the reason and Ask again to the asker, only that it failed to another, and Ask again ends in the answer", async () => {
+    useFake("bob");
+    fake.setMode("fails-midway");
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const owner = await openViewer(id, bob);
+    const other = await openViewer(id, alice);
+    try {
+      await openPanel(other.page);
+      await composeWhole(owner.page, "Try this");
+      await press(owner.page, "#folio-comments-list .composer", "Send to Model");
+      await untilHolds(owner.page, `${answer(1)} .answer`, "The model could not answer.");
+      const [thread] = await threadsOf(id);
+      const { error } = (await call("GET", `/api/artifacts/${id}/comments/${thread.id}`, bob)).thread.comments[1].answer;
+      expect(typeof error).toBe("string");
+      await untilText(owner.page, `${answer(1)} .answer-reason`, error);
+      expect(await hasButton(owner.page, answer(1), "Ask again")).toBe(true);
+
+      await untilText(other.page, `${answer(1)} .answer`, "The model could not answer.");
+      expect(await other.page.$(`${answer(1)} .answer-reason`)).toBeNull();
+      expect(await hasButton(other.page, answer(1), "Ask again")).toBe(false);
+      expect(await textOf(other.page, card(1))).not.toContain(error);
+
+      fake.setMode("normal");
+      await press(owner.page, `${answer(1)} .answer`, "Ask again");
+      await untilText(owner.page, `${answer(1)} .text`, "Hello");
+      await waitFor(owner.page, "the answer to end", (s: string) => document.querySelector(`${s} .answer`) === null, answer(1));
+      expect(await owner.page.$(`${answer(1)} .answer-reason`)).toBeNull();
+      await untilText(other.page, `${answer(1)} .text`, "Hello");
+      expect(owner.errors).toEqual([]); // the shells threw nothing
+      expect(other.errors).toEqual([]);
+    } finally {
+      await owner.page.close();
+      await other.page.close();
+    }
+  });
+
+  test("an answer cut by the model's limit says Cut short", async () => {
+    useFake("bob");
+    fake.setMode("length");
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id, bob);
+    const { page } = tab;
+    try {
+      await composeWhole(page, "Make it long");
+      await press(page, "#folio-comments-list .composer", "Send to Model");
+      await untilText(page, `${answer(1)} .answer`, "Cut short");
+      expect(await textOf(page, `${answer(1)} .text`)).toBe("Hel");
+      expect(tab.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("an answer's **bold** is shown as a strong element", async () => {
+    useFake("bob");
+    fake.setMode("bold");
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id, bob);
+    const { page } = tab;
+    try {
+      await composeWhole(page, "Be bold");
+      await press(page, "#folio-comments-list .composer", "Send to Model");
+      await waitFor(page, "the answer to end", (s: string) => document.querySelector(`${s} .text`)?.textContent === "Hello" && document.querySelector(`${s} .answer`) === null, answer(1));
+      expect(await page.$eval(`${answer(1)} .text`, (e) => [...e.querySelectorAll("*")].map((x) => `${x.tagName}:${x.textContent}`))).toEqual(["P:Hello", "STRONG:Hello"]);
+      expect(tab.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("Send to Model in a thread whose answer is still coming is refused in the server's words, with what was typed kept", async () => {
+    useFake("bob");
+    fake.setMode("drip");
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id, bob);
+    const { page } = tab;
+    try {
+      await composeWhole(page, "First question");
+      await press(page, "#folio-comments-list .composer", "Send to Model");
+      await untilText(page, `${answer(1)} .text`, "Hel");
+      await replyIn(page, 1, "Second question");
+      await press(page, `${card(1)} .box`, "Send to Model");
+      await untilText(page, `${card(1)} .box .box-error`, "this thread already has an answer coming; wait for it, or stop it");
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Second question");
+      await press(page, `${answer(1)} .answer`, "Stop");
+      await untilHolds(page, `${answer(1)} .answer`, "Stopped");
+      expect(tab.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+describe("a thread left for an agent", () => {
+  test("says Waiting for an agent until an agent replies, or until Stop waiting", async () => {
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id, bob);
+    const { page } = tab;
+    const bot = { Authorization: `Bearer ${createAgentToken(r.srv.db, "bot", "bob")}` };
+    try {
+      await composeWhole(page, "For the agent");
+      await press(page, "#folio-comments-list .composer", "Leave for an agent");
+      await untilHolds(page, `${card(1)} .waiting`, "Waiting for an agent");
+      expect(await hasButton(page, `${card(1)} .waiting`, "Stop waiting")).toBe(true);
+      const [thread] = await threadsOf(id);
+      expect(thread.waiting).toBe(true);
+
+      await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, bot, { text: "Done by the agent" });
+      await waitFor(page, "the waiting to end", (s: string) => document.querySelector(`${s} .waiting`) === null, card(1));
+      expect(await page.$$eval(`${card(1)} .comment .who`, (els) => els.map((e) => e.textContent))).toEqual(["bob", "bot"]);
+
+      await replyIn(page, 1, "Once more");
+      await press(page, `${card(1)} .box`, "Leave for an agent");
+      await untilHolds(page, `${card(1)} .waiting`, "Waiting for an agent");
+      await press(page, `${card(1)} .waiting`, "Stop waiting");
+      await waitFor(page, "the waiting to end", (s: string) => document.querySelector(`${s} .waiting`) === null, card(1));
+      expect((await threadsOf(id))[0].waiting).toBe(false);
+      expect(tab.errors).toEqual([]); // the shell threw nothing
+    } finally {
+      await page.close();
+    }
+  });
+});

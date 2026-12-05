@@ -707,6 +707,109 @@ a.wordmark {
   float: right;
 }
 
+/* A comment's text as light Markdown (richtext.js). */
+.comment .text > * {
+  margin: 4px 0 0;
+}
+
+.comment .text > :first-child {
+  margin-top: 0;
+}
+
+.comment .text ul,
+.comment .text ol {
+  padding-left: 20px;
+}
+
+.comment .text code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+.comment .text pre {
+  overflow-x: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  white-space: pre;
+}
+
+.comment .text pre code {
+  padding: 0;
+  background: none;
+}
+
+.comment .text blockquote {
+  margin-left: 0;
+  padding-left: 8px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+/* An answer still arriving ends in a caret. */
+.comment.answering .text > :last-child::after {
+  content: "▍";
+  animation: caret-blink 1s steps(2) infinite;
+}
+
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .comment.answering .text > :last-child::after {
+    animation: none;
+  }
+}
+
+/* Where a model's answer stands, with Stop or Ask again, and why it failed. */
+.comment .answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.comment .answer .button {
+  float: none;
+}
+
+.answer-reason {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--muted);
+}
+
+.waiting .button {
+  font-style: normal;
+}
+
+/* The line under a box's buttons: which model Send to Model asks. */
+.box-model {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .box textarea {
   display: block;
   width: 100%;

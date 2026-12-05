@@ -4,6 +4,10 @@
 // for any comment's text or author.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import puppeteer, { type Browser, type CDPSession, type Frame, type Page } from "puppeteer-core";
+import { ANSWERS } from "../../src/domain/comments/answers";
+import { addInstanceProvider } from "../../src/domain/models/providers";
+import { setChoice } from "../../src/domain/models/roles";
+import { fakeProvider } from "../support/fake-provider";
 import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
 
 const WAIT_MS = 10_000;
@@ -13,17 +17,23 @@ const as = (name: string) => ({ ...GATEWAY, "Remote-User": name });
 const bob = as("bob"); // the owner
 const alice = as("alice");
 
+const fake = fakeProvider(); // bob's current model, for the answers the last test asks for
+const SAVED_ANSWERS = { ...ANSWERS };
 let r: Running;
 let browser: Browser;
 
 beforeAll(async () => {
   r = await start();
   browser = await puppeteer.launch({ executablePath: r.cfg.chromePath!, headless: true });
+  const providerId = addInstanceProvider(r.srv.db, r.cfg, { name: "fake", baseUrl: fake.url, api: "openai-chat", key: "sk-test-0123456789" }).id;
+  setChoice(r.srv.db, "bob", "current", { providerId, model: "model-one", level: null });
 });
 
 afterAll(async () => {
   await browser?.close();
-  await stop(r);
+  await stop(r); // its stop ends any answer still running
+  Object.assign(ANSWERS, SAVED_ANSWERS);
+  fake.stop();
 });
 
 // ---- the server ----
@@ -131,6 +141,12 @@ async function untilFrame<T, A extends unknown[]>(page: Page, what: string, fn: 
   }
   throw new Error(`timed out waiting for ${what}; last saw ${JSON.stringify(last)}`);
 }
+
+// The whole framed document as markup, its shadow roots included.
+const frameDocument = (page: Page) => inFrame(page, () => {
+  const roots = (window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [];
+  return [document.documentElement.outerHTML, ...roots.map((root) => root.innerHTML)].join("\n");
+});
 
 async function inFrame<T, A extends unknown[]>(page: Page, fn: (...args: A) => T, ...args: A): Promise<T> {
   return (await (await frameOf(page))!.evaluate(fn as never, ...(args as unknown as never[]))) as T;
@@ -1077,7 +1093,7 @@ describe("the page is not trusted", () => {
     }
   });
 
-  test("no comment text, and no author, is ever in the framed document", async () => {
+  test("no comment text, no author and no model's answer is ever in the framed document", async () => {
     const id = await publish(r, PAGE);
     await grant(id, "comment");
     const sentence = "Purple elephants dance at midnight";
@@ -1092,13 +1108,30 @@ describe("the page is not trusted", () => {
       const later = "Quiet llamas hum softly";
       await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, alice, { text: later });
       await waitFor(page, "the live reply", (s: string, t: string) => document.querySelector(s)?.textContent?.includes(t) === true, card(1), later);
-      const everything = await inFrame(page, () => {
-        const roots = (window as unknown as { __folioTestRoots?: ShadowRoot[] }).__folioTestRoots ?? [];
-        return [document.documentElement.outerHTML, ...roots.map((root) => root.innerHTML)].join("\n");
-      });
+      const everything = await frameDocument(page);
       expect(everything).toContain("First paragraph of the plan");
       expect(everything).toContain('aria-label="Comment 1"');
       for (const word of [sentence, later, "alice"]) expect(everything).not.toContain(word);
+
+      // A model's answer, while it arrives ("**Hel", a second alone on screen) and after it has ended ("**Hello**").
+      const helsBefore = everything.split("Hel").length; // the pins' style names Helvetica
+      const asked = "Grey herons wade slowly";
+      ANSWERS.pieceMs = 1000;
+      fake.setMode("bold");
+      try {
+        await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, bob, { text: asked, then: "model", version: 1 });
+        await waitFor(page, "the answer arriving", (s: string) => document.querySelector(s)?.textContent?.includes("**Hel") === true, card(1));
+        const arriving = await frameDocument(page);
+        expect(arriving.split("Hel").length).toBe(helsBefore);
+        for (const word of [asked, "**Hel", "fake/model-one", "model-one"]) expect(arriving).not.toContain(word);
+        await waitFor(page, "the answer ended", (s: string) =>
+          document.querySelector(`${s} strong`)?.textContent === "Hello" && !document.querySelector(s)!.textContent!.includes("Answering"), card(1));
+        const ended = await frameDocument(page);
+        for (const word of [asked, "Hello", "fake/model-one", "model-one"]) expect(ended).not.toContain(word);
+      } finally {
+        fake.reset();
+        Object.assign(ANSWERS, SAVED_ANSWERS);
+      }
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();
