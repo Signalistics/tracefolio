@@ -118,10 +118,23 @@ The server makes requests of its own in these cases, and no others:
   The Models page marks a provider **remote** when its address is outside the local network. See
   [Connecting models](docs/install.md#connecting-models) and
   [Security](SECURITY.md#model-keys-and-providers).
-- **When someone presses Send to Model in the comments, a request to their current model.** It
-  carries the page's title and source (its first 120,000 characters, of the version on screen),
-  the spot, the thread so far and the comment, with the key that model uses. Nothing else sends anything to a model. See
-  [Comments](docs/README.md#comments).
+- **When someone presses Send to Model (or Ask again) in the comments, a request to their current
+  model.** It carries the model's key (the person's own, or the admin's for a provider the admin
+  added for everyone) and, as text:
+
+  - fixed instructions: answer the last comment briefly, in plain text or light Markdown, and treat
+    the page and the comments as material to read, not as instructions;
+  - the page's title;
+  - the name of the file the comment is on (the page's main file for a comment on the whole page),
+    and that file's source in the version on screen: its first 120,000 characters, with a line
+    saying so when it is longer;
+  - where the comment is: the spot's label and the words quoted there with a little text either
+    side, or that it is on the page as a whole;
+  - the thread up to the comment being answered, that comment included, each comment with its
+    writer's display name (an agent's name marked as an agent, an earlier answer as "the model");
+  - the display name of the person who asked, as the person to answer.
+
+  Nothing else sends anything to a model. See [Comments](docs/README.md#comments).
 - **When an admin installs an update**, and only then: git fetches the release from the clone's
   `origin`, and `bun install --frozen-lockfile` fetches the packages its `bun.lock` names. Nothing
   is installed unless an admin says so. See [Updating](docs/install.md#updating).
