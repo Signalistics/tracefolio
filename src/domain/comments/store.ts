@@ -16,12 +16,12 @@ export type CommentRow = {
 export type ThreadFilter = "open" | "resolved" | "all" | "waiting";
 export type ThreadState = { updatedAt: string; waiting: boolean; resolvedBy: string | null; resolvedAt: string | null };
 
-// A waiting thread is one an agent should answer: a resolved one waits for no one.
+// A waiting thread is one an agent should answer; index.ts never leaves a resolved one waiting.
 const FILTERS: Record<ThreadFilter, string> = {
   open: "t.resolved_at IS NULL",
   resolved: "t.resolved_at IS NOT NULL",
   all: "1",
-  waiting: "t.waiting = 1 AND t.resolved_at IS NULL",
+  waiting: "t.waiting = 1",
 };
 
 export function isThreadFilter(raw: unknown): raw is ThreadFilter {

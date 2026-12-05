@@ -10,12 +10,12 @@ import { emitChange } from "../changes";
 import { actor, type Viewer } from "../identity";
 import { newId } from "../ids";
 import { getPerson } from "../people";
-import { checkedAnchor, type Anchor } from "./anchor";
+import { bytes, checkedAnchor, invalid, type Anchor } from "./anchor";
 import { CommentError } from "./errors";
 import {
   countComments, countThreads, deleteComment, deleteThread, firstComments, insertComment, insertThread, isThreadFilter,
   nextThreadNumber, openThreadCounts, saveThreadState, threadById, threadByNumber, threadComments, threadRows,
-  type AnswerState, type CommentRow, type ThreadFilter, type ThreadRow, type ThreadState,
+  type AnswerState, type CommentRow, type CountedThreadRow, type ThreadFilter, type ThreadRow, type ThreadState,
 } from "./store";
 
 export { CommentError, type CommentErrorCode } from "./errors";
@@ -43,10 +43,6 @@ const NO_SUCH_THREAD = "no such thread";
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 const THREAD_NUMBER = /^[1-9][0-9]{0,14}$/;
 
-function invalid(message: string): never {
-  throw new CommentError("invalid", message);
-}
-
 const nowIso = (): string => new Date().toISOString();
 
 // A comment's text as stored: CRLF as LF, or CommentError("invalid") saying what is wrong with it.
@@ -55,7 +51,7 @@ export function checkedText(raw: unknown): string {
   const text = raw.replace(/\r\n/g, "\n");
   if (text.trim() === "") invalid("a comment may not be empty");
   if (CONTROL.test(text)) invalid("a comment may not hold control characters other than newlines and tabs");
-  if (Buffer.byteLength(text) > LIMITS.textBytes) invalid(`a comment may be at most ${LIMITS.textBytes} bytes as UTF-8`);
+  if (bytes(text) > LIMITS.textBytes) invalid(`a comment may be at most ${LIMITS.textBytes} bytes as UTF-8`);
   return text;
 }
 
@@ -137,7 +133,7 @@ function fullView(db: Database, ctx: Ctx, row: ThreadRow): ThreadView {
 }
 
 // Threads with their first comment only; `ctxOf` gives the viewer's context on each thread's artifact.
-function summaries(db: Database, rows: (ThreadRow & { count: number })[], ctxOf: (artifactId: string) => Ctx): ThreadView[] {
+function summaries(db: Database, rows: CountedThreadRow[], ctxOf: (artifactId: string) => Ctx): ThreadView[] {
   const firsts = firstComments(db, rows.map((r) => r.id));
   return rows.map((r) => {
     const ctx = ctxOf(r.artifact_id);
@@ -265,7 +261,9 @@ export function reply(db: Database, viewer: Viewer, artifactId: string, ref: str
   return fullView(db, ctx, threadById(db, artifactId, row.id)!);
 }
 
-// `resolved: true` records who (actor: an agent by its own name) and when; false clears both.
+// `resolved: true` records who (actor: an agent by its own name) and when; false clears both. A resolved
+// thread waits for no one: resolving ends the waiting, it cannot be set while resolved, and reopening
+// does not bring it back.
 export function changeThread(
   db: Database, viewer: Viewer, artifactId: string, ref: string, change: { resolved?: unknown; waiting?: unknown },
 ): ThreadView {
@@ -282,6 +280,7 @@ export function changeThread(
       next.resolvedBy = resolved ? actor(viewer) : null;
       next.resolvedAt = resolved ? now : null;
     }
+    if (next.resolvedAt !== null) next.waiting = false;
     saveThreadState(db, t.id, next);
     return t;
   }).immediate();

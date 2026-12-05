@@ -211,6 +211,27 @@ describe("changeThread", () => {
     expect(changeThread(db, carol, id, t.id, { resolved: false }).resolved).toBeNull();
   });
 
+  test("resolving a waiting thread ends its waiting, everywhere it is read; reopening does not bring it back", async () => {
+    const id = await make();
+    const t = start(id, bob, { then: "agent" });
+    expect(changeThread(db, bob, id, t.id, { resolved: true }).waiting).toBe(false);
+    expect(readThread(db, bob, id, t.id).waiting).toBe(false);
+    expect(listThreads(db, bob, id, "all").map((x) => x.waiting)).toEqual([false]);
+    expect(listThreads(db, bob, id, "resolved").map((x) => x.waiting)).toEqual([false]);
+    expect(listThreads(db, bob, id, "waiting")).toEqual([]);
+    expect(waitingThreads(db, bot)).toEqual([]);
+    expect(changeThread(db, bob, id, t.id, { resolved: false }).waiting).toBe(false);
+    expect(readThread(db, bob, id, t.id).waiting).toBe(false);
+  });
+
+  test("a resolved thread is not left waiting, whether asked in the same change or after", async () => {
+    const id = await make();
+    const t = start(id);
+    expect(changeThread(db, bob, id, t.id, { resolved: true, waiting: true }).waiting).toBe(false);
+    expect(changeThread(db, bob, id, t.id, { waiting: true }).waiting).toBe(false);
+    expect(listThreads(db, bob, id, "waiting")).toEqual([]);
+  });
+
   test("anything but a boolean is invalid, and so is no change at all", async () => {
     const id = await make();
     const t = start(id);
@@ -349,11 +370,11 @@ describe("ceilings", () => {
 describe("events", () => {
   test("each write emits one comments event for its artifact after it is stored; a removed thread is gone", async () => {
     const id = await make();
-    const seen: { artifact: string; e: ChangeEvent; stored: boolean }[] = [];
+    const seen: { artifact: string; e: ChangeEvent; stored: boolean; inTransaction: boolean }[] = [];
     const threadStored = (e: ChangeEvent) =>
       e.type === "comments" && db.query("SELECT 1 FROM comment_threads WHERE id = ?").get(e.thread) !== null;
     const off = onChange((artifact, e) => {
-      if (e.type === "comments") seen.push({ artifact, e, stored: threadStored(e) });
+      if (e.type === "comments") seen.push({ artifact, e, stored: threadStored(e), inTransaction: db.inTransaction });
     });
     try {
       const t = start(id);
@@ -364,8 +385,8 @@ describe("events", () => {
       readThread(db, bob, id, t.id);
       removeThread(db, bob, id, t.id);
       expect(seen).toEqual([
-        ...Array.from({ length: 4 }, () => ({ artifact: id, e: { type: "comments" as const, thread: t.id }, stored: true })),
-        { artifact: id, e: { type: "comments" as const, thread: t.id, gone: true as const }, stored: false },
+        ...Array.from({ length: 4 }, () => ({ artifact: id, e: { type: "comments" as const, thread: t.id }, stored: true, inTransaction: false })),
+        { artifact: id, e: { type: "comments" as const, thread: t.id, gone: true as const }, stored: false, inTransaction: false },
       ]);
       seen.length = 0;
       refused(() => start(id, bob, { text: "" }), "invalid");

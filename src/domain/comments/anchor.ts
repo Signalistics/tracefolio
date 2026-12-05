@@ -15,10 +15,11 @@ const ANCHOR_KEYS = new Set(["file", "path", "x", "y", "quote", "label"]);
 const QUOTE_KEYS = new Set(["exact", "prefix", "suffix"]);
 
 const encoder = new TextEncoder();
-const bytes = (s: string): number => encoder.encode(s).length;
+// How the comments domain measures stored text: bytes as UTF-8.
+export const bytes = (s: string): number => encoder.encode(s).length;
 const chars = (s: string): number => Array.from(s).length;
 
-function invalid(message: string): never {
+export function invalid(message: string): never {
   throw new CommentError("invalid", message);
 }
 
