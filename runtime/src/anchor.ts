@@ -6,45 +6,76 @@
 import { ANCHOR_LIMITS, bytes, firstChars, labelFor, type Anchor, type Quote } from "../../src/domain/comments/anchor";
 import { INDEX_FILE, PAGE_PREFIX, pageAddress } from "../../src/domain/paths";
 
-// What a person reads: no text inside these, and every run of HTML white space read as one space, so
-// a page whose markup is reflowed still matches.
+// What a person reads: no text inside UNREAD, every run of HTML white space read as one space, and
+// the edges of BREAKS (the HTML block-level elements, line breaks, table rows and cells, list items)
+// read as white space too, so a page whose markup is reflowed or minified still matches. A fixed list,
+// not layout: the reading must be the same in jsdom as in the page.
 const UNREAD = new Set(["script", "style", "noscript", "template"]);
-const SPACE_RUN = /[ \t\n\f\r]+/g;
-const isSpace = (char: string): boolean => char === " " || char === "\t" || char === "\n" || char === "\f" || char === "\r";
+const BREAKS = new Set([
+  "address", "article", "aside", "blockquote", "details", "dialog", "dd", "div", "dl", "dt", "fieldset", "figcaption",
+  "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "nav", "ol",
+  "p", "pre", "section", "table", "ul", "br", "tr", "td", "th",
+]);
+const SPACES = " \t\n\f\r";
+const SPACE_RUN = new RegExp(`[${SPACES}]+`, "g");
+const isSpace = (char: string): boolean => SPACES.includes(char);
 const readAs = (text: string): string => text.replace(SPACE_RUN, " ");
 
-// NodeFilter's values, written out: the runtime takes no global, and jsdom gives none outside a window.
-const SHOW_ELEMENT_AND_TEXT = 0x1 | 0x4;
-const FILTER_ACCEPT = 1;
-const FILTER_REJECT = 2;
-const FILTER_SKIP = 3;
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
+const breaks = (node: Node): boolean => node.nodeType === ELEMENT_NODE && BREAKS.has((node as Element).localName);
 
 // The document's text as read, and for each of its UTF-16 units the text node and offset it was read
-// from (a space standing for a run is read from the run's first character).
+// from. A space standing for a run is read from the run's first character; one standing for a block's
+// edge, from the character after it, so every unit, and so every range made from them, is in real text.
 type Reading = { text: string; nodes: Text[]; nodeAt: number[]; offsetAt: number[] };
 
-// One pass over the body's text nodes.
+// One pass over the body's nodes, in document order, with no recursion (markup may be very deep).
 function readingOf(doc: Document): Reading {
   const root = doc.body ?? doc.documentElement;
   const reading: Reading = { text: "", nodes: [], nodeAt: [], offsetAt: [] };
   if (root === null) return reading;
-  const walker = doc.createTreeWalker(root, SHOW_ELEMENT_AND_TEXT, (node) =>
-    node.nodeType === TEXT_NODE ? FILTER_ACCEPT : UNREAD.has((node as Element).localName) ? FILTER_REJECT : FILTER_SKIP);
   const out: string[] = [];
   let lastWasSpace = true; // so the text never starts with a space
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    const raw = node.nodeValue ?? "";
-    const k = reading.nodes.push(node as Text) - 1;
-    for (let i = 0; i < raw.length; i++) {
-      const space = isSpace(raw[i]!);
-      if (space && lastWasSpace) continue;
-      out.push(space ? " " : raw[i]!);
-      reading.nodeAt.push(k);
-      reading.offsetAt.push(i);
-      lastWasSpace = space;
+  let edge = false; // a block's edge passed since the last character read
+  const read = (char: string, k: number, offset: number): void => {
+    out.push(char);
+    reading.nodeAt.push(k);
+    reading.offsetAt.push(offset);
+    lastWasSpace = char === " ";
+  };
+  let node: Node | null = root.firstChild;
+  while (node !== null) {
+    let into = false;
+    if (node.nodeType === TEXT_NODE) {
+      const raw = node.nodeValue ?? "";
+      const k = reading.nodes.push(node as Text) - 1;
+      for (let i = 0; i < raw.length; i++) {
+        const space = isSpace(raw[i]!);
+        if (!space && edge && !lastWasSpace) read(" ", k, i);
+        if (!(space && lastWasSpace)) read(space ? " " : raw[i]!, k, i);
+        edge = false;
+      }
+    } else if (node.nodeType === ELEMENT_NODE && !UNREAD.has((node as Element).localName)) {
+      if (breaks(node)) edge = true;
+      into = node.firstChild !== null;
     }
+    if (into) {
+      node = node.firstChild;
+      continue;
+    }
+    // on to the next node in document order, passing the end of each element left
+    while (node !== root && node.nextSibling === null) {
+      node = node.parentNode!;
+      if (node !== root && breaks(node)) edge = true;
+    }
+    node = node === root ? null : node.nextSibling;
+  }
+  if (lastWasSpace && out.length > 0) {
+    // nor ends with one
+    out.pop();
+    reading.nodeAt.pop();
+    reading.offsetAt.pop();
   }
   reading.text = out.join("");
   return reading;

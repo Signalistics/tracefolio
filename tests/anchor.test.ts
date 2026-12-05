@@ -94,6 +94,16 @@ group("describe(element)", () => {
     expect(describe(one(doc, "div")).quote?.exact).toBe("shown too");
   });
 
+  test("the edges of block elements read as white space, with or without white space in the markup", () => {
+    for (const html of [`<ul><li>Apple</li><li>Pear</li></ul>`, `<ul>\n  <li>Apple</li>\n  <li>Pear</li>\n</ul>`]) {
+      expect(describe(one(page(html), "ul")).label).toBe("Apple Pear");
+    }
+    expect(describe(one(page(`<p>one<br>two</p>`), "p")).quote?.exact).toBe("one two");
+    expect(describe(one(page(`<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>`), "table")).quote?.exact).toBe("a b c");
+    // inline elements are no edge
+    expect(describe(one(page(`<p>bo<b>ld</b>er</p>`), "p")).quote?.exact).toBe("bolder");
+  });
+
   test("the label is the quote's first 60 characters", () => {
     const doc = page(`<p>${"abcdefghij".repeat(10)}</p>`);
     const anchor = describe(one(doc, "p"));
@@ -221,6 +231,27 @@ group("locate", () => {
     expect(locate(anchor, changed)?.element).toBe(one(changed, "p"));
   });
 
+  test("a quote across paragraphs matches the same page with its markup spaced or minified", () => {
+    const spaced = `<main>\n  <p>end of one</p>\n  <p>start of two</p>\n</main>`;
+    const minified = `<main><p>end of one</p><p>start of two</p></main>`;
+    for (const [from, to] of [[spaced, minified], [minified, spaced]] as const) {
+      const doc = page(from);
+      const range = doc.createRange();
+      range.setStart(one(doc, "p").firstChild!, 7);
+      range.setEnd(one(doc, "p:nth-of-type(2)").firstChild!, 5);
+      const anchor = anchorOf(describe(range));
+      expect(anchor.quote).toEqual({ exact: "one start", prefix: "end of ", suffix: " of two" });
+      const other = page(to);
+      const found = locate(anchor, other);
+      expect(found?.element).toBe(one(other, "main"));
+      // the range starts and ends in the paragraphs' own text
+      expect(found?.range?.startContainer).toBe(one(other, "p").firstChild!);
+      expect(found?.range?.startOffset).toBe(7);
+      expect(found?.range?.endContainer).toBe(one(other, "p:nth-of-type(2)").firstChild!);
+      expect(found?.range?.endOffset).toBe(5);
+    }
+  });
+
   test("with the element's words changed and the quote nowhere, null", () => {
     const anchor = anchorOf(describe(one(page(`<p>old words</p>`), "p")));
     const changed = page(`<p>new words</p>`);
@@ -242,6 +273,13 @@ group("locate", () => {
     // with no context to tell them apart, the first in document order
     const bare = locate({ file: "index.html", quote: { exact: "hello there", prefix: "", suffix: "" }, label: "" }, doc);
     expect(bare?.element).toBe(one(doc, "p:nth-of-type(1)"));
+  });
+
+  test("a one-character quote is chosen among several by its prefix and suffix", () => {
+    const doc = page(`<span>1:</span><b>x</b> <span>2:</span><b>x</b> <span>3:</span><b>x</b>`);
+    const found = locate(checkedAnchor({ quote: { exact: "x", prefix: "2:", suffix: " 3:" } }), doc);
+    expect(found?.element).toBe(one(doc, "b:nth-of-type(2)"));
+    expect(found?.range?.toString()).toBe("x");
   });
 
   test("a quote alone (an agent's) finds the text and gives a range", () => {
