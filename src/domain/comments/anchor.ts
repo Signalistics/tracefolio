@@ -65,19 +65,20 @@ function checkedQuote(raw: unknown): Quote | undefined {
   };
 }
 
-// The name of a quote's spot when none was sent: the start of the quote, up to `labelChars` characters
-// (code points, so a pair of UTF-16 units is never cut), and shorter only where those would pass
-// `labelBytes`, so a label made here is one that checkedAnchor would accept if sent.
+// The first `max` characters of `text` (code points, so a pair of UTF-16 units is never cut), or all
+// of it when it has no more.
+export function firstChars(text: string, max: number): string {
+  let i = 0;
+  for (let n = 0; n < max && i < text.length; n++) i += text.codePointAt(i)! > 0xffff ? 2 : 1;
+  return text.slice(0, i);
+}
+
+// The name of a quote's spot when none was sent: the start of the quote, up to `labelChars` characters,
+// and shorter only where those would pass `labelBytes`, so a label made here is one that checkedAnchor
+// would accept if sent.
 export function labelFor(exact: string): string {
-  let label = "";
-  let used = 0;
-  let count = 0;
-  for (const char of exact) {
-    used += bytes(char);
-    if (count === ANCHOR_LIMITS.labelChars || used > ANCHOR_LIMITS.labelBytes) break;
-    label += char;
-    count++;
-  }
+  let label = firstChars(exact, ANCHOR_LIMITS.labelChars);
+  while (bytes(label) > ANCHOR_LIMITS.labelBytes) label = firstChars(label, chars(label) - 1);
   return label;
 }
 
