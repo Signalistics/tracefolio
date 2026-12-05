@@ -57,6 +57,9 @@ export function checkedText(raw: unknown): string {
 
 // ---- who is asking ----
 
+// Whether a viewer at `level` may see the artifact's comments at all; below it they do not exist for them.
+export const mayReadComments = (level: Level | null): boolean => atLeast(level, ACTION_LEVELS["comments.read"]);
+
 // `me` is the acting person (an agent's person), who counts as a thread's starter or a comment's author.
 type Ctx = { viewer: Viewer; me: string; moderator: boolean };
 type Need = "comments.read" | "comments.write";
@@ -73,7 +76,7 @@ const contextIfAllowed = (db: Database, viewer: Viewer, artifactId: string, need
 // Below comments.read the artifact does not exist for the viewer, whatever they asked to do.
 function contextFor(db: Database, viewer: Viewer, artifactId: string, need: Need): Ctx {
   const level = levelFor(db, viewer, artifactId);
-  if (!atLeast(level, ACTION_LEVELS["comments.read"])) throw new CommentError("not_found", NO_SUCH_ARTIFACT);
+  if (!mayReadComments(level)) throw new CommentError("not_found", NO_SUCH_ARTIFACT);
   const ctx = contextAt(viewer, level, need);
   if (ctx === null) throw new CommentError("forbidden", `this needs ${ACTION_LEVELS[need]} access`);
   return ctx;

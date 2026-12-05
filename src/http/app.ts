@@ -1,5 +1,5 @@
 // HTTP routing for the app port: the JSON API, the built-in sign-in and welcome links, the account,
-// people, models and update routes, plus the gallery, viewer, account, models, people, sign-in and
+// people, models, comments and update routes, plus the gallery, viewer, account, models, people, sign-in and
 // welcome pages (http/ui.ts). Each route parses the request, asks the domain modules, and writes the
 // answer; the rules (levels, limits, conflicts, scopes) live in the domain.
 import type { Database } from "bun:sqlite";
@@ -19,6 +19,9 @@ import {
 import {
   assetScopeFor, assetUrl, deleteAsset, filenameFromPage, listAssets, onlyUploader, uploadAsset, uploaderOf, type AssetRow, type AssetScope,
 } from "../domain/assets";
+import {
+  changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads, type ThreadFilter,
+} from "../domain/comments";
 import { checkDownload } from "../domain/downloads";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
@@ -623,6 +626,57 @@ export function appHandler(
     throw notFound();
   };
 
+  // ---- comments: an artifact's threads (`ref` is a thread's id or number), and those waiting for an agent ----
+
+  // The domain finds the viewer's level on every call and answers not_found below comment, so no
+  // level is asked here: a second check could only answer differently.
+  const comments = (req: Request, url: URL, id: string, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    if (rest === "") {
+      return byMethod(req, {
+        // The domain checks `show`, after the viewer's level, so an outsider's bad value is still a 404.
+        GET: () => json({ threads: listThreads(db, viewer, id, (url.searchParams.get("show") ?? "open") as ThreadFilter) }),
+        POST: async () => {
+          const usage = 'send {"text": "...", "anchor"?: {...}, "version": n, "then"?: "agent"}';
+          const { text, anchor, version, then } = await readFields(req, ["text", "anchor", "version", "then"], usage);
+          return json({ thread: startThread(db, viewer, id, { text, anchor, version, then }) }, 201);
+        },
+      });
+    }
+    const [, ref, commentId] = /^\/([^/]+)(?:\/replies(?:\/([^/]+))?)?$/.exec(rest) ?? [];
+    if (ref === undefined) throw notFound();
+    if (rest === `/${ref}`) {
+      return byMethod(req, {
+        GET: () => json({ thread: readThread(db, viewer, id, ref) }),
+        PATCH: async () => {
+          const { resolved, waiting } = await readFields(req, ["resolved", "waiting"], 'send {"resolved"?: true | false, "waiting"?: true | false}');
+          return json({ thread: changeThread(db, viewer, id, ref, { resolved, waiting }) });
+        },
+        DELETE: () => {
+          removeThread(db, viewer, id, ref);
+          return json({ deleted: true });
+        },
+      });
+    }
+    if (commentId === undefined) {
+      return byMethod(req, {
+        POST: async () => {
+          const { text, then } = await readFields(req, ["text", "then"], 'send {"text": "...", "then"?: "agent"}');
+          return json({ thread: reply(db, viewer, id, ref, { text, then }) }, 201);
+        },
+      });
+    }
+    return byMethod(req, { DELETE: () => json({ thread: removeComment(db, viewer, id, ref, commentId) }) });
+  };
+
+  const waiting = (viewer: Viewer): Response =>
+    json({
+      items: waitingThreads(db, viewer).map(({ artifact, thread }) => ({ artifact: { ...artifact, url: `${cfg.publicAppOrigin}/a/${artifact.id}` }, thread })),
+    });
+
+  // The open count where the domain gave one (the viewer may read comments there), no key otherwise.
+  const openCommentsOf = (counts: Map<string, number>, id: string): { openComments?: number } =>
+    counts.has(id) ? { openComments: counts.get(id)! } : {};
+
   const create = async (req: Request, viewer: Viewer): Promise<Response> => {
     const upload = await readUpload(req, false);
     if (upload.page === undefined) throw badRequest("a new artifact needs a `page` part");
@@ -654,12 +708,13 @@ export function appHandler(
       cursor: url.searchParams.get("cursor") ?? undefined,
     });
     const thumbs = currentThumbs(db, items.map((a) => a.id));
+    const counts = openCounts(db, viewer, items.map((a) => a.id));
     const thumbnail = (id: string) => {
       const n = thumbs.get(id);
       return n === undefined ? null : `/api/artifacts/${id}/thumbnail/${n}`;
     };
     return json({
-      items: items.map((a) => ({ ...a, url: `${cfg.publicAppOrigin}/a/${a.id}`, thumbnail: thumbnail(a.id) })),
+      items: items.map((a) => ({ ...a, url: `${cfg.publicAppOrigin}/a/${a.id}`, thumbnail: thumbnail(a.id), ...openCommentsOf(counts, a.id) })),
       next,
       thumbnails: thumbnails.available(),
     });
@@ -677,6 +732,7 @@ export function appHandler(
       capabilities: version.capabilities,
       level,
       pinned: isPinned(db, actingUser(viewer), id),
+      ...openCommentsOf(openCounts(db, viewer, [id]), id),
       ...(level === "owner" ? { grants: listGrants(db, id), grantLevels: GRANT_LEVELS } : {}),
     });
   };
@@ -933,6 +989,7 @@ export function appHandler(
     if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
     if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, server, path.slice("/api/updates".length), viewer);
     if (path === "/api/models" || path.startsWith("/api/models/")) return models(req, path.slice("/api/models".length), viewer);
+    if (path === "/api/comments/waiting") return byMethod(req, { GET: () => waiting(viewer) });
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
     }
@@ -952,6 +1009,7 @@ export function appHandler(
         },
       });
     }
+    if (rest === "comments" || rest.startsWith("comments/")) return comments(req, url, id, rest.slice("comments".length), viewer);
     if (rest.startsWith("files/")) {
       const filePath = rest.slice("files/".length);
       return byMethod(req, { GET: () => file(req, url, id, filePath, viewer) });

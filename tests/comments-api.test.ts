@@ -1,0 +1,165 @@
+// The comments routes over HTTP against a real server: each route's status and shape, the 404 that a
+// viewer below comment gets on every one of them (the body of an unknown artifact), an agent token's
+// thread, the cross-site refusal, the open count on the artifact and the gallery list, and the waiting
+// list's links. The rules themselves are pinned in comments.test.ts.
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { createAgentToken } from "../src/domain/tokens";
+import { GATEWAY, publish, start, stop, type Running } from "./support/servers";
+
+setDefaultTimeout(30_000);
+
+const as = (name: string) => ({ ...GATEWAY, "Remote-User": name });
+const bob = as("bob"); // the owner
+const alice = as("alice"); // view
+const nobody = as("nobody"); // no access
+
+let r: Running;
+let bot: Record<string, string>;
+beforeAll(async () => {
+  r = await start();
+  bot = { Authorization: `Bearer ${createAgentToken(r.srv.db, "bot", "bob")}` };
+});
+afterAll(async () => {
+  await stop(r);
+});
+
+function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Response> {
+  return fetch(`${r.app}${path}`, {
+    method,
+    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function okJson(res: Response, status = 200): Promise<any> {
+  const text = await res.text();
+  expect(res.status, text).toBe(status);
+  return JSON.parse(text);
+}
+
+// An artifact of bob's that alice may only view.
+async function make(): Promise<string> {
+  const id = await publish(r, "<title>Notes</title><p>x</p>");
+  await okJson(await call("PUT", `/api/artifacts/${id}/grants`, bob, { grants: [{ principal: "user:alice", level: "view" }] }));
+  return id;
+}
+
+const startOn = async (id: string, headers: Record<string, string> = bob, body: Record<string, unknown> = {}) =>
+  (await okJson(await call("POST", `/api/artifacts/${id}/comments`, headers, { text: "hello", version: 1, ...body }), 201)).thread;
+
+describe("the routes", () => {
+  test("start, list, read, reply, resolve, delete a reply and the thread, each with its status and shape", async () => {
+    const id = await make();
+    const anchor = { path: "p", label: "the paragraph" };
+    const thread = await startOn(id, bob, { anchor });
+    expect(thread).toMatchObject({ n: 1, version: 1, anchor: { file: "index.html", path: "p", label: "the paragraph" }, waiting: false, count: 1 });
+    expect(thread.comments[0]).toMatchObject({ text: "hello", author: { kind: "person", name: "bob" } });
+
+    const listed = await okJson(await call("GET", `/api/artifacts/${id}/comments`, bob));
+    expect(listed.threads.map((t: { id: string }) => t.id)).toEqual([thread.id]);
+
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments/1`, bob))).thread.id).toBe(thread.id);
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments/${thread.id}`, bob))).thread.n).toBe(1);
+
+    const replied = (await okJson(await call("POST", `/api/artifacts/${id}/comments/1/replies`, bob, { text: "more", then: "agent" }), 201)).thread;
+    expect(replied.comments.map((c: { text: string }) => c.text)).toEqual(["hello", "more"]);
+    expect(replied.waiting).toBe(true);
+
+    const resolved = (await okJson(await call("PATCH", `/api/artifacts/${id}/comments/1`, bob, { resolved: true }))).thread;
+    expect(resolved.resolved.by).toBe("bob");
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments`, bob))).threads).toEqual([]);
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=resolved`, bob))).threads).toHaveLength(1);
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob))).threads).toHaveLength(1);
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=waiting`, bob))).threads).toEqual([]);
+
+    const replyId = replied.comments[1].id;
+    const trimmed = (await okJson(await call("DELETE", `/api/artifacts/${id}/comments/1/replies/${replyId}`, bob))).thread;
+    expect(trimmed.comments.map((c: { text: string }) => c.text)).toEqual(["hello"]);
+
+    expect(await okJson(await call("DELETE", `/api/artifacts/${id}/comments/1`, bob))).toEqual({ deleted: true });
+    expect((await call("GET", `/api/artifacts/${id}/comments/1`, bob)).status).toBe(404);
+  });
+
+  test("show=nope is 400, and a domain refusal keeps its status", async () => {
+    const id = await make();
+    expect((await call("GET", `/api/artifacts/${id}/comments?show=nope`, bob)).status).toBe(400);
+    const empty = await call("POST", `/api/artifacts/${id}/comments`, bob, { text: " ", version: 1 });
+    expect(((await okJson(empty, 400)) as { error: { code: string } }).error.code).toBe("invalid");
+  });
+
+  test("at view and with no access every comments route answers 404 with the body of an unknown artifact", async () => {
+    const id = await make();
+    const t = await startOn(id);
+    const replyId = (await okJson(await call("POST", `/api/artifacts/${id}/comments/1/replies`, bob, { text: "r" }), 201)).thread.comments[1].id;
+    const routes = (artifact: string): [string, string, unknown?][] => [
+      ["GET", `/api/artifacts/${artifact}/comments`],
+      ["GET", `/api/artifacts/${artifact}/comments?show=nope`],
+      ["POST", `/api/artifacts/${artifact}/comments`, { text: "hi", version: 1 }],
+      ["GET", `/api/artifacts/${artifact}/comments/${t.id}`],
+      ["PATCH", `/api/artifacts/${artifact}/comments/1`, { resolved: true }],
+      ["DELETE", `/api/artifacts/${artifact}/comments/1`],
+      ["POST", `/api/artifacts/${artifact}/comments/1/replies`, { text: "hi" }],
+      ["DELETE", `/api/artifacts/${artifact}/comments/1/replies/${replyId}`],
+    ];
+    const answer = async (headers: Record<string, string>, [method, path, body]: [string, string, unknown?]) => {
+      const res = await call(method, path, headers, body);
+      return { status: res.status, body: await res.text() };
+    };
+    const [known, unknownRoutes] = [routes(id), routes("no-such-artifact")];
+    for (let i = 0; i < known.length; i++) {
+      const unknown = await answer(bob, unknownRoutes[i]!);
+      expect(unknown.status).toBe(404);
+      for (const who of [alice, nobody]) expect(await answer(who, known[i]!)).toEqual(unknown);
+    }
+    // Nothing they sent was stored.
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob))).threads[0].count).toBe(2);
+  });
+
+  test("an agent token starts a thread, replies as the agent and resolves", async () => {
+    const id = await make();
+    const t = await startOn(id, bot, { then: "agent" });
+    expect(t.comments[0].author).toMatchObject({ kind: "agent", name: "bot", for: "bob" });
+    const replied = (await okJson(await call("POST", `/api/artifacts/${id}/comments/${t.n}/replies`, bot, { text: "done" }), 201)).thread;
+    expect(replied.comments[1].author).toMatchObject({ kind: "agent", name: "bot", for: "bob" });
+    expect(replied.waiting).toBe(false);
+    const resolved = (await okJson(await call("PATCH", `/api/artifacts/${id}/comments/${t.n}`, bot, { resolved: true }))).thread;
+    expect(resolved.resolved.by).toBe("agent:bot");
+  });
+
+  test("a write from another site is refused as other writes are, and nothing is stored", async () => {
+    const id = await make();
+    const res = await call("POST", `/api/artifacts/${id}/comments`, { ...bob, Origin: "https://evil.example" }, { text: "hi", version: 1 });
+    expect(((await okJson(res, 403)) as { error: { code: string } }).error.code).toBe("cross_site");
+    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob))).threads).toEqual([]);
+  });
+});
+
+describe("the open count", () => {
+  test("is on the artifact and the list for a commenter, and absent for a viewer at view", async () => {
+    const id = await make();
+    await startOn(id);
+    await startOn(id);
+    const third = await startOn(id);
+    await okJson(await call("PATCH", `/api/artifacts/${id}/comments/${third.n}`, bob, { resolved: true }));
+
+    expect((await okJson(await call("GET", `/api/artifacts/${id}`, bob))).openComments).toBe(2);
+    const mine = (await okJson(await call("GET", "/api/artifacts?scope=mine", bob))).items.find((a: { id: string }) => a.id === id);
+    expect(mine.openComments).toBe(2);
+
+    expect("openComments" in (await okJson(await call("GET", `/api/artifacts/${id}`, alice)))).toBe(false);
+    const shared = (await okJson(await call("GET", "/api/artifacts?scope=shared", alice))).items.find((a: { id: string }) => a.id === id);
+    expect(shared).toBeDefined();
+    expect("openComments" in shared).toBe(false);
+  });
+});
+
+describe("the waiting list", () => {
+  test("gives each waiting thread with its artifact's id, title and url", async () => {
+    const id = await make();
+    const t = await startOn(id, bob, { then: "agent" });
+    const { items } = await okJson(await call("GET", "/api/comments/waiting", bot));
+    const item = items.find((i: { thread: { id: string } }) => i.thread.id === t.id);
+    expect(item.artifact).toEqual({ id, title: "Notes", url: `${r.cfg.publicAppOrigin}/a/${id}` });
+    expect(item.thread.comments).toHaveLength(1);
+  });
+});
