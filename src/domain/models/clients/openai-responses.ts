@@ -48,9 +48,10 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
     const answer = (await readJson(res)) as Answer;
     const text = textOf(answer);
     const incomplete = answer.status === "incomplete";
-    if (incomplete && !hitTokenLimit(answer.incomplete_details)) throw leftIncomplete(answer.incomplete_details, answer);
+    const tokenLimit = incomplete && hitTokenLimit(answer.incomplete_details);
+    if (incomplete && !tokenLimit) throw leftIncomplete(answer.incomplete_details, answer);
     yield text;
-    return incomplete ? "length" : "stop";
+    return tokenLimit ? "length" : "stop";
   }
   let finished = false;
   let finish: Finish = "stop";

@@ -148,8 +148,11 @@ async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: strin
         step = await sending.next();
       }
       return { text: whole, finish: step.value };
-    } finally {
-      await sending.return("stop"); // as `for await` does on leaving early: the client closes what it holds; the value is unused
+    } catch (err) {
+      // As `for await` does on leaving by a throw: the client closes what it holds (the value is unused), and
+      // the error that ended the loop stands over one from closing. After a normal end there is nothing to close.
+      await sending.return("stop").catch(() => {});
+      throw err;
     }
   });
   return { text, provider: provider.name, model: choice.model, level: choice.level, finish };

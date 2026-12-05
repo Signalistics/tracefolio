@@ -85,7 +85,12 @@ const responsesIncomplete = (reason: string) => ({
 const LENGTH_ENDS: Record<string, string[]> = {
   "/chat/completions": [event({ choices: [{ delta: {}, finish_reason: "length" }] }), "data: [DONE]\n\n"],
   "/responses": [event({ type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }, "response.incomplete")],
-  "/v1/messages": [event({ type: "message_delta", delta: { stop_reason: "max_tokens" } }, "message_delta"), event({ type: "message_stop" }, "message_stop")],
+  // The usage-only message_delta after the one with the stop_reason must not undo it.
+  "/v1/messages": [
+    event({ type: "message_delta", delta: { stop_reason: "max_tokens" } }, "message_delta"),
+    event({ type: "message_delta", usage: { output_tokens: 3 } }, "message_delta"),
+    event({ type: "message_stop" }, "message_stop"),
+  ],
 };
 const LENGTH_ANSWERS: Record<string, unknown> = {
   "/chat/completions": { choices: [{ message: { role: "assistant", content: "Hel", reasoning_content: THINKING }, finish_reason: "length" }] },

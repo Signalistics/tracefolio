@@ -135,7 +135,7 @@ describe("asking each API style", () => {
 });
 
 describe("a Responses answer left incomplete for a reason other than the token limit", () => {
-  test("is the provider's failure whether streamed or not, and its text is not passed on", async () => {
+  test("is the provider's failure, streamed or not", async () => {
     fake.setMode("fails-midway");
     for (const streamed of [true, false]) {
       const err = await refused(ask(db, cfg, "alice", { choice: choice("openai-responses"), messages: hello, ...(streamed ? { onText: () => {} } : {}) }), "provider_error");
@@ -568,6 +568,32 @@ describe("cancelling", () => {
   test("an error thrown by onText comes back as it is", async () => {
     const mine = new Error("the reader went away");
     const err = await ask(db, cfg, "alice", { choice: choice("anthropic"), messages: hello, onText: () => { throw mine; } }).then(() => null, (e: unknown) => e);
+    expect(err).toBe(mine);
+  });
+
+  // Leaving the stream early closes what the client reads from; here that refuses to close. It must not
+  // replace the error that made ask leave. A body of our own, not a ReadableStream: Bun does not hand a
+  // stream's refusal to cancel back to the one closing it.
+  test("an error thrown by onText comes back as it is when closing the stream fails too", async () => {
+    const mine = new Error("the reader went away");
+    const piece = new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hel" } }] })}\n\n`);
+    const refusing = async () => ({
+      ok: true,
+      headers: new Headers({ "content-type": "text/event-stream" }),
+      body: {
+        [Symbol.asyncIterator]() {
+          let sent = false; // one piece, then the end: nothing here sends without waiting
+          return {
+            next: async () => (sent ? { done: true, value: undefined } : ((sent = true), { done: false, value: piece })),
+            return: async () => {
+              throw new Error("closing refused");
+            },
+          };
+        },
+      },
+    }) as unknown as Response;
+    const stuck = Object.assign(refusing, { preconnect: fetch.preconnect }) as typeof fetch;
+    const err = await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello, onText: () => { throw mine; } }, stuck).then(() => null, (e: unknown) => e);
     expect(err).toBe(mine);
   });
 });

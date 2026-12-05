@@ -58,7 +58,7 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
     if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event.error ?? event)}`);
     const delta = event?.delta;
     if (event?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string" && delta.text !== "") yield delta.text;
-    if (event?.type === "message_delta") finish = finishOf(delta?.stop_reason);
+    if (event?.type === "message_delta" && typeof delta?.stop_reason === "string") finish = finishOf(delta.stop_reason); // a later one with only usage leaves it
     if (event?.type === "message_stop") finished = true;
   }
   if (!finished) throw cutOff();
