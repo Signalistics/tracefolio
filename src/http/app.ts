@@ -327,6 +327,8 @@ export function appHandler(
   const ui = uiPages(cfg);
   const builtin = cfg.auth === "builtin";
   const throttle = createThrottle(); // this server's own sign-in limits
+  // An artifact's link in the app, as every answer that names one gives it.
+  const artifactUrl = (id: string): string => `${cfg.publicAppOrigin}/a/${id}`;
 
   // Hands the browser its new session; the one it had (if any) ends.
   const startedSession = (req: Request, cookie: string): Response => {
@@ -670,7 +672,7 @@ export function appHandler(
 
   const waiting = (viewer: Viewer): Response =>
     json({
-      items: waitingThreads(db, viewer).map(({ artifact, thread }) => ({ artifact: { ...artifact, url: `${cfg.publicAppOrigin}/a/${artifact.id}` }, thread })),
+      items: waitingThreads(db, viewer).map(({ artifact, thread }) => ({ artifact: { ...artifact, url: artifactUrl(artifact.id) }, thread })),
     });
 
   // The open count where the domain gave one (the viewer may read comments there), no key otherwise.
@@ -684,7 +686,7 @@ export function appHandler(
       owner: actingUser(viewer), author: actor(viewer), page: upload.page, files: upload.files, type: upload.type, ...upload.details,
     });
     thumbnails.wake();
-    return json({ id, version, url: `${cfg.publicAppOrigin}/a/${id}` }, 201);
+    return json({ id, version, url: artifactUrl(id) }, 201);
   };
 
   const importZip = async (req: Request, viewer: Viewer): Promise<Response> => {
@@ -694,7 +696,7 @@ export function appHandler(
     requireBoundedBody(req);
     const { id } = await importBundle(db, cfg, actingUser(viewer), actor(viewer), await req.bytes());
     thumbnails.wake();
-    return json({ id, version: 1, url: `${cfg.publicAppOrigin}/a/${id}` }, 201);
+    return json({ id, version: 1, url: artifactUrl(id) }, 201);
   };
 
   const list = (url: URL, viewer: Viewer): Response => {
@@ -714,7 +716,7 @@ export function appHandler(
       return n === undefined ? null : `/api/artifacts/${id}/thumbnail/${n}`;
     };
     return json({
-      items: items.map((a) => ({ ...a, url: `${cfg.publicAppOrigin}/a/${a.id}`, thumbnail: thumbnail(a.id), ...openCommentsOf(counts, a.id) })),
+      items: items.map((a) => ({ ...a, url: artifactUrl(a.id), thumbnail: thumbnail(a.id), ...openCommentsOf(counts, a.id) })),
       next,
       thumbnails: thumbnails.available(),
     });
@@ -746,7 +748,7 @@ export function appHandler(
       remove: upload.remove, ifMatch: upload.ifMatch, strict: upload.strict, ...upload.details,
     });
     thumbnails.wake();
-    return json({ ...result, url: `${cfg.publicAppOrigin}/a/${id}` });
+    return json({ ...result, url: artifactUrl(id) });
   };
 
   const restore = (id: string, viewer: Viewer): Response => {
