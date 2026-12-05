@@ -8,7 +8,8 @@ import type { Database } from "bun:sqlite";
 import type { Config } from "../../config";
 import { ACTION_LEVELS, atLeast, levelFor } from "../access";
 import { getArtifact, getVersion } from "../artifacts";
-import { emitChange, onChange } from "../changes";
+import { isDisabled } from "../accounts";
+import { emitChange, onChange, onPersonChange } from "../changes";
 import { withCurrentGroups, type Viewer } from "../identity";
 import { newId } from "../ids";
 import { ask } from "../models/ask";
@@ -178,9 +179,17 @@ async function run(job: Job, fetchImpl: typeof fetch): Promise<void> {
   }
 }
 
-// Starts the job for a running answer, unawaited. A change of who may see the artifact asks the asker's
-// level again (the answer stops below comment); a change to the thread ends the job without a word if
-// the answer went with it.
+// Whether the person who asked may still have the answer: their account is not disabled, and their
+// level on the artifact, with the groups that hold now, is still comment or more.
+function askerMayStill(job: Job): boolean {
+  const { db, cfg, viewer, artifactId } = job;
+  if (isDisabled(db, viewer.name)) return false;
+  return atLeast(levelFor(db, withCurrentGroups(viewer, cfg, db), artifactId), ACTION_LEVELS["comments.write"]);
+}
+
+// Starts the job for a running answer, unawaited. The asker losing comment by any route (a change of
+// who may see the artifact, their groups changing, their account disabled) stops the answer; a change
+// to the thread ends the job without a word if the answer went with it.
 function startJob(
   db: Database, cfg: AnswerConfig, viewer: Viewer, artifactId: string, threadId: string, commentId: string, version: number, fetchImpl: typeof fetch,
 ): void {
@@ -188,14 +197,22 @@ function startJob(
     db, cfg, viewer, artifactId, threadId, commentId, version, controller: new AbortController(), text: "", bytes: 0, sent: 0, sentAt: 0,
     timer: null, ended: false, unsubscribe: () => {}, settled: Promise.resolve(),
   };
-  job.unsubscribe = onChange((changed, e) => {
+  const stopUnlessAllowed = () => {
+    if (!askerMayStill(job)) end(job, { state: "stopped", error: null });
+  };
+  const unsubscribeArtifact = onChange((changed, e) => {
     if (changed !== artifactId || job.ended) return;
-    if (e.type === "access" && !atLeast(levelFor(db, withCurrentGroups(viewer, cfg, db), artifactId), ACTION_LEVELS["comments.write"])) {
-      end(job, { state: "stopped", error: null });
-    } else if (e.type === "comments" && e.thread === threadId && !answerExists(db, commentId)) {
-      end(job, "gone");
-    }
+    if (e.type === "access") stopUnlessAllowed();
+    else if (e.type === "comments" && e.thread === threadId && !answerExists(db, commentId)) end(job, "gone");
   });
+  const unsubscribePerson = onPersonChange((e) => {
+    if (job.ended || e.type === "session-ended" || e.name !== viewer.name) return;
+    stopUnlessAllowed(); // groups-changed or disabled, for the asker
+  });
+  job.unsubscribe = () => {
+    unsubscribeArtifact();
+    unsubscribePerson();
+  };
   running.add(job);
   job.settled = run(job, fetchImpl)
     .catch((err) => console.error("model answer failed:", err))

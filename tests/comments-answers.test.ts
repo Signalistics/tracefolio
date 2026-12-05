@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config";
 import { setGrants, type Grant } from "../src/domain/access";
+import { createAccount, updateAccount } from "../src/domain/accounts";
 import { createArtifact, publishVersion, trashArtifact } from "../src/domain/artifacts";
 import { onChange, type ChangeEvent } from "../src/domain/changes";
 import { CommentError, type CommentErrorCode } from "../src/domain/comments/errors";
@@ -78,8 +79,9 @@ async function make(): Promise<string> {
   return id;
 }
 
-// Polls until `ok` holds; a test that waits on something that never comes fails instead of hanging.
-async function until(ok: () => boolean, what: string, ms = 5000): Promise<void> {
+// Polls until `ok` holds; a test that waits on something that never comes fails by name, within the
+// test's own time limit (5 s), so its body never runs on into the next test.
+async function until(ok: () => boolean, what: string, ms = 3000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
@@ -459,6 +461,23 @@ describe("an answer whose place goes mid-answer", () => {
 
   test("the artifact trashed: stopped", async () => {
     const { t } = await goes((id) => trashArtifact(db, id));
+    expect(row(t.comments[1]!.id)).toMatchObject({ state: "stopped", text: "Hel" });
+  });
+
+  test("the asker's group, which gave them comment, taken away: stopped", async () => {
+    createAccount(db, { name: "bob", role: "member" });
+    updateAccount(db, "bob", { groups: ["team"] });
+    const shares = SHARES.map((g) => (g.principal === "user:bob" ? { ...g, principal: "group:team" } : g));
+    const { t } = await goes((id) => {
+      setGrants(db, id, shares, () => true);
+      updateAccount(db, "bob", { groups: [] });
+    });
+    expect(row(t.comments[1]!.id)).toMatchObject({ state: "stopped", text: "Hel" });
+  });
+
+  test("the asker's account disabled: stopped", async () => {
+    createAccount(db, { name: "bob", role: "member" });
+    const { t } = await goes(() => updateAccount(db, "bob", { disabled: true }));
     expect(row(t.comments[1]!.id)).toMatchObject({ state: "stopped", text: "Hel" });
   });
 
