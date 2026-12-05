@@ -1,6 +1,8 @@
 // Export: the one queue every format waits in. Memory is what an export costs, so at most two are
 // being built at once. A slot is held until the finished file is on disk (see spool.ts), so a slow or
 // stalled client costs neither a slot nor memory.
+import { ClientGoneError } from "../domain/clientgone";
+
 const MAX_EXPORTS = 2;
 export const MAX_QUEUED_EXPORTS = 16;
 
@@ -10,15 +12,6 @@ export class ExportBusyError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ExportBusyError";
-  }
-}
-
-// The client hung up before its export was built, so there is nobody to build it for.
-export class ClientGoneError extends Error {
-  readonly code = "client_gone";
-  constructor() {
-    super("the client hung up");
-    this.name = "ClientGoneError";
   }
 }
 

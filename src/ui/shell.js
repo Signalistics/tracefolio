@@ -7,6 +7,7 @@ import { SESSION_EXPIRED, api, apiResponse, signInAgainLink, whenSignedOut } fro
 import { DECLINE_COOLDOWN_MS, startBridge } from "./bridge.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
+import { mountPicker } from "./picker.js";
 
 // A view link is renewed a minute before it expires, or halfway through a lifetime shorter than
 // two minutes, and never more often than twice a second.
@@ -625,3 +626,5 @@ async function start() {
 }
 
 start();
+// The model picker in the bar, shown when there is a model to pick (picker.js).
+mountPicker($("folio-picker"));

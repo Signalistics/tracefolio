@@ -10,7 +10,7 @@ import { createAccount, isAdmin, updateAccount } from "../src/domain/accounts";
 import type { Viewer } from "../src/domain/identity";
 import { openDb } from "../src/store/db";
 
-const base = { FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_ID_SECRET: "i".repeat(32) };
+const base = { FOLIO_TOKEN_SECRET: "s".repeat(32), FOLIO_ID_SECRET: "i".repeat(32), FOLIO_MODEL_SECRET: "m".repeat(32) };
 const gateway = { ...base, FOLIO_AUTH: "gateway", FOLIO_GATEWAY_KEY: "k" };
 const user = (name: string): Viewer => ({ kind: "user", name, groups: [] });
 const agentFor = (actsFor: string): Viewer => ({ kind: "agent", name: "bot", actsFor });

@@ -111,6 +111,7 @@ describe("backup.sh", () => {
     writeFileSync(join(data, "import", "map.json"), "{}");
     writeFileSync(join(data, "token-secret"), "t".repeat(64), { mode: 0o600 });
     writeFileSync(join(data, "id-secret"), "i".repeat(64), { mode: 0o600 });
+    writeFileSync(join(data, "model-secrets.key"), "m".repeat(64), { mode: 0o600 });
     const db = new Database(join(data, "folio.db"), { create: true });
     db.run("PRAGMA journal_mode = WAL");
     db.run("CREATE TABLE t (n INTEGER)");
@@ -119,7 +120,7 @@ describe("backup.sh", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  test("copies the database, the files and both secrets, privately", () => {
+  test("copies the database, the files and the secrets, privately", () => {
     const res = backup(data, dest);
     expect(res.err).toBe("");
     expect(res.code).toBe(0);
@@ -130,9 +131,11 @@ describe("backup.sh", () => {
     expect(readFileSync(join(dest, "import", "map.json"), "utf8")).toBe("{}");
     expect(readFileSync(join(dest, "token-secret"), "utf8")).toBe("t".repeat(64));
     expect(readFileSync(join(dest, "id-secret"), "utf8")).toBe("i".repeat(64));
+    expect(readFileSync(join(dest, "model-secrets.key"), "utf8")).toBe("m".repeat(64));
     expect(mode(dest)).toBe(0o700);
     expect(mode(join(dest, "token-secret"))).toBe(0o600);
     expect(mode(join(dest, "id-secret"))).toBe(0o600);
+    expect(mode(join(dest, "model-secrets.key"))).toBe(0o600);
     expect(readdirSync(join(dest, "daily")).filter((f) => /^folio-\d{4}-\d{2}-\d{2}\.db$/.test(f))).toHaveLength(1);
   });
 

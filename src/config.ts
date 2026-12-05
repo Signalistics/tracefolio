@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isLoopbackHost } from "./domain/hosts";
 import { NAME } from "./domain/tokens"; // FOLIO_ADMINS names follow the same rule as every other name: one home for it
 
 export type Limits = {
@@ -27,6 +28,7 @@ export type Config = {
   gatewayKey: string | null; // non-null exactly in gateway mode
   tokenSecret: Uint8Array; // signs view links
   idSecret: Uint8Array; // derives the page ids of people; separate, so rotating one never changes the other
+  modelSecret: Uint8Array; // seals the model providers' API keys at rest; losing it makes the saved keys unreadable, nothing else
   publicAppOrigin: string;
   publicContentOrigin: string;
   chromePath: string | null; // null: no browser found, exports are off
@@ -159,10 +161,8 @@ function httpUrl(name: string, value: string): URL {
   return url;
 }
 
-// localhost, 127.0.0.0/8 or ::1.
 function isLoopback(originText: string): boolean {
-  const host = httpUrl("FOLIO_PUBLIC_APP_ORIGIN", originText).hostname;
-  return host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+  return isLoopbackHost(httpUrl("FOLIO_PUBLIC_APP_ORIGIN", originText).hostname);
 }
 
 // A page is kept away from the app only because it comes from another origin, so the two public
@@ -257,6 +257,7 @@ export function loadConfig(env: Env, opts: { which?: (cmd: string) => string | n
   const dataDir = text(env, "FOLIO_DATA", defaultDataDir(env));
   const tokenSecret = secretFor(dataDir, env, "FOLIO_TOKEN_SECRET", "token-secret");
   const idSecret = secretFor(dataDir, env, "FOLIO_ID_SECRET", "id-secret");
+  const modelSecret = secretFor(dataDir, env, "FOLIO_MODEL_SECRET", "model-secrets.key");
 
   const limits = { ...DEFAULT_LIMITS };
   for (const key of Object.keys(LIMIT_ENV) as (keyof Limits)[]) {
@@ -277,6 +278,7 @@ export function loadConfig(env: Env, opts: { which?: (cmd: string) => string | n
     gatewayKey,
     tokenSecret,
     idSecret,
+    modelSecret,
     publicAppOrigin,
     publicContentOrigin,
     chromePath: chrome(env, which),

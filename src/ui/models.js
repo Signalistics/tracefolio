@@ -1,0 +1,427 @@
+// The Models page: the model each of the person's roles uses, their own cloud keys, and for admins the
+// instance's providers and the default roles for everyone. Display only: the lists, the levels and API
+// styles offered, the provider name's hint, what a role falls back to and every "remote" mark are
+// /api/models's answer, read again after each change; the server decides what may be saved, and its
+// messages are shown as they are.
+// A key is typed into a password field, sent once and never shown: the lists show its last four.
+import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
+import { el } from "./dom.js";
+import { choiceOf, fillModelSelect, modelSearch } from "./picker.js";
+
+// Words for the values the API gives; a value without words here is shown as it is.
+const SLOT_LABELS = {
+  default: "Default", smol: "Quick (smol)", think: "Thinking", vision: "Vision", comments: "Comments",
+  current: "Current (the picker in the top bar)",
+};
+const LEVEL_LABELS = { low: "Thinking low", medium: "Thinking medium", high: "Thinking high" };
+const STYLE_LABELS = { "openai-chat": "OpenAI Chat Completions", "openai-responses": "OpenAI Responses", anthropic: "Anthropic Messages" };
+const FROM_LABELS = {
+  you: "your choice", admin: "from the admin's defaults", "your-default": "from your default", "admin-default": "from the admin's defaults",
+};
+const words = (labels, value) => labels[value] ?? value;
+
+const $ = (id) => document.getElementById(id);
+const status = $("folio-models-status");
+const roleList = $("folio-roles");
+const keyList = $("folio-keys");
+const keyForm = $("folio-key-add");
+const keyFormTitle = $("folio-key-form-title");
+const keyFields = $("folio-key-fields");
+const keyService = $("folio-key-service");
+const keyField = $("folio-key-value");
+const keyModels = $("folio-key-models");
+const keyError = $("folio-key-error");
+const keyCancel = $("folio-key-cancel");
+const keyNote = $("folio-key-note");
+const providersSection = $("folio-providers-section");
+const providerList = $("folio-providers");
+const providerNote = $("folio-provider-note");
+const providerForm = $("folio-provider-form");
+const providerFormTitle = $("folio-provider-form-title");
+const providerName = $("folio-provider-name");
+const providerNameHint = $("folio-provider-name-hint");
+const providerUrl = $("folio-provider-url");
+const providerApi = $("folio-provider-api");
+const providerKey = $("folio-provider-key");
+const forgetRow = $("folio-provider-forget-row");
+const forgetKey = $("folio-provider-forget");
+const providerModels = $("folio-provider-models");
+const providerError = $("folio-provider-error");
+const providerCancel = $("folio-provider-cancel");
+const defaultsSection = $("folio-defaults-section");
+const defaultList = $("folio-defaults");
+const defaultsError = $("folio-defaults-error");
+
+let view = null; // GET /api/models
+
+function say(node, message) {
+  node.textContent = message;
+  node.hidden = message === "";
+}
+
+function button(label, action) {
+  const b = el("button", "button", label);
+  b.type = "button";
+  b.dataset.action = action;
+  return b;
+}
+
+// The models typed into a textarea, one per line: blank lines left out; the server judges each line.
+const typedModels = (textarea) => textarea.value.split(/\r?\n/).map((m) => m.trim()).filter((m) => m !== "");
+
+// A form that adds by default and, after Edit on a row, changes that row's item until it is saved or
+// Cancel is pressed. `fill` puts the item into the fields; `clear` undoes what `fill` changed beyond the
+// fields' values, which form.reset() puts back.
+function editForm({ form, title, cancel, error, fill, clear }) {
+  const adding = title.textContent;
+  let item = null;
+  const stop = () => {
+    item = null;
+    form.reset();
+    title.textContent = adding;
+    cancel.hidden = true;
+    clear();
+  };
+  cancel.addEventListener("click", stop);
+  return {
+    editing: () => item,
+    start(next, heading) {
+      item = next;
+      title.textContent = heading;
+      cancel.hidden = false;
+      say(error, "");
+      fill(next);
+    },
+    stop,
+  };
+}
+
+const remoteMark = () => {
+  const mark = el("span", "badge", "remote");
+  mark.title = "Requests to this provider leave this network";
+  return mark;
+};
+
+const modelCount = (n) => (n === 1 ? "1 model" : `${n} models`);
+const keyText = (p) => (p.keyLast4 ? `key …${p.keyLast4}` : p.hasKey ? "key saved" : "no key");
+
+// What a role comes to and where that comes from, as the API resolved it.
+function resolvedText(resolved) {
+  if (resolved === null) return "Not set, and there is no default to fall back on.";
+  const level = resolved.choice.level === null ? "" : ` · ${words(LEVEL_LABELS, resolved.choice.level)}`;
+  return `${resolved.provider.name} · ${resolved.choice.model}${level}, ${words(FROM_LABELS, resolved.from)}`;
+}
+
+// Runs one change with `controls` disabled, then reads the page's state again. A refusal shows the
+// server's message in `message` and gives the controls back.
+async function change(controls, message, request) {
+  const before = controls.map((c) => c.disabled);
+  for (const c of controls) c.disabled = true;
+  say(message, "");
+  try {
+    const result = await request();
+    await reload();
+    return result;
+  } catch (err) {
+    if (err.code !== SESSION_EXPIRED) {
+      message.classList.add("error");
+      say(message, err.message);
+    }
+    controls.forEach((c, i) => (c.disabled = before[i]));
+    return null;
+  }
+}
+
+// The search box, model select and level select for one role. `save` gets the choice they make, or null
+// when "Not set" is picked, and the controls to hold while it is saved; it answers null when the change
+// was refused, and the controls then show the stored choice again.
+function choiceControls(name, providers, chosen, save) {
+  const select = el("select", "field model-select");
+  select.setAttribute("aria-label", `Model for ${name}`);
+  const fill = (filter) => fillModelSelect(select, providers, chosen, { empty: "Not set", filter });
+  fill("");
+  const search = modelSearch(`Search models for ${name}`, fill);
+
+  const level = el("select", "field level-select");
+  level.setAttribute("aria-label", `Thinking level for ${name}`);
+  for (const value of ["", ...view.levels]) {
+    const option = el("option", "", value === "" ? "Provider's own level" : words(LEVEL_LABELS, value));
+    option.value = value;
+    option.selected = value === (chosen?.level ?? "");
+    level.append(option);
+  }
+  level.disabled = chosen === null;
+
+  const send = async () => {
+    const picked = choiceOf(select);
+    const saved = await save(picked === null ? null : { ...picked, level: level.value === "" ? null : level.value }, [search, select, level]);
+    if (saved === null) {
+      fill(search.value);
+      level.value = chosen?.level ?? "";
+    }
+  };
+  select.addEventListener("change", send);
+  level.addEventListener("change", send);
+  return [search, select, level];
+}
+
+// ---- your models ----
+
+function roleRow(r) {
+  const name = words(SLOT_LABELS, r.slot);
+  const li = el("li", "row role-row");
+  li.dataset.slot = r.slot;
+  const text = el("div", "row-text");
+  text.append(el("span", "", name), el("span", "muted role-note", resolvedText(r.resolved)));
+  if (r.resolved?.provider.remote) text.append(remoteMark());
+  const answer = el("p", "role-answer");
+  answer.setAttribute("role", "status");
+  answer.hidden = true;
+  const controls = el("div", "row-controls choice-controls");
+  const save = (choice, held) =>
+    change(held, answer, () => api(`/api/models/roles/${encodeURIComponent(r.slot)}`, { method: "PUT", body: choice }));
+  const test = button("Test", "test");
+  test.classList.add("role-test");
+  test.addEventListener("click", async () => {
+    test.disabled = true;
+    answer.classList.remove("error");
+    say(answer, "Asking…");
+    try {
+      const reply = await api(`/api/models/test/${encodeURIComponent(r.slot)}`, { method: "POST" });
+      say(answer, `Ready: ${reply.model} answered “${reply.text}”`);
+    } catch (err) {
+      if (err.code === SESSION_EXPIRED) return say(answer, "");
+      answer.classList.add("error");
+      say(answer, err.message);
+    } finally {
+      test.disabled = false;
+    }
+  });
+  controls.append(...choiceControls(name, view.providers, r.own, save), test);
+  li.append(text, controls, answer);
+  return li;
+}
+
+// ---- your cloud keys ----
+
+function keyRow(p) {
+  const li = el("li", "row");
+  const text = el("div", "row-text");
+  text.append(el("span", "", p.name), el("span", "muted", `${keyText(p)} · ${modelCount(p.pickable.length)}`));
+  const controls = el("div", "row-controls");
+  const refresh = button("Refresh models", "refresh");
+  refresh.addEventListener("click", () => refreshModels(p, refresh, keyNote));
+  const edit = button("Edit models", "edit");
+  edit.addEventListener("click", () => keyEdit.start(p, `Models for ${p.name}`));
+  const remove = button("Remove", "remove");
+  remove.addEventListener("click", async () => {
+    const done = await change([remove], keyNote, () => api(`/api/models/keys/${encodeURIComponent(p.id)}`, { method: "DELETE" }));
+    if (done !== null && keyEdit.editing()?.id === p.id) keyEdit.stop();
+  });
+  controls.append(refresh, edit, remove);
+  li.append(text, controls);
+  return li;
+}
+
+async function refreshModels(p, control, note) {
+  const result = await change([control], note, () => api(`/api/models/providers/${encodeURIComponent(p.id)}/refresh`, { method: "POST" }));
+  if (result !== null) {
+    note.classList.remove("error");
+    say(note, `${p.name}: ${modelCount(result.models.length)} found.`);
+  }
+}
+
+// What saving a provider or key found: its models, or why they could not be listed (the save stands).
+function savedNote(note, saved) {
+  note.classList.remove("error");
+  say(note, saved.discoveryError ? `Saved. ${saved.discoveryError}` : `Saved ${saved.provider.name}: ${modelCount(saved.provider.pickable.length)}.`);
+}
+
+// Editing a key changes only its typed models: the service and the key are put away (and, disabled, are
+// not required) until the form goes back to adding a key.
+const setKeyFields = (shown) => {
+  keyFields.hidden = !shown;
+  keyService.disabled = keyField.disabled = !shown;
+};
+const keyEdit = editForm({
+  form: keyForm,
+  title: keyFormTitle,
+  cancel: keyCancel,
+  error: keyError,
+  fill(p) {
+    setKeyFields(false);
+    keyModels.value = p.manualModels.join("\n");
+    keyModels.focus();
+  },
+  clear: () => setKeyFields(true),
+});
+
+// A new key sends typed models only when some are typed, so saving a key again keeps the ones it had.
+keyForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  say(keyError, "");
+  say(keyNote, "");
+  const submit = keyForm.querySelector("button[type=submit]");
+  submit.disabled = true;
+  try {
+    const editing = keyEdit.editing();
+    const manualModels = typedModels(keyModels);
+    const saved = editing === null
+      ? await api("/api/models/keys", {
+        method: "POST", body: { catalogId: keyService.value, key: keyField.value, ...(manualModels.length > 0 ? { manualModels } : {}) },
+      })
+      : await api(`/api/models/keys/${encodeURIComponent(editing.id)}`, { method: "PATCH", body: { manualModels } });
+    keyEdit.stop();
+    savedNote(keyNote, saved);
+    await reload();
+  } catch (err) {
+    if (err.code !== SESSION_EXPIRED) say(keyError, err.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+// ---- providers (admins) ----
+
+function providerRow(p) {
+  const li = el("li", "row");
+  const text = el("div", "row-text");
+  text.append(
+    el("span", "", p.name),
+    el("span", "muted", `${p.baseUrl} · ${words(STYLE_LABELS, p.api)} · ${keyText(p)} · ${modelCount(p.pickable.length)}`),
+  );
+  if (p.remote) text.append(remoteMark());
+  const controls = el("div", "row-controls");
+  const refresh = button("Refresh", "refresh");
+  refresh.addEventListener("click", () => refreshModels(p, refresh, providerNote));
+  const edit = button("Edit", "edit");
+  edit.addEventListener("click", () => providerEdit.start(p, `Change ${p.name}`));
+  const remove = button("Remove", "remove");
+  remove.addEventListener("click", async () => {
+    const done = await change([remove], providerNote, () => api(`/api/models/providers/${encodeURIComponent(p.id)}`, { method: "DELETE" }));
+    if (done !== null && providerEdit.editing()?.id === p.id) providerEdit.stop();
+  });
+  controls.append(refresh, edit, remove);
+  li.append(text, controls);
+  return li;
+}
+
+const providerEdit = editForm({
+  form: providerForm,
+  title: providerFormTitle,
+  cancel: providerCancel,
+  error: providerError,
+  fill(p) {
+    providerName.value = p.name;
+    providerUrl.value = p.baseUrl;
+    providerApi.value = p.api;
+    providerKey.value = "";
+    providerKey.placeholder = p.hasKey ? "Leave empty to keep the saved key" : "";
+    forgetKey.checked = false;
+    forgetRow.hidden = !p.hasKey;
+    providerModels.value = p.manualModels.join("\n");
+    providerName.focus();
+  },
+  clear() {
+    providerKey.placeholder = "";
+    forgetRow.hidden = true;
+  },
+});
+
+// Sends the form as typed: the models one per line, a key only when one is typed (or "" to remove it).
+providerForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  say(providerError, "");
+  say(providerNote, "");
+  const body = {
+    name: providerName.value, baseUrl: providerUrl.value, api: providerApi.value,
+    manualModels: typedModels(providerModels),
+  };
+  if (forgetKey.checked) body.key = "";
+  else if (providerKey.value !== "") body.key = providerKey.value;
+  const submit = providerForm.querySelector("button[type=submit]");
+  submit.disabled = true;
+  try {
+    const editing = providerEdit.editing();
+    const saved = editing === null
+      ? await api("/api/models/providers", { method: "POST", body })
+      : await api(`/api/models/providers/${encodeURIComponent(editing.id)}`, { method: "PATCH", body });
+    providerEdit.stop();
+    savedNote(providerNote, saved);
+    await reload();
+  } catch (err) {
+    if (err.code !== SESSION_EXPIRED) say(providerError, err.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+// ---- default roles for everyone (admins) ----
+
+// `providers` are the ones the API says a default may name.
+function defaultRow(d, providers) {
+  const name = words(SLOT_LABELS, d.role);
+  const li = el("li", "row role-row");
+  li.dataset.role = d.role;
+  const text = el("div", "row-text");
+  text.append(el("span", "", name));
+  if (d.provider?.remote) text.append(remoteMark());
+  const controls = el("div", "row-controls choice-controls");
+  const save = (choice, held) =>
+    change(held, defaultsError, () => api(`/api/models/defaults/${encodeURIComponent(d.role)}`, { method: "PUT", body: choice }));
+  controls.append(...choiceControls(name, providers, d.choice, save));
+  li.append(text, controls);
+  return li;
+}
+
+// ---- the page ----
+
+function options(select, entries) {
+  select.replaceChildren(...entries.map(([value, label]) => {
+    const option = el("option", "", label);
+    option.value = value;
+    return option;
+  }));
+}
+
+function render() {
+  roleList.replaceChildren(...view.roles.map(roleRow));
+  // Your own keys and the instance's providers are told apart by the provider's owner.
+  const own = view.providers.filter((p) => p.owner !== null);
+  const instance = view.providers.filter((p) => p.owner === null);
+  keyList.replaceChildren(...(own.length > 0 ? own.map(keyRow) : [el("li", "row muted", "No keys yet.")]));
+  providersSection.hidden = !view.admin;
+  defaultsSection.hidden = !view.admin;
+  if (!view.admin) return;
+  providerList.replaceChildren(...(instance.length > 0 ? instance.map(providerRow) : [el("li", "row muted", "No providers yet.")]));
+  defaultList.replaceChildren(...view.defaults.map((d) => defaultRow(d, view.defaultProviders)));
+}
+
+async function reload() {
+  view = await api("/api/models");
+  render();
+}
+
+whenSignedOut(() => {
+  status.classList.add("error");
+  status.replaceChildren("Your sign-in expired. ", signInAgainLink());
+  status.hidden = false;
+});
+
+async function start() {
+  try {
+    view = await api("/api/models");
+    options(keyService, view.catalog.map((c) => [c.id, c.name]));
+    options(providerApi, view.apiStyles.map((s) => [s, words(STYLE_LABELS, s)]));
+    providerNameHint.textContent = view.providerNameRule;
+    render();
+    status.hidden = true;
+  } catch (err) {
+    if (err.code === SESSION_EXPIRED) return;
+    status.classList.add("error");
+    status.textContent = `Could not load your models: ${err.message}`;
+    status.hidden = false;
+  }
+}
+
+start();

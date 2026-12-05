@@ -39,6 +39,8 @@ version.
 - **Secrets are stored as hashes.** Passwords are hashed with argon2id. Sign-in sessions and agent
   tokens are stored as SHA-256 hashes of random values. Failed sign-ins are limited per name and
   address.
+- **Model API keys are stored encrypted and never shown again.** A key has to be sent to its
+  provider, so it cannot be a hash; see [Model keys and providers](#model-keys-and-providers).
 
 ## What TraceFolio does not protect
 
@@ -76,6 +78,56 @@ version.
 - **Sign-in limits slow guessing; they do not stop it.** Limits are per address (per /64 on IPv6), so
   a guesser spread over many addresses is slowed, not stopped. Use strong passwords.
 
+## Model keys and providers
+
+The Models page, `folio-admin models` and `/api/models` keep the providers TraceFolio may call and
+the API key for each. This version only lists a provider's models and runs the **Test** button
+against it; nothing sends a page or a comment to a model yet.
+
+- **What is stored.** A saved key is encrypted with AES-256-GCM, under a secret that is not in the
+  database: the file `model-secrets.key` in the data folder (made at first start, readable only by
+  its owner) or `FOLIO_MODEL_SECRET`. Each value is bound to its own provider, so one copied onto
+  another provider cannot be opened. The last four characters of a key are kept in clear, only for a
+  key of 8 or more characters, to show which one is saved.
+- **Where a key can appear.** A key is sent to its own provider and nowhere else. It is never in an
+  API answer, a log line, an error message, a page or an export. When a provider's reply is passed on
+  in an error, the key is taken out of it first. A key is given to `folio-admin` in a file or on
+  standard input, never as an argument, which other processes on the machine can read.
+- **Who can use a key.** A personal key belongs to the person who saved it. No one else, an admin
+  included, can see it, use it or put it in one of their own roles, and a personal key can be saved
+  only for the cloud services TraceFolio lists, at the address it lists. A provider the admin added
+  is used by everyone who signs in with a name, with the admin's key: they can have TraceFolio make
+  requests to it, which may cost money. Agent tokens cannot reach any of this.
+- **The admin chooses addresses.** An admin can add a provider at any `http` or `https` address,
+  including one on this machine or this network, and the server then sends requests to it with the
+  provider's key. Make admins only of people you trust with that. Redirects are not followed, so an
+  address cannot send a request, and its key, somewhere else. A saved key stays with the server it
+  was saved for: changing a provider's address to another scheme, host or port is refused until the
+  key is entered again or removed, so an edit cannot hand one server's key to another. Only admins
+  are shown an instance provider's address and the end of its key; everyone else gets its name, its
+  models and whether it is remote. When a provider's own words are passed on in an error, its
+  address as it was entered is taken out first; a provider that names its host some other way in
+  its error is quoted as it wrote it.
+- **The key file.** Anyone who can read both the database and `model-secrets.key` (or the value of
+  `FOLIO_MODEL_SECRET`) can read every saved key. Keep the backup of one as private as the other,
+  and if the file may have leaked, replace the keys at the providers. If the file is lost or
+  replaced, TraceFolio still starts, and each provider with a saved key asks for it again. If the
+  file is empty or under 32 bytes, TraceFolio will not start and names the file.
+- **What leaves the machine.** A request to a provider carries the messages sent to the model and
+  that provider's key (as `Authorization: Bearer` or `x-api-key`). Today the only message is
+  **Test**'s fixed question. Whoever runs the provider sees what is sent to it. The Models page and
+  the picker mark a provider **remote** when its address is outside the local network, so a
+  person can tell a prompt is going to someone else's service. A provider is local only when its
+  host is `localhost`, a loopback, private or link-local address (127/8, 10/8, 172.16/12,
+  192.168/16, 169.254/16, IPv6 `::1`, unique-local and link-local) or a name ending `.local`, `.internal`,
+  `.lan` or `.home.arpa`; anything else, and any address that cannot be read, is remote. Personal
+  keys are always remote. The mark judges the address as written, not where a name resolves to,
+  so it is not proof that a request stays on your network.
+- **What a faulty provider can cost.** A provider that is slow or never stops sending holds a
+  request only until its time limit (15 seconds to list models or run **Test**, 5 minutes to ask a
+  model), and no more than 16 MiB of one reply is held in memory: past that, reading stops, the
+  request is dropped and the provider's error says so.
+
 ## Update checks and installs
 
 - **The check.** About once a week TraceFolio sends one `GET` to `FOLIO_UPDATE_URL` (by default
@@ -100,6 +152,7 @@ version.
 
 Most of the measures above are tested; see `tests/`, in particular `tests/e2e/shell.test.ts` (the
 sandbox, WebRTC, calls out), `tests/e2e/viewer-flows.test.ts` (links out of a page),
-`tests/api.test.ts` (cross-site requests), `tests/content.test.ts` (page links and headers) and
-`tests/signin.test.ts` (sign-in limits). The tests run in headless Google Chrome 157 on Linux. Other
+`tests/api.test.ts` (cross-site requests), `tests/content.test.ts` (page links and headers),
+`tests/signin.test.ts` (sign-in limits) and `tests/models-*.test.ts` (key storage, redaction and who
+may use a provider). The tests run in headless Google Chrome 157 on Linux. Other
 browsers have not been tested.
