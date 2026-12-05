@@ -228,6 +228,33 @@ describe("instance providers", () => {
   });
 });
 
+describe("a key that a request header cannot carry", () => {
+  const input = { name: "gpu-box", baseUrl: "http://192.168.50.10:4000/v1", api: "openai-chat" as const }; // test address
+  const BAD = { "a space inside": "sk-two parts-1234", "a zero-width space": "sk-pasted-1234\u200B", "a non-ASCII letter": "sk-clé-123456" };
+
+  for (const [what, key] of Object.entries(BAD)) {
+    test(`a key with ${what} is refused in words, on both kinds of key, and nothing is stored`, () => {
+      for (const save of [
+        () => addInstanceProvider(db, cfg, { ...input, key }),
+        () => addPersonalKey(db, cfg, "alice", "openai", key),
+      ]) {
+        refused(save);
+        expect(() => save()).toThrow("printable ASCII");
+      }
+      expect(providersFor(db, "alice")).toEqual([]);
+      const p = addInstanceProvider(db, cfg, { ...input, key: KEY });
+      refused(() => updateInstanceProvider(db, cfg, p.id, { key }));
+      expect(providerKey(db, cfg, p.id)).toBe(KEY);
+    });
+  }
+
+  test("an ordinary key, punctuation and all, still saves", () => {
+    const key = "sk-proj_AZaz09.~+/=!#$%&*?@^|-WXYZ";
+    expect(providerKey(db, cfg, addInstanceProvider(db, cfg, { ...input, key }).id)).toBe(key);
+    expect(providerKey(db, cfg, addPersonalKey(db, cfg, "alice", "openai", key).id)).toBe(key);
+  });
+});
+
 describe("personal keys", () => {
   test("the address and style come from the cloud list; the key is sealed", () => {
     const p = addPersonalKey(db, cfg, "alice", "anthropic", KEY);

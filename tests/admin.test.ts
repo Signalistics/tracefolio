@@ -312,6 +312,10 @@ describe("folio-admin models", () => {
     expect(missing.err.join("\n")).toContain("absent");
     await Bun.write(keyFile, "two words\n");
     expect((await addLan()).code).toBe(1);
+    await Bun.write(keyFile, `${KEY}\u200B\n`); // a zero-width space, which trimming leaves in place
+    const invisible = await addLan();
+    expect(invisible.code).toBe(1);
+    expect(invisible.err.join("\n")).toContain("printable ASCII");
     expect((await admin("models", "list")).out.filter((l) => !l.startsWith("default "))).toEqual([]);
   });
 

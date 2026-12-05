@@ -93,9 +93,15 @@ function checkedBaseUrl(value: unknown): string {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 }
 
-// Never echoes the key: its message names the field only.
+// A key goes out in a request header, which carries printable ASCII (0x21 to 0x7E) and nothing else:
+// a pasted zero-width space or a letter outside ASCII would make every request with it fail. Never
+// echoes the key: its message names the field only.
+const KEY_CHARS = /^[\x21-\x7E]+$/;
+
 function checkedKey(key: unknown): string {
-  if (typeof key !== "string" || !/^\S+$/.test(key)) throw new ModelError("bad_request", "an API key is one run of characters with no spaces");
+  if (typeof key !== "string" || !KEY_CHARS.test(key)) {
+    throw new ModelError("bad_request", "an API key is printable ASCII only: letters, digits and punctuation, with no spaces or other characters");
+  }
   return key;
 }
 
