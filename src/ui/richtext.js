@@ -5,9 +5,13 @@
 // inside a paragraph stays a "\n" in its text (the panel shows white space as typed).
 //
 // One pass over the lines, and one over each block's text with a stack of marks that may open, so every
-// input takes linear time: an answer can be 65,536 bytes, whatever it holds.
+// input takes linear time: an answer can be 65,536 bytes, whatever it holds. No tree is ever deep: blocks
+// never nest (a quote or a list item holds inline text only, so "> > a" is a quote of "> a"), and marks
+// nest at most MAX_MARK_DEPTH deep, a mark past that showing as typed. The deepest element is then a code
+// span in the eighth mark of a list item, eleven levels down.
 
 const MARK_ELEMENTS = { "**": "strong", _: "em", "~~": "s" };
+const MAX_MARK_DEPTH = 8;
 const FENCE = "```";
 
 // Before the start or past the end counts as white space, so a mark there cannot face it.
@@ -76,7 +80,7 @@ function tokensOf(text) {
 
 // Pairs each closing mark with the nearest opening one of its kind, as a stack: opening marks above that
 // one are left as typed, so the pairs nest. A pair with nothing between shows as typed too. Each mark goes
-// on the stack at most once and off it at most once.
+// on the stack at most once and off it at most once. An opening mark learns its closing one's index.
 function pairMarks(tokens) {
   const stack = [];
   const waiting = { "**": 0, _: 0, "~~": 0 }; // opening marks of each kind on the stack
@@ -89,7 +93,7 @@ function pairMarks(tokens) {
         waiting[tokens[opener].mark]--;
       } while (tokens[opener].mark !== token.mark);
       if (opener < t - 1) {
-        tokens[opener].opens = true;
+        tokens[opener].closedAt = t;
         token.closes = true;
         return;
       }
@@ -102,16 +106,19 @@ function pairMarks(tokens) {
 }
 
 // Appends `text`'s inline content to `parent`: code spans and paired marks as elements, the rest as text.
+// A pair that would stand deeper than MAX_MARK_DEPTH shows as typed, and so does every pair inside it.
 function appendInline(parent, text, doc) {
   const tokens = tokensOf(text);
   pairMarks(tokens);
   const parents = [parent];
+  const asTyped = new Set(); // closing marks whose opening one was too deep
   let pending = [];
   const flush = () => {
     if (pending.length > 0) parents.at(-1).append(doc.createTextNode(pending.join("")));
     pending = [];
   };
-  for (const token of tokens) {
+  tokens.forEach((token, t) => {
+    if (token.closedAt !== undefined && parents.length > MAX_MARK_DEPTH) asTyped.add(token.closedAt);
     if (token.text !== undefined) {
       pending.push(token.text);
     } else if (token.code !== undefined) {
@@ -119,18 +126,18 @@ function appendInline(parent, text, doc) {
       const code = doc.createElement("code");
       code.textContent = token.code;
       parents.at(-1).append(code);
-    } else if (token.opens) {
+    } else if (token.closedAt !== undefined && !asTyped.has(token.closedAt)) {
       flush();
       const element = doc.createElement(MARK_ELEMENTS[token.mark]);
       parents.at(-1).append(element);
       parents.push(element);
-    } else if (token.closes) {
+    } else if (token.closes && !asTyped.has(t)) {
       flush();
       parents.pop();
     } else {
       pending.push(token.mark);
     }
-  }
+  });
   flush();
 }
 

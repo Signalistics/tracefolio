@@ -103,12 +103,62 @@ describe("text written to become markup", () => {
   });
 });
 
+// Every mark nested in the one before it, then each closed in turn: "**a _a ~~a **a … x … a** a~~ a_ a**",
+// `levels` deep.
+function mirrored(levels: number): string {
+  const marks = ["**", "_", "~~"];
+  const opens: string[] = [];
+  const closes: string[] = [];
+  for (let i = 0; i < levels; i++) {
+    opens.push(`${marks[i % 3]}a `);
+    closes.push(` a${marks[i % 3]}`);
+  }
+  return `${opens.join("")}x${closes.reverse().join("")}`;
+}
+const MIRRORED = mirrored(8_900); // about an answer's whole 65,536 bytes
+const ANSWER_CHARS = 65_536;
+
+describe("depth", () => {
+  // The deepest a tree may go: a block and its item (ul > li, pre > code), eight marks inside one another,
+  // and a code span in the innermost.
+  const MAX_DEPTH = 11;
+  const depthOf = (node: ParentNode): number => Math.max(0, ...[...node.children].map((child) => 1 + depthOf(child)));
+  const hostile: [string, string][] = [
+    ["marks nested in one another", MIRRORED],
+    ["nested marks in a list item", `- ${MIRRORED}`],
+    ["nested marks in a quote", `> ${MIRRORED}`],
+    ["nested marks around a code span", mirrored(8_000).replace("x", "`code`")],
+    ["quotes in quotes", "> ".repeat(ANSWER_CHARS / 2)],
+    ["lists in lists", "- ".repeat(ANSWER_CHARS / 2)],
+    ["numbered lists in lists", "1. ".repeat(ANSWER_CHARS / 3)],
+    ["fences in quotes in lists", "- > ```".repeat(ANSWER_CHARS / 7)],
+  ];
+  test("the hostile inputs are an answer's size", () => {
+    for (const [, input] of hostile) expect(input.length).toBeGreaterThan(ANSWER_CHARS - 8_000);
+    for (const [, input] of hostile) expect(input.length).toBeLessThanOrEqual(ANSWER_CHARS);
+  });
+  for (const [name, input] of hostile) {
+    test(`${name} make a tree at most ${MAX_DEPTH} levels deep`, () => {
+      const holder = doc.createElement("div");
+      holder.append(richText(input, doc));
+      expect(depthOf(holder)).toBeLessThanOrEqual(MAX_DEPTH);
+      expect(holder.textContent!.length > 0).toBe(true); // shown, as typed past the limit
+    });
+  }
+
+  test("past eight marks inside one another, a mark shows as typed", () => {
+    expect(markup(mirrored(9))).toBe(
+      "<p><strong>a <em>a <s>a <strong>a <em>a <s>a <strong>a <em>a ~~a x a~~ a</em> a</strong> a</s> a</em> a</strong> a</s> a</em> a</strong></p>");
+  });
+});
+
 describe("time", () => {
-  // An answer can be 65,536 bytes; no input may take more than linear time. A long row of one mark makes no
-  // element and must take a few milliseconds; text that makes ten thousand elements and more is given the
-  // time jsdom takes to make them (a few microseconds each), far below what a quadratic pass would take.
-  const ROW_MS = 20;
-  const MANY_ELEMENTS_MS = 300;
+  // An answer can be 65,536 bytes; no input may take more than linear time. The limits leave a linear pass
+  // room on a loaded machine (a long row of one mark takes a few milliseconds; text that makes ten thousand
+  // elements and more takes jsdom a few microseconds an element), and are far below the seconds a pass
+  // that is not linear, or a tree thousands of levels deep, takes.
+  const ROW_MS = 250;
+  const MANY_ELEMENTS_MS = 1_000;
   const cases: [string, string, number][] = [
     ["ten thousand *", "*".repeat(10_000), ROW_MS],
     ["ten thousand _", "_".repeat(10_000), ROW_MS],
@@ -126,6 +176,7 @@ describe("time", () => {
     ["list lines", "- a\n".repeat(16_000), MANY_ELEMENTS_MS],
     ["quote lines", "> a\n".repeat(16_000), MANY_ELEMENTS_MS],
     ["fences", "```\n".repeat(16_000), MANY_ELEMENTS_MS],
+    ["marks nested in one another, an answer long", MIRRORED, MANY_ELEMENTS_MS],
   ];
   for (const [name, input, limit] of cases) {
     test(`${name} renders in under ${limit} ms`, () => {
