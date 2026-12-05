@@ -162,6 +162,16 @@ export function endAnswer(db: Database, id: string, state: Exclude<AnswerState, 
   return db.query("UPDATE comments SET state = ?, text = ?, error = ? WHERE id = ? AND state = 'answering'").run(state, text, error, id).changes > 0;
 }
 
+// A thread changed by its answer (an answer ended, or was asked again): its updated_at moves.
+export function touchThread(db: Database, id: string, at: string): void {
+  db.query("UPDATE comment_threads SET updated_at = ? WHERE id = ?").run(at, id);
+}
+
+// Every thread with an answer still running: its updated_at moves (before failAnswering ends them).
+export function touchAnsweringThreads(db: Database, at: string): void {
+  db.query("UPDATE comment_threads SET updated_at = ? WHERE id IN (SELECT thread_id FROM comments WHERE state = 'answering')").run(at);
+}
+
 // Every answer still running fails with `reason`, its text kept; returns how many.
 export function failAnswering(db: Database, reason: string): number {
   return db.query("UPDATE comments SET state = 'failed', error = ? WHERE state = 'answering'").run(reason).changes;

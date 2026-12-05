@@ -105,6 +105,7 @@ const ask = (id: string, extra: Record<string, unknown> = {}, viewer: Viewer = b
 const answer = (id: string, t: ThreadView, viewer: Viewer = bob) => readThread(db, viewer, id, t.id).comments.at(-1)!;
 const row = (commentId: string) => db.query("SELECT state, text, error FROM comments WHERE id = ?").get(commentId) as { state: string; text: string; error: string | null };
 const count = () => (db.query("SELECT COUNT(*) AS n FROM comments").get() as { n: number }).n;
+const moved = (before: string, after: string) => Date.parse(after) > Date.parse(before);
 const sentText = () => JSON.stringify(fake.requests.at(-1)!.body);
 // The answer's first piece of text has been saved: the drip fake is now holding the request open.
 const arrived = (id: string, t: ThreadView) => until(() => answer(id, t).text === "Hel", "the first piece of the answer");
@@ -178,6 +179,7 @@ describe("a new thread sent to the model", () => {
     });
     await answersSettled();
     expect(answer(id, t)).toMatchObject({ text: "Hello", author: { kind: "model", name: "fake/the-model" }, answer: { state: "done", canStop: false } });
+    expect(moved(t.updatedAt, readThread(db, bob, id, t.id).updatedAt)).toBe(true); // the answer's end is the thread's latest change
     const seen = eventsFor(t.id);
     expect(seen[0]).toEqual({ type: "comments", thread: t.id });
     expect(seen.at(-1)).toEqual({ type: "comments", thread: t.id });
@@ -364,6 +366,8 @@ describe("RF4: the provider dies, or the server restarts, mid-answer", () => {
     await arrived(id, t);
     dying.stop();
     await answersSettled();
+    const failedAt = readThread(db, bob, id, t.id).updatedAt;
+    expect(moved(t.updatedAt, failedAt)).toBe(true);
     const forBob = answer(id, t);
     expect(forBob).toMatchObject({ text: "Hel", answer: { state: "failed", canAskAgain: true } });
     expect(forBob.answer!.error).toEqual(expect.stringContaining("dying"));
@@ -374,7 +378,9 @@ describe("RF4: the provider dies, or the server restarts, mid-answer", () => {
     // Asked again, on the model current comes to now, in place.
     setChoice(db, "bob", "current", { providerId, model: "the-model", level: null });
     refused(() => askAgain(db, cfg, alice, id, t.id, forBob.id, 1), "forbidden");
+    await Bun.sleep(5); // so the next change is at a later millisecond
     const again = askAgain(db, cfg, bob, id, t.id, forBob.id, 1);
+    expect(moved(failedAt, again.updatedAt)).toBe(true);
     expect(again.comments).toHaveLength(2);
     expect(again.comments[1]).toMatchObject({ id: forBob.id, text: "", author: { name: "fake/the-model" }, answer: { state: "answering" } });
     expect("error" in again.comments[1]!.answer!).toBe(false);
@@ -403,7 +409,10 @@ describe("RF4: the provider dies, or the server restarts, mid-answer", () => {
     const t = ask(id);
     await answersSettled();
     db.query("UPDATE comments SET state = 'answering' WHERE id = ?").run(t.comments[1]!.id);
+    const before = readThread(db, bob, id, t.id).updatedAt;
+    await Bun.sleep(5);
     expect(failUnfinished(db)).toBe(1);
+    expect(moved(before, readThread(db, bob, id, t.id).updatedAt)).toBe(true);
     expect(row(t.comments[1]!.id)).toEqual({ state: "failed", text: "Hello", error: RESTART });
     expect(answer(id, t).answer).toMatchObject({ state: "failed", error: RESTART, canAskAgain: true });
     expect(failUnfinished(db)).toBe(0);

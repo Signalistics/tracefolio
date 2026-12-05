@@ -25,7 +25,7 @@ import {
 import { answerMessages } from "./prompt";
 import {
   answerExists, commentById, countAnsweringFor, countAnsweringInThread, endAnswer, failAnswering, insertAnswer, restartAnswer,
-  saveAnswerText, threadById, threadComments, type AnswerState, type CommentRow,
+  saveAnswerText, threadById, threadComments, touchAnsweringThreads, touchThread, type AnswerState, type CommentRow,
 } from "./store";
 
 // Mutable so tests can shorten them; nothing else writes them. perPerson: answers running at once for
@@ -67,16 +67,26 @@ const running = new Set<Job>();
 
 const jobOf = (commentId: string): Job | undefined => [...running].find((j) => j.commentId === commentId && !j.ended);
 
+// Saves how a running answer ended, with its text, and moves its thread's updated_at; then announces
+// it. Nothing is written or announced when there is no running answer: it ended already, or it is gone.
+function saveEnding(db: Database, artifactId: string, threadId: string, commentId: string, ending: Exclude<Ending, "gone">, text: string): void {
+  const written = db.transaction(() => {
+    if (!endAnswer(db, commentId, ending.state, text, ending.error)) return false;
+    touchThread(db, threadId, nowIso());
+    return true;
+  }).immediate();
+  if (written) announce(artifactId, threadId);
+}
+
 // Ends the job once: drops the request, and saves how the answer ended with its text so far unless the
-// answer is gone (or already ended by someone else), in which case nothing is written or announced.
+// answer is gone, in which case nothing is written or announced.
 function end(job: Job, ending: Ending): void {
   if (job.ended) return;
   job.ended = true;
   if (job.timer !== null) clearTimeout(job.timer);
   job.unsubscribe();
   job.controller.abort();
-  if (ending === "gone") return;
-  if (endAnswer(job.db, job.commentId, ending.state, job.text, ending.error)) announce(job.artifactId, job.threadId);
+  if (ending !== "gone") saveEnding(job.db, job.artifactId, job.threadId, job.commentId, ending, job.text);
 }
 
 // Saves the text so far and announces what is new. Finding no running answer to write to, the answer
@@ -276,7 +286,7 @@ export function stopAnswer(db: Database, viewer: Viewer, artifactId: string, ref
   if (row.state !== "answering") invalid("this answer is not running");
   const job = jobOf(commentId);
   if (job !== undefined) end(job, { state: "stopped", error: null });
-  else if (endAnswer(db, commentId, "stopped", row.text, null)) announce(artifactId, thread.id); // no job here holds it
+  else saveEnding(db, artifactId, thread.id, commentId, { state: "stopped", error: null }, row.text); // no job here holds it
   return fullView(db, ctx, threadById(db, artifactId, thread.id)!);
 }
 
@@ -295,6 +305,7 @@ export function askAgain(
     if (!mayAskAgain(viewer, row)) throw new CommentError("forbidden", "only the person who asked may ask again");
     if (!askableAgain(row.state)) invalid("only an answer that stopped or failed can be asked again");
     restartAnswer(db, commentId, answerAuthor(db, viewer.name, thread.id));
+    touchThread(db, thread.id, nowIso());
     return thread.id;
   }).immediate();
   announce(artifactId, threadId);
@@ -304,7 +315,10 @@ export function askAgain(
 
 // At start, before any job runs: an answer the last process left running will never finish.
 export function failUnfinished(db: Database): number {
-  return failAnswering(db, RESTART_REASON);
+  return db.transaction(() => {
+    touchAnsweringThreads(db, nowIso());
+    return failAnswering(db, RESTART_REASON);
+  }).immediate();
 }
 
 // At stop: every running answer fails with the restart reason; resolves once each job has settled, so
