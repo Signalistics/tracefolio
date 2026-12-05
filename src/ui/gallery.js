@@ -25,6 +25,8 @@ let query = params.get("q") ?? "";
 let cursor = null;
 let request = 0; // only the newest request may draw, so a slow answer never overwrites a newer one
 
+const commentCount = (n) => (n === 1 ? "1 comment" : `${n} comments`);
+
 // `keepRoom` is the page's `thumbnails`: this install can make them, so a card without its picture yet
 // still holds the space and the grid does not jump when it arrives.
 function card(item, keepRoom) {
@@ -66,12 +68,22 @@ function card(item, keepRoom) {
     a.append(description);
   }
 
+  const foot = document.createElement("div");
+  foot.className = "card-foot";
   const time = document.createElement("time");
   time.className = "card-time";
   time.dateTime = item.updatedAt;
   time.title = fullTime(item.updatedAt);
   time.textContent = `Updated ${timeAgo(item.updatedAt)}`;
-  a.append(time);
+  foot.append(time);
+  // The API gives openComments only to a viewer who may read the comments; the card shows what it gets.
+  if (item.openComments > 0) {
+    const comments = document.createElement("span");
+    comments.className = "card-comments";
+    comments.textContent = commentCount(item.openComments);
+    foot.append(comments);
+  }
+  a.append(foot);
   return a;
 }
 

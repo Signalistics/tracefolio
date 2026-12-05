@@ -390,10 +390,18 @@ a.wordmark {
   overflow: hidden;
 }
 
-.card-time {
+.card-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: auto;
   font-size: 13px;
   color: var(--muted);
+}
+
+.card-comments {
+  white-space: nowrap;
 }
 
 .more {

@@ -287,6 +287,38 @@ describe("who sees comments", () => {
     }
   });
 
+  test("a gallery card shows how many open threads its artifact has, to the owner and not to a viewer at view level", async () => {
+    const two = await publish(r, "<title>Tallied two</title><p>two</p>");
+    const one = await publish(r, "<title>Tallied one</title><p>one</p>");
+    const none = await publish(r, "<title>Tallied none</title><p>none</p>");
+    for (const id of [two, one, none]) await grant(id, "view");
+    await startThread(two, { text: "a" });
+    await startThread(two, { text: "b" });
+    const done = await startThread(two, { text: "resolved, so not counted" });
+    await call("PATCH", `/api/artifacts/${two}/comments/${done.id}`, bob, { resolved: true });
+    await startThread(one, { text: "c" });
+
+    // Each card's title and the count it shows, or null when it shows none.
+    const counts = async (page: Page, scope: string): Promise<Record<string, string | null>> => {
+      await page.goto(`${r.app}/?scope=${scope}&q=Tallied`);
+      await waitFor(page, "three cards", () => document.querySelectorAll(".card").length === 3);
+      return Object.fromEntries(await page.$$eval(".card", (els) =>
+        els.map((e) => [e.querySelector(".card-title")?.textContent, e.querySelector(".card-comments")?.textContent ?? null])));
+    };
+    for (const [who, scope, want] of [
+      [bob, "mine", { "Tallied two": "2 comments", "Tallied one": "1 comment", "Tallied none": null }],
+      [alice, "shared", { "Tallied two": null, "Tallied one": null, "Tallied none": null }],
+    ] as const) {
+      const tab = await openTab(who);
+      try {
+        expect(await counts(tab.page, scope)).toEqual(want);
+        expect(tab.errors).toEqual([]);
+      } finally {
+        await tab.page.close();
+      }
+    }
+  });
+
   // Review Focus 1, on screen: nothing the viewer does is needed for the comments to go.
   test("a viewer whose access drops from comment to view loses the button, the panel and the pins with an open view", async () => {
     const id = await publish(r, PAGE);
