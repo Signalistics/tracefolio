@@ -3,11 +3,13 @@
 // misses an event catches up by reading.
 
 // `access`: who may see the artifact may have changed (a trash, a restore, a new grant set); a
-// follower re-asks the viewer's level rather than being told it.
+// follower re-asks the viewer's level rather than being told it. `comments`: a thread was started,
+// answered, changed or (`gone`) deleted; a follower reads it again to learn what.
 export type ChangeEvent =
   | { type: "db"; paths: string[] }
   | { type: "version"; n: number; author: string }
-  | { type: "access" };
+  | { type: "access" }
+  | { type: "comments"; thread: string; gone?: true };
 
 // One set of listeners and the way an event reaches them. The write has already committed, so one
 // broken listener must not fail it or starve the others.

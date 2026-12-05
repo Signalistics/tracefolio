@@ -60,6 +60,17 @@ const MIGRATIONS: string[] = [
       CHECK (role IN ('default','smol','think','vision','comments','current')),
     provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE, model TEXT NOT NULL,
     level TEXT CHECK (level IN ('low','medium','high')), PRIMARY KEY (owner, role));`,
+  // 13: comments. A thread is numbered within its artifact from comment_counters, so a number is never reused; created_by and acting_for are person names (an agent's person), author is the person, the agent or the model as it was named. A model's answer has a state and, when it failed, the reason. All of it goes with its artifact.
+  `CREATE TABLE comment_threads (id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    n INTEGER NOT NULL, version INTEGER NOT NULL, anchor TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, resolved_by TEXT, resolved_at TEXT, waiting INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (artifact_id, n));
+  CREATE TABLE comments (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES comment_threads (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('person','agent','model')), author TEXT NOT NULL,
+    acting_for TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+    state TEXT CHECK (state IN ('answering','done','stopped','cut','failed')), error TEXT,
+    UNIQUE (thread_id, seq));
+  CREATE TABLE comment_counters (artifact_id TEXT PRIMARY KEY REFERENCES artifacts (id) ON DELETE CASCADE, last_n INTEGER NOT NULL);`,
 ];
 
 const BUSY_MS = 5000;

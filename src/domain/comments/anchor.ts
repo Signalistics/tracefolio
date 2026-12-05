@@ -1,0 +1,85 @@
+// Domain rule: the shape of a comment's anchor, the spot on a page a thread is about: an element (a
+// path, with an optional point inside it as fractions of its box), a quote of the page's text, or
+// both. Pure (no Bun or Node import): the page runtime bundles it to build anchors the server accepts.
+import { CommentError } from "./errors";
+
+export type Quote = { exact: string; prefix: string; suffix: string };
+export type Anchor = { file: string; path?: string; x?: number; y?: number; quote?: Quote; label: string };
+
+// Bytes as UTF-8 for what is stored as given; characters (code points) for a quote, which is cut from
+// the page's text, so a slice of it by string length always fits.
+export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128 };
+
+const DEFAULT_FILE = "index.html";
+const ANCHOR_KEYS = new Set(["file", "path", "x", "y", "quote", "label"]);
+const QUOTE_KEYS = new Set(["exact", "prefix", "suffix"]);
+
+const encoder = new TextEncoder();
+const bytes = (s: string): number => encoder.encode(s).length;
+const chars = (s: string): number => Array.from(s).length;
+
+function invalid(message: string): never {
+  throw new CommentError("invalid", message);
+}
+
+function plainObject(raw: unknown, what: string): Record<string, unknown> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) invalid(`${what} must be an object`);
+  return raw as Record<string, unknown>;
+}
+
+function onlyKeys(obj: Record<string, unknown>, allowed: Set<string>, what: string): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) invalid(`${what} has no field "${key}"; it may have ${[...allowed].join(", ")}`);
+  }
+}
+
+// A string field, absent (undefined) when left out. `required` refuses an empty one.
+function text(value: unknown, field: string, max: number, measure: (s: string) => number, unit: string, required: boolean): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") invalid(`an anchor's ${field} must be text`);
+  if (required && value === "") invalid(`an anchor's ${field} may not be empty`);
+  if (measure(value) > max) invalid(`an anchor's ${field} may be at most ${max} ${unit}`);
+  return value;
+}
+
+function fraction(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) invalid(`an anchor's ${field} must be a number from 0 to 1`);
+  return value;
+}
+
+function checkedQuote(raw: unknown): Quote | undefined {
+  if (raw === undefined) return undefined;
+  const q = plainObject(raw, "an anchor's quote");
+  onlyKeys(q, QUOTE_KEYS, "an anchor's quote");
+  const L = ANCHOR_LIMITS;
+  const exact = text(q.exact, "quote.exact", L.exactChars, chars, "characters", true);
+  if (exact === undefined) invalid("an anchor's quote needs exact, the words it is about");
+  return {
+    exact,
+    prefix: text(q.prefix, "quote.prefix", L.contextChars, chars, "characters", false) ?? "",
+    suffix: text(q.suffix, "quote.suffix", L.contextChars, chars, "characters", false) ?? "",
+  };
+}
+
+// The anchor as stored, or CommentError("invalid") saying in words what is wrong with it.
+export function checkedAnchor(raw: unknown): Anchor {
+  const a = plainObject(raw, "an anchor");
+  onlyKeys(a, ANCHOR_KEYS, "an anchor");
+  const L = ANCHOR_LIMITS;
+  const file = text(a.file, "file", L.fileBytes, bytes, "bytes", true) ?? DEFAULT_FILE;
+  const path = text(a.path, "path", L.pathBytes, bytes, "bytes", true);
+  const x = fraction(a.x, "x");
+  const y = fraction(a.y, "y");
+  const quote = checkedQuote(a.quote);
+  const label = text(a.label, "label", L.labelBytes, bytes, "bytes", false) ?? "";
+  if (path === undefined && quote === undefined) invalid("an anchor needs a path or a quote");
+  return {
+    file,
+    ...(path !== undefined ? { path } : {}),
+    ...(x !== undefined ? { x } : {}),
+    ...(y !== undefined ? { y } : {}),
+    ...(quote !== undefined ? { quote } : {}),
+    label,
+  };
+}

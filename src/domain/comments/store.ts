@@ -1,0 +1,121 @@
+// Persistence: the comments tables (comment_threads, comments, comment_counters). Plain SQL in, plain
+// rows out; who may do what, the limits and the events are index.ts's. Callers that make several
+// writes wrap them in their own transaction.
+import type { Database } from "bun:sqlite";
+
+export type AnswerState = "answering" | "done" | "stopped" | "cut" | "failed";
+export type ThreadRow = {
+  id: string; artifact_id: string; n: number; version: number; anchor: string | null; created_by: string;
+  created_at: string; updated_at: string; resolved_by: string | null; resolved_at: string | null; waiting: number;
+};
+export type CountedThreadRow = ThreadRow & { count: number };
+export type CommentRow = {
+  id: string; thread_id: string; seq: number; kind: "person" | "agent" | "model"; author: string; acting_for: string;
+  text: string; created_at: string; state: AnswerState | null; error: string | null;
+};
+export type ThreadFilter = "open" | "resolved" | "all" | "waiting";
+export type ThreadState = { updatedAt: string; waiting: boolean; resolvedBy: string | null; resolvedAt: string | null };
+
+// A waiting thread is one an agent should answer: a resolved one waits for no one.
+const FILTERS: Record<ThreadFilter, string> = {
+  open: "t.resolved_at IS NULL",
+  resolved: "t.resolved_at IS NOT NULL",
+  all: "1",
+  waiting: "t.waiting = 1 AND t.resolved_at IS NULL",
+};
+
+export function isThreadFilter(raw: unknown): raw is ThreadFilter {
+  return typeof raw === "string" && Object.hasOwn(FILTERS, raw);
+}
+
+// The threads of these artifacts that pass the filter, with how many comments each has, oldest first.
+export function threadRows(db: Database, artifactIds: string[], filter: ThreadFilter): CountedThreadRow[] {
+  return db
+    .query(
+      `SELECT t.*, (SELECT COUNT(*) FROM comments c WHERE c.thread_id = t.id) AS count FROM comment_threads t
+       WHERE t.artifact_id IN (SELECT value FROM json_each(?)) AND ${FILTERS[filter]} ORDER BY t.created_at, t.n`,
+    )
+    .all(JSON.stringify(artifactIds)) as CountedThreadRow[];
+}
+
+export function threadById(db: Database, artifactId: string, id: string): ThreadRow | null {
+  return db.query("SELECT * FROM comment_threads WHERE artifact_id = ? AND id = ?").get(artifactId, id) as ThreadRow | null;
+}
+
+export function threadByNumber(db: Database, artifactId: string, n: number): ThreadRow | null {
+  return db.query("SELECT * FROM comment_threads WHERE artifact_id = ? AND n = ?").get(artifactId, n) as ThreadRow | null;
+}
+
+// Each thread's first comment, by thread id.
+export function firstComments(db: Database, threadIds: string[]): Map<string, CommentRow> {
+  const rows = db
+    .query(
+      `SELECT c.* FROM comments c WHERE c.thread_id IN (SELECT value FROM json_each(?))
+       AND c.seq = (SELECT MIN(seq) FROM comments WHERE thread_id = c.thread_id)`,
+    )
+    .all(JSON.stringify(threadIds)) as CommentRow[];
+  return new Map(rows.map((r) => [r.thread_id, r]));
+}
+
+// Oldest first.
+export function threadComments(db: Database, threadId: string): CommentRow[] {
+  return db.query("SELECT * FROM comments WHERE thread_id = ? ORDER BY seq").all(threadId) as CommentRow[];
+}
+
+export function countThreads(db: Database, artifactId: string): number {
+  return (db.query("SELECT COUNT(*) AS n FROM comment_threads WHERE artifact_id = ?").get(artifactId) as { n: number }).n;
+}
+
+export function countComments(db: Database, threadId: string): number {
+  return (db.query("SELECT COUNT(*) AS n FROM comments WHERE thread_id = ?").get(threadId) as { n: number }).n;
+}
+
+// How many open threads each of these artifacts has; an artifact with none is not in the map.
+export function openThreadCounts(db: Database, artifactIds: string[]): Map<string, number> {
+  const rows = db
+    .query(
+      `SELECT artifact_id, COUNT(*) AS n FROM comment_threads
+       WHERE artifact_id IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL GROUP BY artifact_id`,
+    )
+    .all(JSON.stringify(artifactIds)) as { artifact_id: string; n: number }[];
+  return new Map(rows.map((r) => [r.artifact_id, r.n]));
+}
+
+// The artifact's next thread number: one past the last ever given, deleted threads included.
+export function nextThreadNumber(db: Database, artifactId: string): number {
+  const row = db
+    .query(
+      `INSERT INTO comment_counters (artifact_id, last_n) VALUES (?, 1)
+       ON CONFLICT (artifact_id) DO UPDATE SET last_n = last_n + 1 RETURNING last_n`,
+    )
+    .get(artifactId) as { last_n: number };
+  return row.last_n;
+}
+
+export function insertThread(db: Database, row: Omit<ThreadRow, "resolved_by" | "resolved_at">): void {
+  db.query(
+    `INSERT INTO comment_threads (id, artifact_id, n, version, anchor, created_by, created_at, updated_at, waiting)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(row.id, row.artifact_id, row.n, row.version, row.anchor, row.created_by, row.created_at, row.updated_at, row.waiting);
+}
+
+// Adds a comment after the thread's last one.
+export function insertComment(db: Database, row: Omit<CommentRow, "seq" | "state" | "error">): void {
+  db.query(
+    `INSERT INTO comments (id, thread_id, seq, kind, author, acting_for, text, created_at)
+     VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM comments WHERE thread_id = ?), ?, ?, ?, ?, ?)`,
+  ).run(row.id, row.thread_id, row.thread_id, row.kind, row.author, row.acting_for, row.text, row.created_at);
+}
+
+export function saveThreadState(db: Database, id: string, s: ThreadState): void {
+  db.query("UPDATE comment_threads SET updated_at = ?, waiting = ?, resolved_by = ?, resolved_at = ? WHERE id = ?")
+    .run(s.updatedAt, s.waiting ? 1 : 0, s.resolvedBy, s.resolvedAt, id);
+}
+
+export function deleteThread(db: Database, id: string): void {
+  db.query("DELETE FROM comment_threads WHERE id = ?").run(id);
+}
+
+export function deleteComment(db: Database, id: string): void {
+  db.query("DELETE FROM comments WHERE id = ?").run(id);
+}

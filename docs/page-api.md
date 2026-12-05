@@ -228,8 +228,9 @@ value. What it tells depends on the current version's `user` declaration:
 - `isOwner()`, `canEdit()`, `id()`, `name()` and `email()` resolve the matching field of `me()`.
   `avatarUrl()` resolves null.
 - `can(action)` resolves whether the viewer may `"files.write"` (publish), `"assets.write"` (upload or
-  delete any asset), `"people.add"` (change the sharing) or `"data.write"` (see `db`). Any other name is
-  false. It resolves null when the call fails.
+  delete any asset), `"people.add"` (change the sharing), `"comments.read"` and `"comments.write"`
+  (read and write the artifact's comments), `"comments.moderate"` (delete anyone's comment)
+  or `"data.write"` (see `db`). Any other name is false. It resolves null when the call fails.
 - `profiles(ids)` resolves one entry per id: `{id, name, avatarUrl, color, email, isMe, guest, roles}`.
   Only people who can open the artifact resolve, and only with the `profile` scope; anyone else gets
   `name` "" and `email` null. `guest` is always false and `roles` always null.

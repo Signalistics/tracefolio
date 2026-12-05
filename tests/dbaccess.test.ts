@@ -286,11 +286,16 @@ describe("user.can", () => {
   test("every name is answered: the action table at its boundary level, false for any other", async () => {
     const id = await publishWith();
     const can = async (name: string, headers: Record<string, string>) => value(call(id, "user", "can", [name], headers));
+    await share(id, [{ principal: "user:alice", level: "view" }]);
+    for (const name of ["comments.read", "comments.write"]) expect([name, await can(name, alice)]).toEqual([name, false]);
+    await share(id, [{ principal: "user:alice", level: "comment" }]);
+    for (const name of ["comments.read", "comments.write"]) expect([name, await can(name, alice)]).toEqual([name, true]);
     await share(id, [{ principal: "user:alice", level: "interact" }]);
-    for (const name of ["files.write", "assets.write", "people.add", "nope", "", "data.read"]) expect([name, await can(name, alice)]).toEqual([name, false]);
+    for (const name of ["files.write", "assets.write", "people.add", "comments.moderate", "nope", "", "data.read"]) expect([name, await can(name, alice)]).toEqual([name, false]);
     await share(id, [{ principal: "user:alice", level: "admin" }]);
     expect(await can("files.write", alice)).toBe(true);
     expect(await can("assets.write", alice)).toBe(true);
+    expect(await can("comments.moderate", alice)).toBe(true);
     expect(await can("people.add", alice)).toBe(false);
     expect(await can("nope", alice)).toBe(false);
     expect(await can("people.add", bob)).toBe(true);
