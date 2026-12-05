@@ -27,7 +27,9 @@ function frame(event: string, data: unknown): string {
 export function eventStream(db: Database, cfg: Config, subject: StreamSubject, signal: AbortSignal): Response {
   const { artifactId, viewer, v } = subject;
   checkStoredRules(db, artifactId); // refuse up front, before any event depends on them
-  let reader = dbSubject(cfg, artifactId, viewer, subject.level);
+  // The viewer's level now, and the db reader built on it: both follow every recheck.
+  let level = subject.level;
+  let reader = dbSubject(cfg, artifactId, viewer, level);
   const encoder = new TextEncoder();
   let stop = () => {};
 
@@ -65,7 +67,8 @@ export function eventStream(db: Database, cfg: Config, subject: StreamSubject, s
           revoke();
           return;
         }
-        reader = dbSubject(cfg, artifactId, current, now);
+        level = now;
+        reader = dbSubject(cfg, artifactId, current, level);
       };
 
       const relay = (e: ChangeEvent) => {
