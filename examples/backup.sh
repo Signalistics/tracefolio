@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copies Folio's data to a backup folder: a consistent copy of the database, the stored files, and
-# the two secret files. Run it from cron or a systemd timer, as the user that owns the data folder.
+# the secret files. Run it from cron or a systemd timer, as the user that owns the data folder.
 #
 #   examples/backup.sh DATA_DIR BACKUP_DIR
 #
@@ -19,9 +19,9 @@
 # - token-secret signs the links to pages; id-secret derives the ids under which people's private
 #   page data is stored. Without id-secret, a restored database cannot find that data again
 #   (it is orphaned, not readable by anyone), so the secret files are copied with the database. They are
-#   secrets: keep BACKUP_DIR as private as DATA_DIR. If you set FOLIO_TOKEN_SECRET or
-#   FOLIO_ID_SECRET in the environment instead of using the files, keep those values somewhere
-#   safe yourself; this script cannot see them.
+#   secrets: keep BACKUP_DIR as private as DATA_DIR. If you set FOLIO_TOKEN_SECRET,
+#   FOLIO_ID_SECRET or FOLIO_MODEL_SECRET in the environment instead of using the files, keep those
+#   values somewhere safe yourself; this script cannot see them.
 # - model-secrets.key seals the model API keys saved in the database; without it they must be entered again.
 set -euo pipefail
 umask 077   # the data folder is private (mode 700); so is its copy

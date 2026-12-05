@@ -248,23 +248,26 @@ A provider is an address, an API style and, usually, a key. There are two kinds:
 
 An API style says how TraceFolio talks to the provider:
 
-| Style | TraceFolio sends requests to |
-|---|---|
-| `openai-chat` | `<base URL>/chat/completions` |
-| `openai-responses` | `<base URL>/responses` |
-| `anthropic` | `<base URL>/v1/messages` |
+| Style | TraceFolio sends requests to | Example base URL |
+|---|---|---|
+| `openai-chat` | `<base URL>/chat/completions` | `http://127.0.0.1:8080/v1` |
+| `openai-responses` | `<base URL>/responses` | `https://api.openai.com/v1` |
+| `anthropic` | `<base URL>/v1/messages` | `https://api.anthropic.com` |
 
-The base URL is the address before that part. It must be `http` or `https`, with no login, query or
-fragment (the key has its own field), and TraceFolio drops a trailing `/`. To add a local
-OpenAI-compatible server that listens on this machine:
+The base URL is the address before that part. An OpenAI-style base URL usually ends in `/v1`, and
+TraceFolio adds `/chat/completions`, `/responses` or `/models` to it. An Anthropic-style base URL is
+given without `/v1`: TraceFolio adds `/v1/messages` and `/v1/models` itself. It must be `http` or
+`https`, with no login, query or fragment (the key has its own field), and TraceFolio drops a
+trailing `/`. To add a local OpenAI-compatible server that listens on this machine:
 
 ```
 folio-admin models add-provider local http://127.0.0.1:8080/v1 openai-chat
 ```
 
 `127.0.0.1` is the machine TraceFolio runs on. The name (`local` here) is how you refer to the
-provider later: lowercase letters, digits, `.`, `_` and `-`, as for an account name. If the server
-wants a key, give it in a file, or on standard input with `-`:
+provider later: 1 to 64 characters, lowercase letters a to z, digits, dots, underscores and hyphens,
+starting with a letter or a digit, as for an account name. If the server wants a key, give it in a
+file, or on standard input with `-`:
 
 ```
 folio-admin models add-provider local http://127.0.0.1:8080/v1 openai-chat --key-file /path/to/key.txt
@@ -284,19 +287,21 @@ models for that key: in the key's form when it is saved, or later with **Edit mo
 which changes the list without the key being entered again. **Refresh** asks again. Listing waits at most 15 seconds for a provider,
 and a provider that answers with a redirect is treated as a failure.
 
-The other commands:
+All the `folio-admin models` commands:
 
 ```
 folio-admin models list                       # providers and default roles
+folio-admin models add-provider <name> <base-url> <api> [--key-file <path>|-] [--model <id>]...
 folio-admin models remove-provider <name>
 folio-admin models default-role <role> <provider>/<model>[:<level>]
 folio-admin models default-role <role> --clear
 ```
 
-`<api>` is `openai-chat`, `openai-responses` or `anthropic`. Removing a provider also removes every
-choice that named it; those roles fall back as if they had never been set. `folio-admin` must see the
-same settings as the server, as in [People and folio-admin](#people-and-folio-admin): otherwise it
-opens another data folder and seals keys under another key file.
+In `add-provider`, `<api>` is `openai-chat`, `openai-responses` or `anthropic`. Removing a
+provider also removes every choice that named it; those roles fall back as if they had never been
+set. `folio-admin` must see the same settings as the server, as in
+[People and folio-admin](#people-and-folio-admin): otherwise it opens another data folder and seals
+keys under another key file.
 
 ### Roles and the fallback
 
@@ -346,7 +351,8 @@ shows which of these it comes to and where it came from.
 
 **Test**, next to each role, sends one short fixed question ("Reply with the single word: ready")
 to the model that role uses and shows the answer, or the reason it failed. A test of a model that
-does not answer in 15 seconds says so, and nothing stored changes.
+does not answer in 15 seconds says so, and nothing stored changes. A local model that is still
+loading can take longer than that; try again once it has loaded.
 
 ### The key file
 
