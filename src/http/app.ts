@@ -20,7 +20,7 @@ import {
   assetScopeFor, assetUrl, deleteAsset, filenameFromPage, listAssets, onlyUploader, uploadAsset, uploaderOf, type AssetRow, type AssetScope,
 } from "../domain/assets";
 import {
-  changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads, type ThreadFilter,
+  changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
 } from "../domain/comments";
 import { checkDownload } from "../domain/downloads";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
@@ -62,7 +62,7 @@ const MAX_BUFFERED_BYTES = 256 * 2 ** 20;
 // document is at most 256 KiB; a storage write, the largest, holds at most two 5 MiB areas' worth).
 const MAX_JSON_BYTES = 32 * 2 ** 20;
 // A sign-in or welcome body is a few short strings; anyone may send one, so it is held far smaller.
-// So are the account and people pages' bodies.
+// So is every body read through readFields: the account, people, update, models and comments routes'.
 const SIGNIN_JSON_BYTES = 64 * 1024;
 const SESSION_ID = /^[0-9a-f]{64}$/;
 const WRONG_CREDENTIALS = "wrong name or password";
@@ -631,12 +631,14 @@ export function appHandler(
   // ---- comments: an artifact's threads (`ref` is a thread's id or number), and those waiting for an agent ----
 
   // The domain finds the viewer's level on every call and answers not_found below comment, so no
-  // level is asked here: a second check could only answer differently.
+  // level is asked here: a second check could only answer differently. A malformed body (not an
+  // object, an unknown field) is refused with 400 before any lookup, for everyone alike, so that
+  // refusal tells nothing about the artifact.
   const comments = (req: Request, url: URL, id: string, rest: string, viewer: Viewer): Promise<Response> | Response => {
     if (rest === "") {
       return byMethod(req, {
         // The domain checks `show`, after the viewer's level, so an outsider's bad value is still a 404.
-        GET: () => json({ threads: listThreads(db, viewer, id, (url.searchParams.get("show") ?? "open") as ThreadFilter) }),
+        GET: () => json({ threads: listThreads(db, viewer, id, url.searchParams.get("show") ?? "open") }),
         POST: async () => {
           const usage = 'send {"text": "...", "anchor"?: {...}, "version": n, "then"?: "agent"}';
           const { text, anchor, version, then } = await readFields(req, ["text", "anchor", "version", "then"], usage);

@@ -15,7 +15,7 @@ import { CommentError } from "./errors";
 import {
   countComments, countThreads, deleteComment, deleteThread, firstComments, insertComment, insertThread, isThreadFilter,
   nextThreadNumber, openThreadCounts, saveThreadState, threadById, threadByNumber, threadComments, threadRows,
-  type AnswerState, type CommentRow, type CountedThreadRow, type ThreadFilter, type ThreadRow, type ThreadState,
+  type AnswerState, type CommentRow, type CountedThreadRow, type ThreadRow, type ThreadState,
 } from "./store";
 
 export { CommentError, type CommentErrorCode } from "./errors";
@@ -187,7 +187,7 @@ function announce(artifactId: string, threadId: string, gone = false): void {
 
 // ---- reads ----
 
-export function listThreads(db: Database, viewer: Viewer, artifactId: string, show: ThreadFilter): ThreadView[] {
+export function listThreads(db: Database, viewer: Viewer, artifactId: string, show: unknown): ThreadView[] {
   const ctx = contextFor(db, viewer, artifactId, "comments.read");
   if (!isThreadFilter(show)) invalid("show must be open, resolved, all or waiting");
   return summaries(db, threadRows(db, [artifactId], show), () => ctx);

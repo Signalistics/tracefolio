@@ -116,8 +116,11 @@ describe("the routes", () => {
       expect(unknown.status).toBe(404);
       for (const who of [alice, nobody]) expect(await answer(who, known[i]!)).toEqual(unknown);
     }
-    // Nothing they sent was stored.
-    expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob))).threads[0].count).toBe(2);
+    // Nothing they sent was stored: one thread, still open, with its two comments.
+    const { threads } = await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob));
+    expect(threads).toHaveLength(1);
+    expect(threads[0].resolved).toBeNull();
+    expect(threads[0].count).toBe(2);
   });
 
   test("an agent token starts a thread, replies as the agent and resolves", async () => {
