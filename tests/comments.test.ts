@@ -373,6 +373,10 @@ describe("anchor", () => {
     ["a quote with an unknown key", { quote: { exact: "x", near: "y" } }],
     ["a quote that is a string", { quote: "x" }],
     ["a label that is a number", { path: "p", label: 3 }],
+    ["a label with an escape sequence", { path: "p", label: "plain \u001b[31mred" }],
+    ["a label with a newline", { path: "p", label: "one\ntwo" }],
+    ["a label with a tab", { path: "p", label: "one\ttwo" }],
+    ["a label with a C1 control", { path: "p", label: "one\u0085two" }],
     ["a string", "main > p"],
     ["an array", [{ path: "p" }]],
     ["null", null],
@@ -392,6 +396,14 @@ describe("anchor", () => {
     expect(checkedAnchor({ ...quote("the words"), label: "my label" }).label).toBe("my label");
     expect(checkedAnchor({ ...quote("the words"), label: "" }).label).toBe(""); // sent empty is sent, not left out
     expect(checkedAnchor({ path: "main > p" }).label).toBe(""); // no quote to name it by
+  });
+
+  test("a label made from a quote is one line: each run of white space or control characters in the quote is one space", () => {
+    const across = "the end of one line\n\t  and the start\u0000\u001b of the next";
+    expect(labelFor(across)).toBe("the end of one line and the start of the next");
+    expect(checkedAnchor({ path: "p", quote: { exact: across }, label: labelFor(across) }).label).toBe(labelFor(across));
+    expect(checkedAnchor({ quote: { exact: "two\r\nlines" } }).label).toBe("two lines");
+    expect(checkedText("a comment's text\n\tkeeps its lines and tabs")).toBe("a comment's text\n\tkeeps its lines and tabs");
   });
 
   test("a label made from a quote never passes the label's byte limit", () => {

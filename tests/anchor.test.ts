@@ -181,6 +181,7 @@ group("describe(range)", () => {
     const anchor = describe(range);
     expect(anchor.quote).toEqual({ exact: "ld line second", prefix: "first bo", suffix: " line" });
     expect(anchor.path).toBe("body > article:nth-of-type(1)");
+    expect(checkedAnchor(anchorOf(anchor))).toEqual(anchorOf(anchor)); // the server takes it as it is, label and all
   });
 
   test("a long selection is cut at 256 characters", () => {

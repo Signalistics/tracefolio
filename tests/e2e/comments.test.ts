@@ -438,6 +438,32 @@ describe("comment mode", () => {
     }
   });
 
+  test("a selection across two paragraphs is stored as one line of words, and its label is accepted", async () => {
+    const id = await publish(r, PAGE);
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await inFrame(page, () => {
+        const range = document.createRange();
+        range.setStart(document.getElementById("first")!.firstChild!, "First paragraph of the plan, a spot to ".length);
+        range.setEnd(document.getElementById("second")!.firstChild!, "Second paragraph".length);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+      });
+      await page.click("#folio-comment");
+      await waitFor(page, "the box", () => document.querySelector("#folio-comments-list .composer textarea") !== null);
+      await page.keyboard.type("Across the two");
+      await press(page, "#folio-comments-list .composer", "Comment");
+      await waitFor(page, "the new card", (s: string) => document.querySelector(s) !== null, card(1));
+      const [thread] = await threadsOf(id);
+      expect(thread.anchor.quote.exact).toBe("comment on. Second paragraph");
+      expect(thread.anchor.label).toBe("comment on. Second paragraph");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   test("Comment on the whole page stores a thread with no anchor and draws no pin", async () => {
     const id = await publish(r, PAGE);
     await startThread(id, { text: "on the first", anchor: quoteOf("#first", "First paragraph") });

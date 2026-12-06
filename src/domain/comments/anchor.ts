@@ -21,7 +21,10 @@ export const bytes = (s: string): number => encoder.encode(s).length;
 const chars = (s: string): number => Array.from(s).length;
 
 // C0 and C1 controls and DEL: the one pattern for control characters in what people send as comments.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const CONTROLS = "\\u0000-\\u001f\\u007f-\\u009f";
+const CONTROL = new RegExp(`[${CONTROLS}]`);
+// A run of white space or control characters, which a label made from a quote holds as one space.
+const BLANK_RUN = new RegExp(`[\\s${CONTROLS}]+`, "g");
 // Whether `text` holds a control character; with `lines`, newlines and tabs do not count.
 export const holdsControl = (text: string, lines: boolean): boolean => CONTROL.test(lines ? text.replace(/[\n\t]/g, "") : text);
 
@@ -77,11 +80,11 @@ export function firstChars(text: string, max: number): string {
   return text.slice(0, i);
 }
 
-// The name of a quote's spot when none was sent: the start of the quote, up to `labelChars` characters,
-// and shorter only where those would pass `labelBytes`, so a label made here is one that checkedAnchor
-// would accept if sent.
+// The name of a quote's spot when none was sent: the start of the quote, each run of white space or
+// control characters in it one space, up to `labelChars` characters, and shorter only where those would
+// pass `labelBytes`, so a label made here is one that checkedAnchor would accept if sent.
 export function labelFor(exact: string): string {
-  let label = firstChars(exact, ANCHOR_LIMITS.labelChars);
+  let label = firstChars(exact.replace(BLANK_RUN, " "), ANCHOR_LIMITS.labelChars);
   while (bytes(label) > ANCHOR_LIMITS.labelBytes) label = firstChars(label, chars(label) - 1);
   return label;
 }
@@ -97,7 +100,9 @@ export function checkedAnchor(raw: unknown): Anchor {
   const x = fraction(a.x, "x");
   const y = fraction(a.y, "y");
   const quote = checkedQuote(a.quote);
-  const label = text(a.label, "label", L.labelBytes, bytes, "bytes", false) ?? (quote === undefined ? "" : labelFor(quote.exact));
+  const sent = text(a.label, "label", L.labelBytes, bytes, "bytes", false);
+  if (sent !== undefined && holdsControl(sent, false)) invalid("an anchor's label is one line, and may not hold control characters, tabs or newlines");
+  const label = sent ?? (quote === undefined ? "" : labelFor(quote.exact));
   if (path === undefined && quote === undefined) invalid("an anchor needs a path or a quote");
   return {
     file,
