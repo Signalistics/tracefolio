@@ -1,7 +1,7 @@
 // The gallery: the viewer's library by scope, searchable, newest first. Display only: which
 // artifacts belong to a scope, and their order, are the API's answer.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
-import { fullTime, timeAgo } from "./format.js";
+import { commentCount, fullTime, timeAgo } from "./format.js";
 import { mountPicker } from "./picker.js";
 
 const SEARCH_DELAY_MS = 250;
@@ -24,8 +24,6 @@ let scope = askedScope ?? "mine";
 let query = params.get("q") ?? "";
 let cursor = null;
 let request = 0; // only the newest request may draw, so a slow answer never overwrites a newer one
-
-const commentCount = (n) => (n === 1 ? "1 comment" : `${n} comments`);
 
 // `keepRoom` is the page's `thumbnails`: this install can make them, so a card without its picture yet
 // still holds the space and the grid does not jump when it arrives.

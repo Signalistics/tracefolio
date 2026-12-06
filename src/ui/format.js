@@ -1,4 +1,4 @@
-// Display formatting for dates the API returns as ISO-8601 strings, and for byte counts.
+// Display formatting for dates the API returns as ISO-8601 strings, for byte counts, and for counts of comments.
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -45,3 +45,6 @@ export function fileSize(bytes) {
   }
   return `${unit === 0 || amount >= 100 ? Math.round(amount) : amount.toFixed(1).replace(/\.0$/, "")} ${UNITS[unit]}`;
 }
+
+// "1 comment", "4 comments".
+export const commentCount = (n) => (n === 1 ? "1 comment" : `${n} comments`);
