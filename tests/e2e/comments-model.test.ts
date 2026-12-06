@@ -407,7 +407,7 @@ describe("a thread left for an agent", () => {
 
       await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, bot, { text: "Done by the agent" });
       await waitFor(page, "the waiting to end", (s: string) => document.querySelector(`${s} .waiting`) === null, card(1));
-      expect(await page.$$eval(`${card(1)} .comment .who`, (els) => els.map((e) => e.textContent))).toEqual(["bob", "bot"]);
+      expect(await page.$$eval(`${card(1)} .comment .who`, (els) => els.map((e) => e.textContent))).toEqual(["bob", "bot (agent of bob)"]);
 
       await replyIn(page, 1, "Once more");
       await press(page, `${card(1)} .box`, "Leave for an agent");
