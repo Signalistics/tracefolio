@@ -276,6 +276,15 @@ describe("what is sent", () => {
     expect(sentText()).toContain("File: index.html");
   });
 
+  test("the model asked is the one the answer's author names, even when the person chooses another as it starts", async () => {
+    const id = await make();
+    const t = ask(id);
+    setChoice(db, "bob", "current", { providerId, model: "another-model", level: null }); // before the job reaches the provider
+    await answersSettled();
+    expect(fake.requests.at(-1)!.body.model).toBe("the-model");
+    expect(answer(id, t)).toMatchObject({ author: { name: "fake/the-model" }, answer: { state: "done" } });
+  });
+
   test("an agent's comment is shown to the model as the agent's name and the person it acts for", async () => {
     const id = await make();
     const t = startThread(db, bot, id, { text: "Checked by the agent.", version: 1 });

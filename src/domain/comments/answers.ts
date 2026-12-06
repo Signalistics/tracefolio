@@ -1,7 +1,7 @@
 // Domain: Send to Model. A person sends a comment to their current model, which answers as the next
 // comment in the thread, streamed to everyone looking, and changes nothing else. Owns the answer job:
-// one transaction checks the rights and limits, decides the model (its label is the answer's author)
-// and stores the person's comment with the empty answer; then the job runs unawaited, saving the text
+// one transaction checks the rights and limits, decides the model (its label is the answer's author,
+// and it is the one the job asks) and stores the person's comment with the empty answer; then the job runs unawaited, saving the text
 // and announcing it in pieces, and ends by saving how the answer ended. Running jobs are held here in
 // memory; the database says which answers are running, so the limits are counted there.
 import type { Database } from "bun:sqlite";
@@ -14,7 +14,7 @@ import { withCurrentGroups, type Viewer } from "../identity";
 import { newId } from "../ids";
 import { ask } from "../models/ask";
 import { ModelError } from "../models/errors";
-import { formatChoice, resolve } from "../models/roles";
+import { formatChoice, resolve, type ModelChoice } from "../models/roles";
 import { blobPath } from "../../store/blobs";
 import { isPageType } from "../mediatype";
 import { INDEX_FILE } from "../paths";
@@ -52,6 +52,7 @@ type Job = {
   threadId: string;
   commentId: string;
   version: number; // whose source the model is shown
+  choice: ModelChoice; // the model asked, as the answer's author names it
   controller: AbortController; // aborting it drops the request to the provider
   text: string; // the answer so far, cut at the limit
   bytes: number;
@@ -182,7 +183,7 @@ async function run(job: Job, fetchImpl: typeof fetch): Promise<void> {
     if (job.ended) return;
     const signal = job.controller.signal;
     const name = job.viewer.name;
-    const answer = await ask(job.db, job.cfg, name, { slot: "current", messages, onText: (whole, delta) => onText(job, whole, delta), signal }, fetchImpl);
+    const answer = await ask(job.db, job.cfg, name, { choice: job.choice, messages, onText: (whole, delta) => onText(job, whole, delta), signal }, fetchImpl);
     // The last piece goes out too, no sooner than pieceMs after the one before.
     if (job.text.length > job.sent) {
       if (job.timer !== null) clearTimeout(job.timer);
@@ -210,7 +211,8 @@ function askerMayStill(job: Job): boolean {
 // who may see the artifact, their groups changing, their account disabled) stops the answer; a change
 // to the thread ends the job without a word if the answer went with it.
 function startJob(
-  db: Database, cfg: AnswerConfig, viewer: Viewer, artifactId: string, threadId: string, commentId: string, version: number, fetchImpl: typeof fetch,
+  db: Database, cfg: AnswerConfig, viewer: Viewer, artifactId: string, threadId: string, commentId: string, version: number, choice: ModelChoice,
+  fetchImpl: typeof fetch,
 ): void {
   if (closing.has(db)) {
     // A request that slipped in while the server stops: nothing may hold the database open, and
@@ -219,7 +221,7 @@ function startJob(
     return;
   }
   const job: Job = {
-    db, cfg, viewer, artifactId, threadId, commentId, version, controller: new AbortController(), text: "", bytes: 0, sent: 0, sentAt: 0,
+    db, cfg, viewer, artifactId, threadId, commentId, version, choice, controller: new AbortController(), text: "", bytes: 0, sent: 0, sentAt: 0,
     timer: null, ended: false, unsubscribe: () => {}, settled: Promise.resolve(),
   };
   const stopUnlessAllowed = () => {
@@ -250,15 +252,15 @@ function needsPerson(viewer: Viewer): asserts viewer is Extract<Viewer, { kind: 
   if (viewer.kind !== "user") throw new CommentError("needs_person", "only a person signed in themself can ask a model: it runs on their model and keys");
 }
 
-// Inside the transaction that starts an answer: room for it, and the model `current` comes to now,
-// as the answer's author (ModelError no_model when there is none).
-function answerAuthor(db: Database, person: string, threadId: string): string {
+// Inside the transaction that starts an answer: room for it, and the model `current` comes to now
+// (ModelError no_model when there is none): the answer's author, and the choice the job asks.
+function answerModel(db: Database, person: string, threadId: string): { author: string; choice: ModelChoice } {
   if (countAnsweringInThread(db, threadId) > 0) throw new CommentError("busy", "this thread already has an answer coming; wait for it, or stop it");
   if (countAnsweringFor(db, person) >= ANSWERS.perPerson) {
     throw new CommentError("busy", `you have ${ANSWERS.perPerson} answers coming, the most at once; wait for one, or stop one`);
   }
   const { provider, choice } = resolve(db, person, "current");
-  return formatChoice({ providerName: provider.name, model: choice.model, level: choice.level });
+  return { author: formatChoice({ providerName: provider.name, model: choice.model, level: choice.level }), choice };
 }
 
 function foundAnswer(db: Database, threadId: string, commentId: string): CommentRow & { state: AnswerState } {
@@ -281,14 +283,15 @@ export function sendToModel(
   const text = fresh?.text ?? checkedText(input.text);
   const version = fresh?.version ?? checkedVersion(db, artifactId, input.version);
   const commentId = newId();
-  const threadId = db.transaction(() => {
+  const { threadId, choice } = db.transaction(() => {
     const now = nowIso();
     const id = fresh !== null ? addThread(db, ctx, artifactId, fresh, false, now) : addReply(db, ctx, artifactId, input.thread!, text, false, now, 2).id;
-    insertAnswer(db, { id: commentId, thread_id: id, author: answerAuthor(db, viewer.name, id), acting_for: viewer.name, created_at: now });
-    return id;
+    const model = answerModel(db, viewer.name, id);
+    insertAnswer(db, { id: commentId, thread_id: id, author: model.author, acting_for: viewer.name, created_at: now });
+    return { threadId: id, choice: model.choice };
   }).immediate();
   announce(artifactId, threadId);
-  startJob(db, cfg, viewer, artifactId, threadId, commentId, version, fetchImpl);
+  startJob(db, cfg, viewer, artifactId, threadId, commentId, version, choice, fetchImpl);
   return fullView(db, ctx, threadById(db, artifactId, threadId)!);
 }
 
@@ -314,17 +317,18 @@ export function askAgain(
   const ctx = contextFor(db, viewer, artifactId, "comments.write");
   needsPerson(viewer);
   const v = checkedVersion(db, artifactId, version);
-  const threadId = db.transaction(() => {
+  const { threadId, choice } = db.transaction(() => {
     const thread = foundThread(db, artifactId, ref);
     const row = foundAnswer(db, thread.id, commentId);
     if (!mayAskAgain(viewer, row)) throw new CommentError("forbidden", "only the person who asked may ask again");
     if (!askableAgain(row.state)) invalid("only an answer that stopped or failed can be asked again");
-    restartAnswer(db, commentId, answerAuthor(db, viewer.name, thread.id));
+    const model = answerModel(db, viewer.name, thread.id);
+    restartAnswer(db, commentId, model.author);
     touchThread(db, thread.id, nowIso());
-    return thread.id;
+    return { threadId: thread.id, choice: model.choice };
   }).immediate();
   announce(artifactId, threadId);
-  startJob(db, cfg, viewer, artifactId, threadId, commentId, v, fetchImpl);
+  startJob(db, cfg, viewer, artifactId, threadId, commentId, v, choice, fetchImpl);
   return fullView(db, ctx, threadById(db, artifactId, threadId)!);
 }
 
