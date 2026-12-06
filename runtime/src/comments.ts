@@ -109,9 +109,12 @@ export function installComments(): void {
     requestAnimationFrame(place);
   }
 
-  // Reads the found elements' boxes again (never finds them again, unless one left the document).
+  // Reads the found elements' boxes again (never finds them again, unless one left the document). Boxes
+  // are read in the window's terms and placed in the host's: they differ when a transform on the root
+  // element makes it the box the host is fixed in.
   function place(): void {
     placeQueued = false;
+    const origin = host?.getBoundingClientRect() ?? { left: 0, top: 0 };
     let left = false;
     for (const spot of spots.values()) {
       const { element, pin } = spot;
@@ -124,13 +127,15 @@ export function installComments(): void {
       }
       pin.hidden = false;
       // The pin's tip, its bottom left corner, stands on the anchor's point in the element's box.
-      pin.style.left = `${box.left + box.width * (spot.thread.anchor.x ?? 0)}px`;
-      pin.style.top = `${box.top + box.height * (spot.thread.anchor.y ?? 0) - PIN_SIZE}px`;
+      pin.style.left = `${box.left - origin.left + box.width * (spot.thread.anchor.x ?? 0)}px`;
+      pin.style.top = `${box.top - origin.top + box.height * (spot.thread.anchor.y ?? 0) - PIN_SIZE}px`;
     }
     if (outline !== null) {
       const box = mode && hovered?.isConnected ? hovered.getBoundingClientRect() : null;
       outline.hidden = box === null;
-      if (box !== null) Object.assign(outline.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+      if (box !== null) {
+        Object.assign(outline.style, { left: `${box.left - origin.left}px`, top: `${box.top - origin.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+      }
     }
     if (left) scheduleLocate();
   }

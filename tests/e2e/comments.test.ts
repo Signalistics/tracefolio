@@ -727,6 +727,25 @@ describe("pins and the panel", () => {
     }
   });
 
+  // A filter or a transform on <html> makes it the box the pins' host is placed in, instead of the window.
+  test.each([
+    ["a filter", "filter: invert(1)"],
+    ["a transform", "transform: translate(30px, 40px)"],
+  ])("with %s on the root element, a pin stands on its spot after the page is scrolled", async (_, rule) => {
+    const id = await publish(r, `<style>html { ${rule} }</style>${TALL}`);
+    await startThread(id, { text: "far away", anchor: quoteOf("#far", "The spot far down") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await inFrame(page, () => document.getElementById("far")!.scrollIntoView({ block: "center" }));
+      await untilFrame(page, "the page scrolled", () => scrollY > 1000);
+      expect(await pinOn(page, 1, "#far")).toBe(true);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   test("the pin of the thread already open brings its card into view", async () => {
     const id = await publish(r, PAGE);
     await startThread(id, { text: "The pinned one", anchor: quoteOf("#first", "First paragraph") });
