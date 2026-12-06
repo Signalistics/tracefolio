@@ -1355,6 +1355,43 @@ describe("the page is not trusted", () => {
     }
   });
 
+  test("a page holding the port hears nothing of a model's answer, while it arrives or after", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    const thread = await startThread(id, { text: "Asked of the model", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    const heard = () => inFrame(page, () => (window as unknown as Thief).heard.join("\n"));
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await untilFrame(page, "the port in the page's hands", () => (window as unknown as Thief).stolen !== undefined);
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      ANSWERS.pieceMs = 1000;
+      fake.setMode("bold");
+      try {
+        const asked = "Silver otters juggle pebbles";
+        await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, bob, { text: asked, then: "model", version: 1 });
+        await waitFor(page, "the answer arriving", (s: string) => document.querySelector(s)?.textContent?.includes("**Hel") === true, card(1));
+        const arriving = await heard();
+        await waitFor(page, "the answer ended", (s: string) =>
+          document.querySelector(`${s} strong`)?.textContent === "Hello" && !document.querySelector(s)!.textContent!.includes("Answering"), card(1));
+        const ended = await heard();
+        for (const all of [arriving, ended]) {
+          for (const word of ["comment-text", '"comments"', "Hel", asked, "Asked of the model", "model-one", "bob"]) expect(all).not.toContain(word);
+        }
+        const kinds = new Set(ended.split("\n").map((m) => JSON.parse(m)).filter((m) => typeof m.push === "string").map((m) => m.push));
+        expect(kinds.has("comments.threads")).toBe(true);
+        for (const kind of [...kinds].filter((k) => k.startsWith("comment"))) expect(["comments.threads", "comments.mode", "comments.reveal"]).toContain(kind);
+      } finally {
+        fake.reset();
+        Object.assign(ANSWERS, SAVED_ANSWERS);
+      }
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   test("a deleted thread kept open with its box leaves the list when its box is cancelled", async () => {
     const id = await publish(r, PAGE);
     const thread = await startThread(id, { text: "Soon gone", anchor: quoteOf("#first", "First paragraph") });
