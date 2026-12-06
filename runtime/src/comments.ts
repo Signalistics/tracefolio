@@ -1,8 +1,8 @@
 // Comments in the page: comment mode and the pins. The viewer shell (src/ui/comments.js) holds every
-// thread; the page is told only each open thread's id, number and anchor (less its label), and whether it was made on the
-// version shown, whether comment mode is on, and which spot to show. It tells the shell which spot was picked, which pin was clicked, which threads'
-// spots it cannot find, and that the person left comment mode. No comment's text or author ever comes
-// here. Anchors are described and found by ./anchor; nothing here decides what an anchor is.
+// thread; the page is told only each open thread's id, number and anchor (less its label), and whether
+// it was made on the version shown, whether comment mode is on, and which spot to show. It tells the
+// shell which spot was picked, which pin was clicked, which threads' spots it cannot find, and that the
+// person left comment mode. No comment's text or author ever comes here. Anchors are described and found by ./anchor; nothing here decides what an anchor is.
 //
 //   shell → page (pushes)  comments.mode {on}, comments.threads {threads: [{id, n, anchor, made}], active}, comments.reveal {id}
 //   page → shell (calls)   comments.ui: ready [], picked [anchor], pin [id], placed [{missing}], left []

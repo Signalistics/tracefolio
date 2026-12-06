@@ -11,8 +11,8 @@
 // the version shown, whether comment mode is on, and which spot to show. No comment's text or author,
 // and no stream event, ever goes to it. What it says (fromPage) is acted on only as written there: it
 // changes nothing on the server, and the requests it may cause are the read of a thread its pin opens,
-// once, and the read of the current model the first time a pin opens the panel. A pin is not acted on
-// while a box has the focus, so a page cannot take a thread from under someone typing.
+// once, and one read of the current model, when a pin opens a thread before it was ever read. A pin is
+// not acted on while a box has the focus, so a page cannot take a thread from under someone typing.
 //
 // A list gives each thread with its first comment and its count. A thread is read whole when it is
 // opened (in the panel, or by its pin), once, and again whenever a `comments` event names it. Its card
