@@ -319,12 +319,18 @@ export const dataText = (result: { value: unknown } | { done: string }): string 
 export const COMMENTS_WAIT = { pollMs: 5000 };
 
 // What is done to each piece of text other people wrote (a comment, an author's name, a spot's label,
-// an artifact's title) as it goes into a line. The command prints it as it is; the tools wrap it in a tag.
+// an artifact's title) as it goes into a line. The tools wrap it in a tag. The command adds no mark, but
+// starts each line of a piece after its first with a tab (an empty one is a lone tab), so a line that
+// starts at the left is always the start of a comment, never words inside one.
 export type Mark = (text: string) => string;
-export const unmarked: Mark = (text) => text;
+export const unmarked: Mark = (text) => text.replace(/\n/g, "\n\t");
 
 const countOf = (n: number): string => (n === 1 ? "1 comment" : `${n} comments`);
-const spoken = (c: CommentView, mark: Mark, text: string): string => `${mark(oneLine(c.author.display))}: ${mark(text)}`;
+// A comment as `<author>: <text>`; a model's answer that has not ended done has its state after the author.
+function spoken(c: CommentView, mark: Mark, text: string): string {
+  const state = c.answer !== undefined && c.answer.state !== "done" ? ` [${c.answer.state}]` : "";
+  return `${mark(oneLine(c.author.display))}${state}: ${mark(text)}`;
+}
 
 // One thread as one tab-separated line: its number, whether it is open, its spot (the label in quotes,
 // or the whole page), the version it was written on, how many comments, `waiting for an agent` when

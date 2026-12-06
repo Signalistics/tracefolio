@@ -477,7 +477,7 @@ describe("comments", () => {
     const read = await folio(["comments", id, "read", "1"], who);
     const lines = read.out.split("\n");
     expect(lines[0]).toMatch(/^#1\topen\tthe whole page\tv1\t2 comments\t.+: line one line two$/);
-    expect(lines.slice(1)).toEqual([expect.stringMatching(/^[^:]+: line one$/), "line two", expect.stringMatching(/^[^:]+: an answer$/), ""]);
+    expect(lines.slice(1)).toEqual([expect.stringMatching(/^[^:]+: line one$/), "\tline two", expect.stringMatching(/^[^:]+: an answer$/), ""]);
   });
 
   test("--waiting across two artifacts: a line naming each, then its waiting threads", async () => {
