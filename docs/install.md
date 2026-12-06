@@ -227,8 +227,8 @@ the server, or it opens a different data folder.
 
 TraceFolio keeps settings for AI models: which providers it may call, a key for each, and which
 model each kind of work uses. What reaches a provider is listing its models, the **Test** button
-(both described below), and **Send to Model** in the comments, which asks the person's `current`
-model (see [Comments](README.md#comments)).
+(both described below), and **Send to Model** (or **Ask again**) in the comments, which asks the
+person's `current` model (see [Comments](README.md#comments)).
 
 Everyone signed in with a name (not an agent token) has the **Models** page, from the gallery's
 **Models** link. Admins see two more sections there: **Providers** and **Default roles for

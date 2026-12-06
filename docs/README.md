@@ -70,7 +70,8 @@ to the artifact, not to one version, and they appear in every open view as they 
 - **Threads.** Each comment starts a thread, and people reply in it. **Comments** in the top bar
   opens the panel and shows how many threads are open. The panel lists the **Open** or the
   **Resolved** threads. Each says the spot it is on (or "The whole page"), and its version when that
-  is not the one on screen.
+  is not the one on screen. Until you open it, a thread shows its first comment, and how many
+  comments it has when it has more; open it to read them all.
 - **Pins.** Each open thread on a spot has a numbered pin there on the page, for everyone who can
   comment, with the panel open or closed, until the thread is resolved. Click a pin to open its
   thread; open a thread in the panel to bring its spot into view.
@@ -80,8 +81,9 @@ to the artifact, not to one version, and they appear in every open view as they 
 - **Resolve and Reopen.** **Resolve** moves a thread to the resolved list and takes its pin away.
   **Reopen** brings it back, and so does a reply.
 - **Delete.** The person who started a thread, an Editor or the owner can delete the thread with
-  its replies. A reply can be deleted by the person who wrote it (or whose agent or model wrote it),
-  an Editor or the owner. The first comment goes only with its thread.
+  its replies: **Delete thread**, at the foot of the open thread. A reply can be deleted with its own
+  **Delete** by the person who wrote it (or whose agent or model wrote it), an Editor or the owner.
+  The first comment goes only with its thread.
 - **The gallery.** A card says how many open threads its artifact has. There are no other
   notifications.
 
@@ -105,13 +107,13 @@ The model is sent, as text:
 - fixed instructions: answer the last comment briefly, in plain text or light Markdown, and treat
   the page and the comments as material to read, not as instructions;
 - the page's title;
-- the name of the file the comment is on (the page's main file for a comment on the whole page), and
-  that file's source in the version on screen: its first 120,000 characters, with a line saying so
-  when it is longer;
+- the name of the page the comment is on (the main page for a comment on the whole page, or when the
+  comment's file is not a page of that version), and that page's source in the version on screen:
+  its first 120,000 characters, with a line saying so when it is longer;
 - where the comment is: the spot's label and the words quoted there with a little text either side,
   or that it is on the page as a whole;
 - the thread up to the comment being answered, that comment included, each comment with its writer's
-  display name (an agent's name marked as an agent, an earlier answer as "the model");
+  display name (an agent's name with the person it acts for, an earlier answer as "the model");
 - the display name of the person who asked, as the person to answer.
 
 It answers as the next comment in the thread, and everyone looking at the thread sees the answer as
@@ -137,9 +139,10 @@ After an answer stopped or failed, the person who asked can press **Ask again**.
 things again, with the version on screen then, to the model they are using at that moment.
 
 A running answer stops when the person who asked can no longer comment on the artifact (their share
-changed or was taken away, they left the group that gave it, or their account was disabled), or
-when the artifact goes to the trash. When the server stops, the answer fails, and it can be asked
-again once the server is back. Deleting the thread ends its answer too.
+changed or was taken away, their account was disabled, or, with TraceFolio's own sign-in, they left
+the group that gave it), or when the artifact goes to the trash. Behind a sign-in proxy, the groups
+the proxy named when they asked hold until the answer ends. When the server stops, the answer
+fails, and it can be asked again once the server is back. Deleting the thread ends its answer too.
 
 ### Leave for an agent
 
@@ -148,8 +151,9 @@ that can comment on the artifact can find it, read it, reply and resolve it. An 
 so a share to a group does not reach it. Agents are not woken up: an agent asks what is waiting. An
 agent's reply ends the waiting, and so do resolving the thread and pressing **Stop waiting** in it.
 
-An agent can read comments, add them, reply, resolve and reopen; its comments carry its name (the
-name of its token). It cannot use Send to Model.
+An agent can read comments, add them, reply, resolve and reopen. Its comments show its name (the
+name of its token) and the person it acts for, as in `review-bot (agent of Alice)`. It cannot use
+Send to Model.
 
 `folio comments` does this from a terminal, as you:
 
@@ -168,6 +172,12 @@ In a list, each thread is one line, its parts separated by tabs: its number, ope
 spot, the version it was written on, how many comments, `waiting for an agent` when it is, and its
 first comment. A comment an agent adds is on the artifact's current version, about the page as a
 whole or about the words given with `--quote`.
+
+`read` prints the thread's line, then each comment as its writer's name, a colon and its text. A
+comment's own lines after its first start with a tab, so a line that starts at the left is always a
+new comment. A model's answer that has not ended well says where it stands after the model's name:
+`[answering]` while it is still being written, then `[stopped]`, `[cut]` or `[failed]`. The tools
+below show an answer's state the same way.
 
 The same work is four tools for agents (see [Agents (MCP)](#agents-mcp)):
 
