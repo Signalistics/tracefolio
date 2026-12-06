@@ -27,7 +27,7 @@ export type { AnswerState, ThreadFilter } from "./store";
 export const LIMITS = { textBytes: 4096, threads: 1000, comments: 200 };
 
 // `for`: the person, the person an agent acts for, or the person who asked a model. `display`: a
-// person's display name, else `name`.
+// person's display name, else `name`; for an agent, its name and the person it acts for (authorOf).
 export type Author = { kind: "person" | "agent" | "model"; name: string; for: string; display: string };
 export type CommentView = {
   id: string; author: Author; text: string; at: string; canDelete: boolean;
@@ -87,9 +87,16 @@ export function contextFor(db: Database, viewer: Viewer, artifactId: string, nee
 // A person's display name, else their name.
 export const displayName = (db: Database, person: string): string => getPerson(db, person)?.displayName ?? person;
 
+// How an author is shown everywhere (the panel, the command, the tools, the model's prompt). An agent's
+// name is chosen by its person and may be anyone's, so it is never shown alone.
+function shownAs(db: Database, row: CommentRow): string {
+  if (row.kind === "person") return displayName(db, row.author);
+  if (row.kind === "agent") return `${row.author} (agent of ${displayName(db, row.acting_for)})`;
+  return row.author;
+}
+
 export function authorOf(db: Database, row: CommentRow): Author {
-  const display = row.kind === "person" ? displayName(db, row.author) : row.author;
-  return { kind: row.kind, name: row.author, for: row.acting_for, display };
+  return { kind: row.kind, name: row.author, for: row.acting_for, display: shownAs(db, row) };
 }
 
 // Stop: the person who asked, or a moderator. Ask again: the person who asked, signed in themself,

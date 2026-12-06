@@ -7,6 +7,7 @@ import puppeteer, { type Browser, type CDPSession, type Frame, type Page } from 
 import { ANSWERS } from "../../src/domain/comments/answers";
 import { addInstanceProvider } from "../../src/domain/models/providers";
 import { setChoice } from "../../src/domain/models/roles";
+import { createAgentToken } from "../../src/domain/tokens";
 import { fakeProvider } from "../support/fake-provider";
 import { GATEWAY, publish, start, stop, type Running } from "../support/servers";
 
@@ -801,6 +802,24 @@ describe("pins and the panel", () => {
       await call("DELETE", `/api/artifacts/${id}/comments/${thread.id}`, alice);
       await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
       await noPins(page);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("an agent's comment is shown under its name and the person it acts for, even when its name is another person's", async () => {
+    const id = await publish(r, PAGE);
+    const thread = await startThread(id, { text: "Is this ready?" });
+    const agent = { Authorization: `Bearer ${createAgentToken(r.srv.db, "alice", "bob")}` }; // bob's token, named alice
+    await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, agent, { text: "Yes, ship it." });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await waitFor(page, "both comments", (s: string) => document.querySelectorAll(`${s} .comment`).length === 2, card(1));
+      expect(await page.$$eval(`${card(1)} .comment .who`, (els) => els.map((e) => e.textContent))).toEqual(["bob", "alice (agent of bob)"]);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();

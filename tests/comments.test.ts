@@ -173,8 +173,16 @@ describe("reply", () => {
     const id = await make();
     const t = start(id, carol, { then: "agent" });
     const after = reply(db, bot, id, t.id, { text: "done" });
-    expect(after.comments[1]!.author).toEqual({ kind: "agent", name: "bot", for: "bob", display: "bot" });
+    expect(after.comments[1]!.author).toEqual({ kind: "agent", name: "bot", for: "bob", display: "bot (agent of bob)" });
     expect(after.waiting).toBe(false);
+  });
+
+  test("an agent named like another person is shown with the person it acts for, by their display name", async () => {
+    const id = await make();
+    recordPerson(db, "carol", "Carol Sands", null, []);
+    const t = start(id);
+    const after = reply(db, { kind: "agent", name: "bob", actsFor: "carol" }, id, t.id, { text: "Yes, ship it." });
+    expect(after.comments[1]!.author).toEqual({ kind: "agent", name: "bob", for: "carol", display: "bob (agent of Carol Sands)" });
   });
 
   test("a person's reply leaves the waiting; then: agent sets it", async () => {

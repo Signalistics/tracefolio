@@ -29,7 +29,7 @@ function where(anchor: Anchor | null): string[] {
 }
 
 // `comments`: the thread so far, oldest first, each by who wrote it as the model should read it (a
-// person's display name, "<name> (an agent)", "the model"). `asker`: the person the answer is for.
+// person's display name, "<name> (agent of <person>)", "the model"). `asker`: the person the answer is for.
 export function answerMessages(input: {
   title: string; file: string; source: string; anchor: Anchor | null; comments: { who: string; text: string }[]; asker: string;
 }): AskMessage[] {

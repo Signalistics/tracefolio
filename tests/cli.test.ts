@@ -425,6 +425,7 @@ describe("comments", () => {
     const added = await folio(["comments", id, "add", "hello there"], who);
     expect([added.code, added.err]).toEqual([0, ""]);
     expect(added.out).toMatch(/^#1\topen\tthe whole page\tv1\t1 comment\t[^\t\n]+: hello there\n$/);
+    expect(added.out).toContain(`\tcommenter-${people} (agent of commenter${people}): hello there`); // the agent, and the person it acts for
     const listed = await folio(["comments", id], who);
     expect([listed.code, listed.err, listed.out]).toEqual([0, "", added.out]);
     expect((await thread(who, id, 1)).comments[0].author.kind).toBe("agent");

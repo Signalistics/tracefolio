@@ -172,11 +172,8 @@ async function messagesFor(job: Job) {
 // nothing to the model.
 const shown = (r: CommentRow): boolean => r.kind !== "model" || (r.state !== "answering" && r.text !== "");
 
-function who(db: Database, r: CommentRow): string {
-  if (r.kind === "model") return "the model";
-  const { display } = authorOf(db, r);
-  return r.kind === "agent" ? `${display} (an agent)` : display;
-}
+// A person or an agent as shown everywhere; any model's answer as "the model".
+const who = (db: Database, r: CommentRow): string => (r.kind === "model" ? "the model" : authorOf(db, r).display);
 
 async function run(job: Job, fetchImpl: typeof fetch): Promise<void> {
   try {

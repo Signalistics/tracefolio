@@ -13,7 +13,7 @@ import { createAccount, updateAccount } from "../src/domain/accounts";
 import { createArtifact, publishVersion, trashArtifact } from "../src/domain/artifacts";
 import { onChange, type ChangeEvent } from "../src/domain/changes";
 import { CommentError, type CommentErrorCode } from "../src/domain/comments/errors";
-import { readThread, removeComment, removeThread, type ThreadView } from "../src/domain/comments";
+import { readThread, removeComment, removeThread, startThread, type ThreadView } from "../src/domain/comments";
 import { ANSWERS, answersSettled, askAgain, failUnfinished, sendToModel, stopAnswer, stopAnswers } from "../src/domain/comments/answers";
 import * as prompt from "../src/domain/comments/prompt";
 import { answerMessages, PAGE_CHARS, SYSTEM_PROMPT } from "../src/domain/comments/prompt";
@@ -118,7 +118,7 @@ describe("answerMessages", () => {
     comments: [
       { who: "Bob Builder", text: "Is this right?" },
       { who: "the model", text: "Yes." },
-      { who: "bot (an agent)", text: "Checked." },
+      { who: "bot (agent of Bob Builder)", text: "Checked." },
       { who: "Bob Builder", text: "And this?" },
     ],
     asker: "Bob Builder",
@@ -135,7 +135,7 @@ describe("answerMessages", () => {
     const parts = [
       "Page: Notes", "File: index.html", "----- page source -----", PAGE, "----- end of page source -----",
       "The comment is on this spot: the paragraph", "Quoted text: The [[quick]] brown", "The thread so far:",
-      "Bob Builder: Is this right?", "the model: Yes.", "bot (an agent): Checked.", "Bob Builder: And this?",
+      "Bob Builder: Is this right?", "the model: Yes.", "bot (agent of Bob Builder): Checked.", "Bob Builder: And this?",
       "Answer the last comment, from Bob Builder.",
     ];
     let from = -1;
@@ -274,6 +274,15 @@ describe("what is sent", () => {
     await answersSettled();
     expect(sentText()).toContain("The quick brown fox");
     expect(sentText()).toContain("File: index.html");
+  });
+
+  test("an agent's comment is shown to the model as the agent's name and the person it acts for", async () => {
+    const id = await make();
+    const t = startThread(db, bot, id, { text: "Checked by the agent.", version: 1 });
+    sendToModel(db, cfg, bob, id, { thread: t.id, text: "Is it right?", version: 1 });
+    await answersSettled();
+    expect(sentText()).toContain("bot (agent of Bob Builder): Checked by the agent.");
+    expect(sentText()).not.toContain("(an agent)");
   });
 
   test("an anchor on a file of the version that is not a page: index.html and its source, none of the file's bytes", async () => {
