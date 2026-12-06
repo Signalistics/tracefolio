@@ -345,7 +345,14 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     try {
       if (msg.cap === "comments.ui") {
         // For the shell alone, answered here at once, and only while this document is the one in the frame.
-        if (session === mine) onComments(msg.method, Array.isArray(msg.args) ? msg.args : []);
+        // Always with null: a fault in the comments code is logged here, never told to the page.
+        if (session === mine) {
+          try {
+            onComments(msg.method, Array.isArray(msg.args) ? msg.args : []);
+          } catch (err) {
+            console.error("Folio: the comments panel failed on a call from the page", err);
+          }
+        }
         reply = { id: msg.id, ok: true, value: null };
       } else if (msg.cap === "storage" && msg.method === "flushed") {
         // The page's answer to flush(): its storage is saved. Nothing for the server.

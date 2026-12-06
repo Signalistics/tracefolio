@@ -6,11 +6,13 @@
 // canAskAgain), which model Send to Model asks (/api/models), and checks all that is sent, refusing in
 // its own words what it will not do.
 //
-// The page in the frame is not trusted. It is told only the open threads' ids, numbers and anchors (and
-// whether each was made on the version shown), whether comment mode is on, and which spot to show. No
-// comment's text or author, and no stream event, ever goes to it. What it says (fromPage) is acted on
-// only as written there: it changes nothing on the server, and the one request it may cause is the read
-// of a thread its pin opens, once.
+// The page in the frame is not trusted. It is told only the open threads' ids, numbers and spots (an
+// anchor less its label, which may be anyone's words sent through the API), whether each was made on
+// the version shown, whether comment mode is on, and which spot to show. No comment's text or author,
+// and no stream event, ever goes to it. What it says (fromPage) is acted on only as written there: it
+// changes nothing on the server, and the requests it may cause are the read of a thread its pin opens,
+// once, and the read of the current model the first time a pin opens the panel. A pin is not acted on
+// while a box has the focus, so a page cannot take a thread from under someone typing.
 //
 // A list gives each thread with its first comment and its count. A thread is read whole when it is
 // opened (in the panel, or by its pin), once, and again whenever a `comments` event names it. Its card
@@ -100,13 +102,17 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   // ---- what the page is told ----
 
+  // An anchor as the page is told it: where the spot is (file, path, point, quote), never its label.
+  const SPOT_KEYS = ["file", "path", "x", "y", "quote"];
+  const spotOf = (anchor) => Object.fromEntries(SPOT_KEYS.filter((key) => Object.hasOwn(anchor, key)).map((key) => [key, anchor[key]]));
+
   // The open threads with a spot, each saying whether it was made on the version shown (where the page
   // trusts its path when its words changed); the one open in the panel, while the panel is, has its pin marked.
   function sendThreads() {
     const pinned = allowed ? openViews().filter((v) => v.anchor !== null && !gone.has(v.id)) : [];
     const shownVersion = versionOnScreen();
     pushToPage("comments.threads", {
-      threads: pinned.map(({ id, n, anchor, version }) => ({ id, n, anchor, made: version === shownVersion })),
+      threads: pinned.map(({ id, n, anchor, version }) => ({ id, n, anchor: spotOf(anchor), made: version === shownVersion })),
       active: !panel.hidden && pinned.some((v) => v.id === active) ? active : null,
     });
   }
@@ -397,8 +403,9 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     boxes.get(NEW)?.textarea.focus();
   }
 
-  // `fromPanel`: the person opened it here, so its spot is shown in the page. Opened either way, by
-  // the person or by its pin, it is read whole if it is not yet.
+  // `fromPanel`: the person opened it here, so its spot is shown in the page, and the current model is
+  // read again. Opened by its pin, the model is read only if it never was. Opened either way, the thread
+  // is read whole if it is not yet.
   function openThread(id, fromPanel) {
     const view = viewOf(id);
     if (!view) return;
@@ -412,7 +419,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     asking = null;
     if (!gone.has(id)) filter = isOpen(view) ? "open" : "resolved";
     panel.hidden = false;
-    void readModels();
+    if (fromPanel || modelReads === 0) void readModels();
     changed();
     if (fromPanel) pushToPage("comments.reveal", { id });
     readWhole(id);
@@ -549,9 +556,14 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   // ---- what comes in ----
 
+  // Whether one of the boxes is being typed in. A real click on a pin in the page takes the focus from
+  // it before the pin's call arrives.
+  const typing = () => [...boxes.values()].some((box) => box.textarea === document.activeElement);
+
   // The page's `comments.ui` calls. None is trusted: a pick counts only while the shell has turned
   // comment mode on, and only opens the box; a pin or a list of missing spots counts only for threads
-  // held here. None changes anything on the server; a pin's thread, opened, may be read once (readWhole).
+  // held here, and a pin not while a box is being typed in. None changes anything on the server; a pin's
+  // thread, opened, may be read once (readWhole).
   function fromPage(method, args) {
     if (!allowed) return;
     if (method === "ready") {
@@ -570,7 +582,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     } else if (method === "pin") {
       const [id] = args;
       const view = typeof id === "string" ? viewOf(id) : undefined;
-      if (view && isOpen(view) && view.anchor !== null && !gone.has(id)) openThread(id, false);
+      if (view && isOpen(view) && view.anchor !== null && !gone.has(id) && !typing()) openThread(id, false);
     } else if (method === "placed") {
       const ids = isObject(args[0]) && Array.isArray(args[0].missing) ? args[0].missing : null;
       if (ids === null) return;

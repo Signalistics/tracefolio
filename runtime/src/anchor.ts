@@ -252,7 +252,7 @@ export type FindOptions = { made?: boolean };
 // (`made`), when the element the path names is. With no quote, the path alone.
 // Each anchor: one indexOf scan of the read text for the quote, and up to prefix + suffix character
 // comparisons at each place it is found.
-export function finder(doc: Document): (anchor: Anchor, options?: FindOptions) => Spot | null {
+export function finder(doc: Document): (anchor: Omit<Anchor, "label">, options?: FindOptions) => Spot | null {
   let reading: Reading | undefined;
   return (anchor, { made = false } = {}) => {
     const named = anchor.path === undefined ? null : elementAt(doc, anchor.path);
@@ -284,7 +284,7 @@ export function finder(doc: Document): (anchor: Anchor, options?: FindOptions) =
 }
 
 // One anchor's spot in `doc` (see finder): one walk of the body building its read text.
-export function locate(anchor: Anchor, doc: Document, options?: FindOptions): Spot | null {
+export function locate(anchor: Omit<Anchor, "label">, doc: Document, options?: FindOptions): Spot | null {
   return finder(doc)(anchor, options);
 }
 

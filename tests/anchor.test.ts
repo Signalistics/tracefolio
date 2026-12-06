@@ -288,7 +288,7 @@ group("locate", () => {
     expect(locate(anchorOf({ ...described, path: "body > p:nth-of-type(1)" }), doc)?.element).toBe(p1);
     expect(locate(anchorOf({ ...described, path: "body > p:nth-of-type(1)" }), doc)?.range?.startContainer.parentNode).toBe(p1);
     // with no context to tell them apart, the first in document order
-    const bare = locate({ file: "index.html", quote: { exact: "hello there", prefix: "", suffix: "" }, label: "" }, doc);
+    const bare = locate({ file: "index.html", quote: { exact: "hello there", prefix: "", suffix: "" } }, doc);
     expect(bare?.element).toBe(one(doc, "p:nth-of-type(1)"));
   });
 

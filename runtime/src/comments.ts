@@ -1,5 +1,5 @@
 // Comments in the page: comment mode and the pins. The viewer shell (src/ui/comments.js) holds every
-// thread; the page is told only each open thread's id, number and anchor, and whether it was made on the
+// thread; the page is told only each open thread's id, number and anchor (less its label), and whether it was made on the
 // version shown, whether comment mode is on, and which spot to show. It tells the shell which spot was picked, which pin was clicked, which threads'
 // spots it cannot find, and that the person left comment mode. No comment's text or author ever comes
 // here. Anchors are described and found by ./anchor; nothing here decides what an anchor is.
@@ -13,8 +13,9 @@ import type { Anchor } from "../../src/domain/comments/anchor";
 import { describe, fileOf, finder } from "./anchor";
 import { call, onPush } from "./bridge";
 
-// `made`: the thread was made on the version of the page shown (see FindOptions in ./anchor).
-type Thread = { id: string; n: number; anchor: Anchor; made: boolean };
+// `anchor`: the thread's anchor less its label, which the page is never told. `made`: the thread was
+// made on the version of the page shown (see FindOptions in ./anchor).
+type Thread = { id: string; n: number; anchor: Omit<Anchor, "label">; made: boolean };
 // A thread of this file and where its spot is: the element found (null: not found), since when it has
 // gone unfound, whether it is to be looked for at the next pass (new, or its anchor changed), and its pin.
 type Spot = { thread: Thread; element: Element | null; unfoundSince: number | null; stale: boolean; pin: HTMLButtonElement };

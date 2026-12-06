@@ -731,6 +731,30 @@ describe("pins and the panel", () => {
     }
   });
 
+  test("a real click on another thread's pin while typing in a box opens that thread, and the box keeps its text", async () => {
+    const id = await publish(r, PAGE);
+    await startThread(id, { text: "On the first", anchor: quoteOf("#first", "First paragraph") });
+    await startThread(id, { text: "On the second", anchor: quoteOf("#second", "Second paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Half typed");
+      expect(await pinOn(page, 2, "#second")).toBe(true);
+      const pin = (await pins(page)).find((p) => p.text === "2")!;
+      const frameBox = (await (await page.$("#folio-frame"))!.boundingBox())!;
+      await page.mouse.click(frameBox.x + pin.left + 8, frameBox.y + pin.bottom - 8);
+      await waitFor(page, "thread 2 open", (s: string) => document.querySelector(s)?.classList.contains("active") === true, card(2));
+      await pressOn(page, `${card(1)} .where`);
+      await page.waitForSelector(`${card(1)} .box textarea`, { timeout: WAIT_MS });
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Half typed");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   test("reply, Resolve, Reopen, delete a reply and the thread after the question", async () => {
     const id = await publish(r, PAGE);
     await startThread(id, { text: "Starting words", anchor: quoteOf("#first", "First paragraph") });
@@ -1019,7 +1043,8 @@ describe("the page is not trusted", () => {
 
   test("a page holding the port: a pick with the mode off and a pin for a thread not held do nothing; a pin reads its thread once", async () => {
     const id = await publish(r, `${PAGE}${PORT_THIEF}`);
-    const thread = await startThread(id, { text: "Start of it", anchor: quoteOf("#first", "First paragraph") });
+    // The label is the caller's own words over the API: the page is never told it.
+    const thread = await startThread(id, { text: "Start of it", anchor: { ...quoteOf("#first", "First paragraph"), label: "Planted label words" } });
     await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, bob, { text: "A reply not read yet" });
     const tab = await openViewer(id);
     const { page } = tab;
@@ -1064,8 +1089,79 @@ describe("the page is not trusted", () => {
       // What the page heard from the shell: thread lists, the mode; no comment's text and no author.
       const heard = await inFrame(page, () => (window as unknown as Thief).heard.join("\n"));
       expect(heard).toContain('"push":"comments.threads"');
-      for (const word of ["Start of it", "A reply not read yet", "bob"]) expect(heard).not.toContain(word);
+      for (const word of ["Start of it", "A reply not read yet", "bob", "Planted label words", '"label"']) expect(heard).not.toContain(word);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("a page's pins switching between two threads read the current model once, and each thread once", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    const one = await startThread(id, { text: "On the first", anchor: quoteOf("#first", "First paragraph") });
+    const two = await startThread(id, { text: "On the second", anchor: quoteOf("#second", "Second paragraph") });
+    for (const t of [one, two]) await call("POST", `/api/artifacts/${id}/comments/${t.id}/replies`, bob, { text: "A reply, so the thread is read whole" });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    const say = (n: number, method: string, args: unknown[]) =>
+      inFrame(page, (n: number, method: string, args: unknown[]) => (window as unknown as Thief).say(n, method, args), n, method, args);
+    const modelReads = () => tab.requests.filter((q) => q === "GET /api/models").length;
+    try {
+      expect(await pinOn(page, 2, "#second")).toBe(true);
+      await untilFrame(page, "the port in the page's hands", () => (window as unknown as Thief).stolen !== undefined);
+      const before = modelReads(); // the shell's own, as it starts
+      for (let i = 0; i < 20; i++) await say(9300 + i, "pin", [i % 2 === 0 ? one.id : two.id]);
+      await waitFor(page, "thread 2 open", (s: string) => document.querySelector(s)?.classList.contains("active") === true, card(2));
+      await Bun.sleep(300); // time for any request the pins caused
+      expect(modelReads()).toBe(before + 1); // the first pin's, for the panel's boxes; none after it
+      for (const t of [one, two]) expect(tab.requests.filter((q) => q === `GET /api/artifacts/${id}/comments/${t.id}`)).toHaveLength(1);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("a page's pin while a box has the focus changes nothing", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    await startThread(id, { text: "On the first", anchor: quoteOf("#first", "First paragraph") });
+    const two = await startThread(id, { text: "On the second", anchor: quoteOf("#second", "Second paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      expect(await pinOn(page, 2, "#second")).toBe(true);
+      await untilFrame(page, "the port in the page's hands", () => (window as unknown as Thief).stolen !== undefined);
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Half typed");
+      expect(await inFrame(page, (id: string) => (window as unknown as Thief).say(9400, "pin", [id]), two.id)).toEqual({ id: 9400, ok: true, value: null });
+      await Bun.sleep(300); // time for the pin to be acted on, had it been
+      expect(await page.$eval(card(1), (e) => e.classList.contains("active"))).toBe(true);
+      expect(await page.$eval(card(2), (e) => e.classList.contains("active"))).toBe(false);
+      expect(await page.evaluate((s: string) => document.activeElement === document.querySelector(s), `${card(1)} .box textarea`)).toBe(true);
+      expect(await page.$eval(`${card(1)} .box textarea`, (e) => (e as HTMLTextAreaElement).value)).toBe("Half typed");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("a fault in the shell's comments code is not told to the page: its call is answered as any other", async () => {
+    const id = await publish(r, `${PAGE}${PORT_THIEF}`);
+    const thread = await startThread(id, { text: "On the first", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      expect(await pinOn(page, 1, "#first")).toBe(true);
+      await untilFrame(page, "the port in the page's hands", () => (window as unknown as Thief).stolen !== undefined);
+      // The pin opens the thread, which brings its card into view: that throws, in the shell.
+      await page.evaluate(() => {
+        Element.prototype.scrollIntoView = () => {
+          throw new Error("Words of the shell's own fault");
+        };
+      });
+      expect(await inFrame(page, (id: string) => (window as unknown as Thief).say(9500, "pin", [id]), thread.id)).toEqual({ id: 9500, ok: true, value: null });
+      const heard = await inFrame(page, () => (window as unknown as Thief).heard.join("\n"));
+      expect(heard).not.toContain("Words of the shell's own fault");
     } finally {
       await tab.page.close();
     }
