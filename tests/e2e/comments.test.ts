@@ -771,11 +771,11 @@ describe("pins and the panel", () => {
       await press(page, `${card(1)} .question`, "Delete");
       await waitFor(page, "the reply to go", (s: string) => document.querySelectorAll(`${s} .comment`).length === 1, card(1));
 
-      await press(page, `${card(1)} .actions`, "Delete");
+      await press(page, `${card(1)} .actions`, "Delete thread");
       expect(await textOf(page, `${card(1)} .question`)).toContain("Delete this thread and its replies?");
       await press(page, `${card(1)} .question`, "Cancel");
       expect(await page.$(`${card(1)} .question`)).toBeNull();
-      await press(page, `${card(1)} .actions`, "Delete");
+      await press(page, `${card(1)} .actions`, "Delete thread");
       await press(page, `${card(1)} .question`, "Delete");
       await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
       expect(await threadsOf(id)).toEqual([]);
@@ -798,10 +798,46 @@ describe("pins and the panel", () => {
       expect(await pinOn(page, 1, "#second")).toBe(true);
       await waitFor(page, "the count", () => document.querySelector("#folio-comments-toggle")?.textContent?.replace(/\s+/g, " ").trim() === "Comments 1");
       await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, alice, { text: "And a reply" });
+      // Not open in the panel, the card says how many comments there are; opened, it shows them.
+      await waitFor(page, "the count of alice's comments", (s: string) => document.querySelector(`${s} .thread-count`)?.textContent === "2 comments", card(1));
+      await pressOn(page, `${card(1)} .where`);
       await waitFor(page, "alice's reply", (s: string) => document.querySelector(s)?.textContent?.includes("And a reply") === true, card(1));
+      await press(page, "#folio-comments", "Open"); // the thread is left, so a delete takes its card away
       await call("DELETE", `/api/artifacts/${id}/comments/${thread.id}`, alice);
       await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
       await noPins(page);
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
+  test("a card not open shows the first comment and how many comments the thread has, live too; opened, it shows every comment", async () => {
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    const thread = await startThread(id, { text: "First words" });
+    await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, alice, { text: "A reply made before" });
+    await startThread(id, { text: "A thread of one" });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    const texts = (n: number) => page.$$eval(`${card(n)} .comment .text`, (els) => els.map((e) => e.textContent));
+    const countOf = (n: number) => page.$eval(card(n), (e) => e.querySelector(".thread-count")?.textContent ?? null);
+    try {
+      await openPanel(page);
+      await waitFor(page, "the count on card 1", (s: string) => document.querySelector(`${s} .thread-count`)?.textContent === "2 comments", card(1));
+      expect(await texts(1)).toEqual(["First words"]);
+      expect(await texts(2)).toEqual(["A thread of one"]);
+      expect(await countOf(2)).toBeNull(); // a thread of one says no count
+
+      await call("POST", `/api/artifacts/${id}/comments/${thread.id}/replies`, alice, { text: "A live reply" });
+      await waitFor(page, "the new count on card 1", (s: string) => document.querySelector(`${s} .thread-count`)?.textContent === "3 comments", card(1));
+      expect(await texts(1)).toEqual(["First words"]);
+
+      await pressOn(page, `${card(1)} .where`);
+      await waitFor(page, "every comment of thread 1", (s: string) => document.querySelectorAll(`${s} .comment`).length === 3, card(1));
+      expect(await texts(1)).toEqual(["First words", "A reply made before", "A live reply"]);
+      expect(await countOf(1)).toBeNull();
+      expect(await texts(2)).toEqual(["A thread of one"]);
       expect(tab.errors).toEqual([]); // the page and the shell threw nothing
     } finally {
       await tab.page.close();

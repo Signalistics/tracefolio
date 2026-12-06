@@ -232,7 +232,7 @@ describe("the line under the buttons", () => {
 describe("an answer", () => {
   test("grows in the asker's panel and in another open view, then is the model's, in full", async () => {
     useFake("bob");
-    ANSWERS.pieceMs = 1000; // "Hel" stays on screen alone for a second before the rest
+    ANSWERS.pieceMs = 2000; // "Hel" stays on screen alone for two seconds before the rest: time for the other view to open the thread
     const id = await publish(r, PAGE);
     await grant(id, "comment");
     const owner = await openViewer(id, bob);
@@ -243,6 +243,7 @@ describe("an answer", () => {
       await recordAnswer(owner.page, 1);
       await recordAnswer(other.page, 1);
       await press(owner.page, "#folio-comments-list .composer", "Send to Model");
+      await pressOn(other.page, `${card(1)} .where`); // a card shows every comment once it is open
       for (const { page } of [owner, other]) {
         await untilText(page, `${answer(1)} .text`, "Hel");
         await untilHolds(page, `${answer(1)} .answer`, "Answering…");
@@ -315,6 +316,7 @@ describe("an answer", () => {
       await untilText(owner.page, `${answer(1)} .answer-reason`, error);
       expect(await hasButton(owner.page, answer(1), "Ask again")).toBe(true);
 
+      await pressOn(other.page, `${card(1)} .where`); // a card shows every comment once it is open
       await untilText(other.page, `${answer(1)} .answer`, "The model could not answer.");
       expect(await other.page.$(`${answer(1)} .answer-reason`)).toBeNull();
       expect(await hasButton(other.page, answer(1), "Ask again")).toBe(false);

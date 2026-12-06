@@ -13,7 +13,8 @@
 // of a thread its pin opens, once.
 //
 // A list gives each thread with its first comment and its count. A thread is read whole when it is
-// opened (in the panel, or by its pin), once, and again whenever a `comments` event names it.
+// opened (in the panel, or by its pin), once, and again whenever a `comments` event names it. Its card
+// shows the first comment and the count until it is opened, however much of it has been read.
 //
 // Here are the state, the requests, the stream's events and what the page is told; comment-cards.js
 // draws the cards, kept by thread id and updated in place.

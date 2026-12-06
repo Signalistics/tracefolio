@@ -7,7 +7,7 @@
 // light Markdown made of DOM nodes (richtext.js); every other word from people, agents and models goes in
 // as text. What a viewer may do is the views' flags; what each control does, comments.js's.
 import { el } from "./dom.js";
-import { fullTime, timeAgo } from "./format.js";
+import { commentCount, fullTime, timeAgo } from "./format.js";
 import { richText } from "./richtext.js";
 
 // A button whose click is its own, not the card's under it.
@@ -189,7 +189,7 @@ function questionRow(confirm, cancel) {
 // `update(state)` draws it as `state` says:
 //   view       the thread's view
 //   open       the thread is not resolved
-//   active     it is the thread open in the panel
+//   active     it is the thread open in the panel: every comment is shown, not only the first and the count
 //   gone       it was deleted while open in the panel
 //   spotGone   its spot cannot be found in the document in the frame
 //   onScreen   the version on screen (the card says v<n> when the thread's is another)
@@ -209,8 +209,9 @@ export function threadCard(act) {
   const waiting = el("div", "waiting");
   waiting.append(el("span", "", "Waiting for an agent"), requestButton("Stop waiting", "button small plain", () => act.stopWaiting()));
   const question = questionRow(() => act.confirm(state.asking.comment), () => act.cancelQuestion());
+  const count = el("p", "thread-count");
   const actions = el("div", "actions");
-  actions.append(button("Delete", "button small plain", () => act.ask(undefined)));
+  actions.append(button("Delete thread", "button small plain", () => act.ask(undefined)));
   const error = el("p", "box-error error");
   node.addEventListener("click", () => {
     if (!state.active) act.open();
@@ -234,8 +235,10 @@ export function threadCard(act) {
     const noteText = gone ? "This thread was deleted." : detached ? "The spot this was on is not on this version." : null;
     if (noteText !== null) setText(note, noteText);
 
+    // Open in the panel, the card shows every comment; else the first, and how many the thread has when
+    // it has more, so the card looks the same whatever of the thread this tab has read.
     const seen = new Set();
-    const shownItems = view.comments.map((comment) => {
+    const shownItems = (active ? view.comments : view.comments.slice(0, 1)).map((comment) => {
       seen.add(comment.id);
       let item = items.get(comment.id);
       if (item === undefined) {
@@ -246,6 +249,8 @@ export function threadCard(act) {
       return item.node;
     });
     for (const id of [...items.keys()]) if (!seen.has(id)) items.delete(id);
+    const counted = !active && view.count > 1;
+    if (counted) setText(count, commentCount(view.count));
 
     const asked = asking !== null && !gone;
     if (asked) question.ask(asking.comment === undefined ? "Delete this thread and its replies?" : "Delete this comment?");
@@ -255,6 +260,7 @@ export function threadCard(act) {
       head,
       ...(noteText !== null ? [note] : []),
       ...shownItems,
+      ...(counted ? [count] : []),
       ...(view.waiting && !gone ? [waiting] : []),
       ...(asked ? [question.node] : []),
       ...(active ? [state.box.node] : []),

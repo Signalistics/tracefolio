@@ -715,6 +715,13 @@ a.wordmark {
   float: right;
 }
 
+/* A card not open in the panel: how many comments its thread has. */
+.thread-count {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* A comment's text as light Markdown (richtext.js). */
 .comment .text > * {
   margin: 4px 0 0;
