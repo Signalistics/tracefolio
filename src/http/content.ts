@@ -9,7 +9,7 @@ import { accessEpoch, getArtifact, getVersion, type ManifestEntry } from "../dom
 import { isDisabled } from "../domain/accounts";
 import { ASSET_PATH, POSTER_TYPE, findAsset } from "../domain/assets";
 import { cdnEntry } from "../domain/cdn";
-import { baseType, isTextType } from "../domain/mediatype";
+import { isPageType, isTextType } from "../domain/mediatype";
 import { PAGE_PREFIX, pageAddress } from "../domain/paths";
 import { isTabId, readStorage, storageScript } from "../domain/storage";
 import { verifyViewToken, type ViewGrant } from "../domain/viewtoken";
@@ -167,7 +167,7 @@ async function pageFile(db: Database, cfg: Config, req: Request, rest: string, r
   // Own properties only: a path such as "constructor" must not find something on Object.prototype.
   if (filePath === null || !Object.hasOwn(version.manifest, filePath)) return notFound();
   const entry = version.manifest[filePath] as ManifestEntry;
-  if (baseType(entry.type) !== "text/html") return blob(cfg, req, entry.sha, entry.type);
+  if (!isPageType(entry.type)) return blob(cfg, req, entry.sha, entry.type);
   const res = await htmlFile(db, cfg, req, entry, grant, route, anonymous);
   res.headers.append("Vary", "Sec-Fetch-Dest"); // one URL, two bodies: a cached one must not answer the other kind of request
   return res;
