@@ -1355,6 +1355,26 @@ describe("the page is not trusted", () => {
     }
   });
 
+  test("a deleted thread kept open with its box leaves the list when its box is cancelled", async () => {
+    const id = await publish(r, PAGE);
+    const thread = await startThread(id, { text: "Soon gone", anchor: quoteOf("#first", "First paragraph") });
+    const tab = await openViewer(id);
+    const { page } = tab;
+    try {
+      await openPanel(page);
+      await pressOn(page, `${card(1)} .where`);
+      await page.type(`${card(1)} .box textarea`, "Never sent");
+      await call("DELETE", `/api/artifacts/${id}/comments/${thread.id}`, bob);
+      await waitFor(page, "the thread said to be deleted", (s: string) => document.querySelector(s)?.textContent?.includes("This thread was deleted.") === true, card(1));
+      await press(page, `${card(1)} .box`, "Cancel");
+      await waitFor(page, "the card to go", (s: string) => document.querySelector(s) === null, card(1));
+      expect(await textOf(page, "#folio-comments-list")).toBe("No open comments. Press Comment, then click the page.");
+      expect(tab.errors).toEqual([]); // the page and the shell threw nothing
+    } finally {
+      await tab.page.close();
+    }
+  });
+
   test("no comment text, no author and no model's answer is ever in the framed document", async () => {
     const id = await publish(r, PAGE);
     await grant(id, "comment");

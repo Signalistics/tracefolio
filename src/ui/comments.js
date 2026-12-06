@@ -313,10 +313,12 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     }
   }
 
+  // A box's Cancel leaves its thread; a deleted one goes with it.
   function cancel(key) {
     boxes.delete(key);
     if (key === NEW) composing = null;
     else if (active === key) active = null;
+    if (gone.has(key)) drop(key);
     changed();
   }
 
