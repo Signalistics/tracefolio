@@ -5,6 +5,9 @@ import { firstChars, type Anchor } from "./anchor";
 
 // The page source sent is its first PAGE_CHARS characters (code points, so none is split in two).
 export const PAGE_CHARS = 120_000;
+// How much of the page's file is read for it: a character is at most 4 bytes as UTF-8, so a file longer
+// than this always gives more than PAGE_CHARS characters, and the cut line still shows.
+export const PAGE_BYTES = PAGE_CHARS * 4 + 4;
 
 export const SYSTEM_PROMPT = `You are answering a comment that a person left on a web page. You are shown the page as its source.
 

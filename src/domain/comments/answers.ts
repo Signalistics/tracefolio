@@ -7,7 +7,7 @@
 import type { Database } from "bun:sqlite";
 import type { Config } from "../../config";
 import { ACTION_LEVELS, atLeast, levelFor } from "../access";
-import { getArtifact, getVersion } from "../artifacts";
+import { getArtifact, getVersion, type Manifest } from "../artifacts";
 import { isDisabled } from "../accounts";
 import { emitChange, onChange, onPersonChange } from "../changes";
 import { withCurrentGroups, type Viewer } from "../identity";
@@ -16,14 +16,15 @@ import { ask } from "../models/ask";
 import { ModelError } from "../models/errors";
 import { formatChoice, resolve } from "../models/roles";
 import { blobPath } from "../../store/blobs";
+import { isPageType } from "../mediatype";
 import { INDEX_FILE } from "../paths";
-import { bytes, invalid } from "./anchor";
+import { bytes, invalid, type Anchor } from "./anchor";
 import { CommentError } from "./errors";
 import {
   NO_SUCH_COMMENT, addReply, addThread, announce, askableAgain, authorOf, checkedNewThread, checkedText, checkedVersion, contextFor,
   displayName, foundThread, fullView, mayAskAgain, mayStop, nowIso, storedAnchor, type ThreadView,
 } from "./index";
-import { answerMessages } from "./prompt";
+import { answerMessages, PAGE_BYTES } from "./prompt";
 import {
   answerExists, commentById, countAnsweringFor, countAnsweringInThread, endAnswer, failAnswering, insertAnswer, restartAnswer,
   saveAnswerText, threadById, threadComments, touchAnsweringThreads, touchThread, type AnswerState, type CommentRow,
@@ -139,9 +140,16 @@ function onText(job: Job, whole: string, delta: string): void {
   else job.timer ??= setTimeout(() => flush(job), wait);
 }
 
-// What the model is shown: the page as the named version has the anchor's file (the page itself when
-// the version has no such file), and the thread up to the answer. Null when the answer, its thread or
-// its artifact is gone.
+// The file of the version the model is shown: the anchor's when the version has it and it is a page,
+// else the version's own page (INDEX_FILE).
+function pageFile(manifest: Manifest, anchor: Anchor | null): string {
+  const wanted = anchor?.file ?? INDEX_FILE;
+  return Object.hasOwn(manifest, wanted) && isPageType(manifest[wanted]!.type) ? wanted : INDEX_FILE;
+}
+
+// What the model is shown: the start of the page the comment is on (see pageFile) as the named version
+// has it, no more of it read than PAGE_BYTES, and the thread up to the answer. Null when the answer,
+// its thread or its artifact is gone.
 async function messagesFor(job: Job) {
   const { db, artifactId } = job;
   const thread = threadById(db, artifactId, job.threadId);
@@ -151,9 +159,9 @@ async function messagesFor(job: Job) {
   const at = rows.findIndex((r) => r.id === job.commentId);
   if (thread === null || artifact === null || version === null || at === -1) return null;
   const anchor = storedAnchor(thread);
-  const wanted = anchor?.file ?? INDEX_FILE;
-  const file = Object.hasOwn(version.manifest, wanted) ? wanted : INDEX_FILE;
-  const source = new TextDecoder().decode(await Bun.file(blobPath(job.cfg.dataDir, version.manifest[file]!.sha)).bytes());
+  const file = pageFile(version.manifest, anchor);
+  const start = await Bun.file(blobPath(job.cfg.dataDir, version.manifest[file]!.sha)).slice(0, PAGE_BYTES).bytes();
+  const source = new TextDecoder().decode(start);
   return answerMessages({
     title: artifact.title, file, source, anchor, comments: rows.slice(0, at).filter(shown).map((r) => ({ who: who(db, r), text: r.text })),
     asker: displayName(db, rows[at]!.acting_for),

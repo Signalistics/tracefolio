@@ -15,6 +15,7 @@ import { onChange, type ChangeEvent } from "../src/domain/changes";
 import { CommentError, type CommentErrorCode } from "../src/domain/comments/errors";
 import { readThread, removeComment, removeThread, type ThreadView } from "../src/domain/comments";
 import { ANSWERS, answersSettled, askAgain, failUnfinished, sendToModel, stopAnswer, stopAnswers } from "../src/domain/comments/answers";
+import * as prompt from "../src/domain/comments/prompt";
 import { answerMessages, PAGE_CHARS, SYSTEM_PROMPT } from "../src/domain/comments/prompt";
 import type { Viewer } from "../src/domain/identity";
 import { ModelError } from "../src/domain/models/errors";
@@ -273,6 +274,36 @@ describe("what is sent", () => {
     await answersSettled();
     expect(sentText()).toContain("The quick brown fox");
     expect(sentText()).toContain("File: index.html");
+  });
+
+  test("an anchor on a file of the version that is not a page: index.html and its source, none of the file's bytes", async () => {
+    const clip = new TextEncoder().encode("CLIPBYTES".repeat(1000));
+    const { id } = await createArtifact(db, cfg, {
+      owner: "erin", author: "erin", page: new TextEncoder().encode(PAGE), files: [{ path: "clip.mp4", data: clip, contentType: "video/mp4" }],
+    });
+    setGrants(db, id, SHARES, () => true);
+    ask(id, { anchor: { ...ANCHOR, file: "clip.mp4" } });
+    await answersSettled();
+    expect(sentText()).toContain("File: index.html");
+    expect(sentText()).toContain("The quick brown fox");
+    expect(sentText()).not.toContain("CLIPBYTES");
+    expect(sentText()).not.toContain("clip.mp4");
+  });
+
+  test("a long page is read only as far as its first PAGE_CHARS characters can reach, and the cut line follows them", async () => {
+    const big = new TextEncoder().encode(`<title>Big</title><p>${"a".repeat(2 * 2 ** 20)}</p>`); // 2 MiB
+    const { id } = await createArtifact(db, cfg, { owner: "erin", author: "erin", page: big, files: [] });
+    setGrants(db, id, SHARES, () => true);
+    const built = spyOn(prompt, "answerMessages");
+    try {
+      ask(id);
+      await answersSettled();
+      expect(built).toHaveBeenCalledTimes(1);
+      expect(built.mock.calls[0]![0].source.length).toBeLessThanOrEqual(PAGE_CHARS * 4 + 4);
+    } finally {
+      built.mockRestore();
+    }
+    expect(sentText()).toContain("[The page is longer than this: only its first 120,000 characters are shown.]");
   });
 });
 
