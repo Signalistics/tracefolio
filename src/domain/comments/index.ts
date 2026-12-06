@@ -11,7 +11,7 @@ import { emitChange } from "../changes";
 import { actor, type Viewer } from "../identity";
 import { newId } from "../ids";
 import { getPerson } from "../people";
-import { bytes, checkedAnchor, invalid, type Anchor } from "./anchor";
+import { bytes, checkedAnchor, holdsControl, invalid, type Anchor } from "./anchor";
 import { CommentError } from "./errors";
 import {
   countComments, countThreads, deleteComment, deleteThread, firstComments, insertComment, insertThread, isThreadFilter,
@@ -41,8 +41,6 @@ export type ThreadView = {
 const NO_SUCH_ARTIFACT = "no such artifact";
 const NO_SUCH_THREAD = "no such thread";
 export const NO_SUCH_COMMENT = "no such comment";
-// C0 and C1 controls and DEL, less the newline and the tab.
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 const THREAD_NUMBER = /^[1-9][0-9]{0,14}$/;
 
 export const nowIso = (): string => new Date().toISOString();
@@ -52,7 +50,7 @@ export function checkedText(raw: unknown): string {
   if (typeof raw !== "string") invalid("a comment's text must be text");
   const text = raw.replace(/\r\n/g, "\n");
   if (text.trim() === "") invalid("a comment may not be empty");
-  if (CONTROL.test(text)) invalid("a comment may not hold control characters other than newlines and tabs");
+  if (holdsControl(text, true)) invalid("a comment may not hold control characters other than newlines and tabs");
   if (bytes(text) > LIMITS.textBytes) invalid(`a comment may be at most ${LIMITS.textBytes} bytes as UTF-8`);
   return text;
 }

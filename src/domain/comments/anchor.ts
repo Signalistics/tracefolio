@@ -20,6 +20,11 @@ const encoder = new TextEncoder();
 export const bytes = (s: string): number => encoder.encode(s).length;
 const chars = (s: string): number => Array.from(s).length;
 
+// C0 and C1 controls and DEL: the one pattern for control characters in what people send as comments.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+// Whether `text` holds a control character; with `lines`, newlines and tabs do not count.
+export const holdsControl = (text: string, lines: boolean): boolean => CONTROL.test(lines ? text.replace(/[\n\t]/g, "") : text);
+
 export function invalid(message: string): never {
   throw new CommentError("invalid", message);
 }
