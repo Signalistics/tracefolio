@@ -16,12 +16,12 @@ import { CommentError } from "./errors";
 import {
   countComments, countThreads, deleteComment, deleteThread, firstComments, insertComment, insertThread, isThreadFilter,
   nextThreadNumber, openThreadCounts, saveThreadState, threadById, threadByNumber, threadComments, threadRows,
-  type AnswerState, type CommentRow, type CountedThreadRow, type ThreadRow, type ThreadState,
+  type AnswerMode, type AnswerState, type CommentRow, type CountedThreadRow, type ThreadRow, type ThreadState,
 } from "./store";
 
 export { CommentError, type CommentErrorCode } from "./errors";
 export type { Anchor, Quote } from "./anchor";
-export type { AnswerState, ThreadFilter } from "./store";
+export type { AnswerMode, AnswerState, ThreadFilter } from "./store";
 
 // Mutable so tests can shorten them; nothing else writes them.
 export const LIMITS = { textBytes: 4096, threads: 1000, comments: 200 };
@@ -29,9 +29,16 @@ export const LIMITS = { textBytes: 4096, threads: 1000, comments: 200 };
 // `for`: the person, the person an agent acts for, or the person who asked a model. `display`: a
 // person's display name, else `name`; for an agent, its name and the person it acts for (authorOf).
 export type Author = { kind: "person" | "agent" | "model"; name: string; for: string; display: string };
+export type EditView = {
+  file: string;
+  fromVersion: number;
+  toVersion: number | null;
+  revertedToVersion: number | null;
+  canRevert: boolean;
+};
 export type CommentView = {
   id: string; author: Author; text: string; at: string; canDelete: boolean;
-  answer?: { state: AnswerState; error?: string; canStop: boolean; canAskAgain: boolean };
+  answer?: { state: AnswerState; mode?: "edit"; error?: string; canStop: boolean; canAskAgain: boolean; edit?: EditView };
 };
 export type ThreadView = {
   id: string; n: number; version: number; anchor: Anchor | null; at: string; updatedAt: string;
@@ -61,13 +68,18 @@ export function checkedText(raw: unknown): string {
 export const mayReadComments = (level: Level | null): boolean => atLeast(level, ACTION_LEVELS["comments.read"]);
 
 // `me` is the acting person (an agent's person), who counts as a thread's starter or a comment's author.
-export type Ctx = { viewer: Viewer; me: string; moderator: boolean };
+export type Ctx = { viewer: Viewer; me: string; moderator: boolean; canEdit: boolean };
 type Need = "comments.read" | "comments.write";
 
 // Null when `level` is not enough for `need`.
 function contextAt(viewer: Viewer, level: Level | null, need: Need): Ctx | null {
   if (!atLeast(level, ACTION_LEVELS[need])) return null;
-  return { viewer, me: actingUser(viewer), moderator: atLeast(level, ACTION_LEVELS["comments.moderate"]) };
+  return {
+    viewer,
+    me: actingUser(viewer),
+    moderator: atLeast(level, ACTION_LEVELS["comments.moderate"]),
+    canEdit: atLeast(level, ACTION_LEVELS["files.write"]),
+  };
 }
 
 const contextIfAllowed = (db: Database, viewer: Viewer, artifactId: string, need: Need): Ctx | null =>
@@ -106,24 +118,36 @@ export const mayStop = (ctx: Ctx, row: CommentRow): boolean => row.acting_for ==
 export const mayAskAgain = (viewer: Viewer, row: CommentRow): boolean => viewer.kind === "user" && viewer.name === row.acting_for;
 export const askableAgain = (state: AnswerState): boolean => state === "failed" || state === "stopped";
 
-function answerOf(ctx: Ctx, row: CommentRow, state: AnswerState): NonNullable<CommentView["answer"]> {
+function answerOf(ctx: Ctx, row: CommentRow, state: AnswerState, currentVersion: number | null): NonNullable<CommentView["answer"]> {
+  const isEdit = row.mode === "edit";
+  const edit: EditView | undefined = isEdit && row.edit_file !== null && row.edit_from_version !== null
+    ? {
+        file: row.edit_file,
+        fromVersion: row.edit_from_version,
+        toVersion: row.edit_to_version,
+        revertedToVersion: row.reverted_to_version,
+        canRevert: ctx.canEdit && row.edit_to_version !== null && row.reverted_to_version === null && currentVersion === row.edit_to_version,
+      }
+    : undefined;
   return {
     state,
+    ...(isEdit ? { mode: "edit" as const } : {}),
     ...(row.error !== null && row.acting_for === ctx.me ? { error: row.error } : {}),
     canStop: state === "answering" && mayStop(ctx, row),
-    canAskAgain: askableAgain(state) && mayAskAgain(ctx.viewer, row),
+    canAskAgain: askableAgain(state) && mayAskAgain(ctx.viewer, row) && (!isEdit || ctx.canEdit),
+    ...(edit !== undefined ? { edit } : {}),
   };
 }
 
 // The first comment goes only with its thread, so it is never deletable on its own.
-function commentView(db: Database, ctx: Ctx, row: CommentRow, first: boolean): CommentView {
+function commentView(db: Database, ctx: Ctx, row: CommentRow, first: boolean, currentVersion: number | null): CommentView {
   return {
     id: row.id,
     author: authorOf(db, row),
     text: row.text,
     at: row.created_at,
     canDelete: !first && (row.acting_for === ctx.me || ctx.moderator),
-    ...(row.state !== null ? { answer: answerOf(ctx, row, row.state) } : {}),
+    ...(row.state !== null ? { answer: answerOf(ctx, row, row.state, currentVersion) } : {}),
   };
 }
 
@@ -148,16 +172,22 @@ function threadView(ctx: Ctx, row: ThreadRow, count: number, comments: CommentVi
 // A thread with every comment, oldest first.
 export function fullView(db: Database, ctx: Ctx, row: ThreadRow): ThreadView {
   const rows = threadComments(db, row.id);
-  return threadView(ctx, row, rows.length, rows.map((c, i) => commentView(db, ctx, c, i === 0)));
+  const currentVersion = getArtifact(db, row.artifact_id)?.currentVersion ?? null;
+  return threadView(ctx, row, rows.length, rows.map((c, i) => commentView(db, ctx, c, i === 0, currentVersion)));
 }
 
 // Threads with their first comment only; `ctxOf` gives the viewer's context on each thread's artifact.
 function summaries(db: Database, rows: CountedThreadRow[], ctxOf: (artifactId: string) => Ctx): ThreadView[] {
   const firsts = firstComments(db, rows.map((r) => r.id));
+  const versions = new Map<string, number | null>();
+  const currentOf = (artifactId: string) => {
+    if (!versions.has(artifactId)) versions.set(artifactId, getArtifact(db, artifactId)?.currentVersion ?? null);
+    return versions.get(artifactId)!;
+  };
   return rows.map((r) => {
     const ctx = ctxOf(r.artifact_id);
     const first = firsts.get(r.id);
-    return threadView(ctx, r, r.count, first === undefined ? [] : [commentView(db, ctx, first, true)]);
+    return threadView(ctx, r, r.count, first === undefined ? [] : [commentView(db, ctx, first, true, currentOf(r.artifact_id))]);
   });
 }
 
@@ -187,9 +217,9 @@ export function checkedVersion(db: Database, artifactId: string, raw: unknown): 
 }
 
 // What follows the comment: nothing, or the thread waits for an agent. A model is asked by
-// answers.ts's sendToModel, which the routes call for "model" instead.
+// answers.ts's sendToModel, which the routes call for "model" and "edit" instead.
 function leavesForAgent(raw: unknown): boolean {
-  if (raw !== undefined && raw !== "agent") invalid('then must be "agent", "model" or left out');
+  if (raw !== undefined && raw !== "agent") invalid('then must be "agent", "model", "edit" or left out');
   return raw === "agent";
 }
 

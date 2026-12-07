@@ -71,6 +71,12 @@ const MIGRATIONS: string[] = [
     state TEXT CHECK (state IN ('answering','done','stopped','cut','failed')), error TEXT,
     UNIQUE (thread_id, seq));
   CREATE TABLE comment_counters (artifact_id TEXT PRIMARY KEY REFERENCES artifacts (id) ON DELETE CASCADE, last_n INTEGER NOT NULL);`,
+  // 14: model page edits from comments. A model comment's mode is 'answer' (or NULL on older rows) or 'edit'; an edit names its target file, the version it started from, the version it published (if any), and the version that reverted it (if reverted).
+  `ALTER TABLE comments ADD COLUMN mode TEXT CHECK (mode IN ('answer','edit'));
+  ALTER TABLE comments ADD COLUMN edit_file TEXT;
+  ALTER TABLE comments ADD COLUMN edit_from_version INTEGER;
+  ALTER TABLE comments ADD COLUMN edit_to_version INTEGER;
+  ALTER TABLE comments ADD COLUMN reverted_to_version INTEGER;`,
 ];
 
 const BUSY_MS = 5000;
