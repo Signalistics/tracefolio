@@ -326,10 +326,24 @@ export type Mark = (text: string) => string;
 export const unmarked: Mark = (text) => text.replace(/\n/g, "\n\t");
 
 const countOf = (n: number): string => (n === 1 ? "1 comment" : `${n} comments`);
-// A comment as `<author>: <text>`; a model's answer that has not ended done has its state after the author.
+// State/outcome tag after a model author's name in CLI and MCP readings.
+function answerTag(a: NonNullable<CommentView["answer"]>): string {
+  if (a.mode === "edit") {
+    if (a.state === "answering") return " [editing]";
+    if (a.state !== "done") return ` [${a.state}]`;
+    if (a.edit?.toVersion !== null && a.edit?.toVersion !== undefined) {
+      return a.edit.revertedToVersion !== null
+        ? ` [updated to v${a.edit.toVersion}, reverted in v${a.edit.revertedToVersion}]`
+        : ` [updated to v${a.edit.toVersion}]`;
+    }
+    return " [no changes]";
+  }
+  return a.state !== "done" ? ` [${a.state}]` : "";
+}
+// A comment as `<author>: <text>`; a model's answer carries its state or edit outcome after the author.
 function spoken(c: CommentView, mark: Mark, text: string): string {
-  const state = c.answer !== undefined && c.answer.state !== "done" ? ` [${c.answer.state}]` : "";
-  return `${mark(oneLine(c.author.display))}${state}: ${mark(text)}`;
+  const tag = c.answer !== undefined ? answerTag(c.answer) : "";
+  return `${mark(oneLine(c.author.display))}${tag}: ${mark(text)}`;
 }
 
 // One thread as one tab-separated line: its number, whether it is open, its spot (the label in quotes,

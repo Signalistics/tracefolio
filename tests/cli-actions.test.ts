@@ -188,6 +188,30 @@ describe("threadReading and waitingLines", () => {
     expect(threadReading(aThread({ count: 2, comments: [said("looks wrong"), answer("done")] }), unmarked).split("\n").at(-1)).toBe("workshop/local-model: So far");
   });
 
+  test("a model edit comment carries its edit outcome tag in readings", () => {
+    const edit = (state: "answering" | "done" | "failed", toVersion: number | null, revertedToVersion: number | null = null): CommentView => ({
+      id: "c2",
+      author: { kind: "model", name: "workshop/local-model", for: "alice", display: "workshop/local-model" },
+      text: "Updated heading.",
+      at: AT,
+      canDelete: false,
+      answer: {
+        state, mode: "edit", canStop: false, canAskAgain: false,
+        edit: { file: "index.html", fromVersion: 1, toVersion, revertedToVersion, canRevert: false },
+      },
+    });
+    expect(threadReading(aThread({ count: 2, comments: [said("fix"), edit("answering", null)] }), unmarked).split("\n").at(-1))
+      .toBe("workshop/local-model [editing]: Updated heading.");
+    expect(threadReading(aThread({ count: 2, comments: [said("fix"), edit("done", 2)] }), unmarked).split("\n").at(-1))
+      .toBe("workshop/local-model [updated to v2]: Updated heading.");
+    expect(threadReading(aThread({ count: 2, comments: [said("fix"), edit("done", 2, 3)] }), unmarked).split("\n").at(-1))
+      .toBe("workshop/local-model [updated to v2, reverted in v3]: Updated heading.");
+    expect(threadReading(aThread({ count: 2, comments: [said("fix"), edit("done", null)] }), unmarked).split("\n").at(-1))
+      .toBe("workshop/local-model [no changes]: Updated heading.");
+    expect(threadReading(aThread({ count: 2, comments: [said("fix"), edit("failed", null)] }), unmarked).split("\n").at(-1))
+      .toBe("workshop/local-model [failed]: Updated heading.");
+  });
+
   test("threads of several artifacts: a line naming each artifact (id, title, link), then its threads, artifacts in the order of their first thread", () => {
     const item = (artifact: string, title: string, n: number): WaitingItem => ({
       artifact: { id: artifact, title, url: `https://folio.example/a/${artifact}` }, thread: aThread({ n, waiting: true }),

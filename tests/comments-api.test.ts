@@ -118,6 +118,7 @@ describe("the routes", () => {
       ["DELETE", `/api/artifacts/${artifact}/comments/1/replies/${replyId}`],
       ["POST", `/api/artifacts/${artifact}/comments/1/answers/${replyId}/stop`],
       ["POST", `/api/artifacts/${artifact}/comments/1/answers/${replyId}/retry`, { version: 1 }],
+      ["POST", `/api/artifacts/${artifact}/comments/1/answers/${replyId}/revert`],
     ];
     const answer = async (headers: Record<string, string>, [method, path, body]: [string, string, unknown?]) => {
       const res = await call(method, path, headers, body);
@@ -234,5 +235,46 @@ describe("Send to Model", () => {
     const reply = await call("POST", `/api/artifacts/${id}/comments/${t.n}/replies`, bot, { text: "hi", then: "model", version: 1 });
     expect(((await okJson(reply, 403)) as { error: { code: string } }).error.code).toBe("needs_person");
     expect((await okJson(await call("GET", `/api/artifacts/${id}/comments?show=all`, bob))).threads.map((x: { count: number }) => x.count)).toEqual([1]);
+  });
+
+  test("Edit page (then: edit) publishes v2, canEdit is reported on show, and revert publishes v3", async () => {
+    const id = await make();
+    const carol = as("carol");
+    await okJson(await call("PUT", `/api/artifacts/${id}/grants`, bob, {
+      grants: [{ principal: "user:alice", level: "view" }, { principal: "user:carol", level: "comment" }],
+    }));
+    expect((await okJson(await call("GET", `/api/artifacts/${id}`, bob))).canEdit).toBe(true);
+    expect((await okJson(await call("GET", `/api/artifacts/${id}`, carol))).canEdit).toBe(false);
+    expect((await okJson(await call("GET", `/api/artifacts/${id}`, alice))).canEdit).toBe(false);
+
+    // Commenter is 403 forbidden for then: edit.
+    const refused = await call("POST", `/api/artifacts/${id}/comments`, carol, { text: "edit", version: 1, then: "edit" });
+    expect((await okJson(refused, 403)).error.code).toBe("forbidden");
+
+    // Owner triggers edit -> publishes v2.
+    fake.setCustomText("Changed x to y.\n<<<<<<< SEARCH\n<p>x</p>\n=======\n<p>y</p>\n>>>>>>> REPLACE");
+    const t = await startOn(id, bob, { text: "Change x to y", then: "edit" });
+    const editId = t.comments[1].id;
+    await answersSettled();
+
+    const after = await thread(id, t.n);
+    expect(after.comments[1]).toMatchObject({
+      text: "Changed x to y.",
+      answer: { state: "done", mode: "edit", edit: { file: "index.html", fromVersion: 1, toVersion: 2, revertedToVersion: null, canRevert: true } },
+    });
+    expect((await okJson(await call("GET", `/api/artifacts/${id}`, bob))).artifact.currentVersion).toBe(2);
+
+    // Older version edit is 409 conflict.
+    const oldRes = await call("POST", `/api/artifacts/${id}/comments/${t.n}/replies`, bob, { text: "stale", version: 1, then: "edit" });
+    expect((await okJson(oldRes, 409)).error.code).toBe("conflict");
+
+    // Revert restores v1 as v3.
+    const reverted = await okJson(await call("POST", `/api/artifacts/${id}/comments/${t.n}/answers/${editId}/revert`, bob));
+    expect(reverted.version).toBe(3);
+    expect(reverted.thread.comments[1].answer.edit).toMatchObject({ fromVersion: 1, toVersion: 2, revertedToVersion: 3, canRevert: false });
+
+    // Second revert is 409 conflict.
+    const again = await call("POST", `/api/artifacts/${id}/comments/${t.n}/answers/${editId}/revert`, bob);
+    expect((await okJson(again, 409)).error.code).toBe("conflict");
   });
 });
