@@ -31,10 +31,9 @@ const isOpen = (view) => view.resolved === null;
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // `pushToPage(kind, data)` reaches the document in the frame (bridge.js); `versionOnScreen()` is the
-// version the frame shows. Returns {fromPage(method, args), event(data), text(data), resync(),
-// infoChanged(info), withdraw()}: the page's `comments.ui` calls, the stream's `comments` and
-// `comment-text` events, a gap in the stream, the artifact's info read again, and the view closing.
-export function mountComments({ base, pushToPage, versionOnScreen }) {
+// version the frame shows; `latestVersion()` is the artifact's live version; `showVersion(n)` opens v<n>.
+// Returns {fromPage(method, args), event(data), text(data), resync(), infoChanged(info), withdraw()}.
+export function mountComments({ base, pushToPage, versionOnScreen, latestVersion = () => null, showVersion = () => {} }) {
   const modeButton = $("folio-comment");
   const toggle = $("folio-comments-toggle");
   const count = $("folio-comments-count");
@@ -45,6 +44,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   const resolvedTab = $("folio-comments-resolved");
 
   let allowed = false; // the info carries openComments: this viewer may read and write comments
+  let canEdit = false; // the server says this viewer holds files.write (may Edit page / Revert)
+  let knownVersion = null; // the artifact's live version as last reported by infoChanged
   let infoCount = 0; // the info's open count, shown until the open list has been read
   let listed = false; // the open list has been read
   let resolvedListed = false;
@@ -294,7 +295,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
       } else {
         const body = { text: box.textarea.value };
         if (then !== null) body.then = then;
-        if (then === "model") body.version = versionOnScreen();
+        if (then === "model" || then === "edit") body.version = versionOnScreen();
         ({ thread: view } = await api(`${base}/comments/${encoded(key)}/replies`, { method: "POST", body }));
         box.textarea.value = "";
       }
@@ -346,9 +347,12 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
 
   const stopAnswer = (id, commentId) => act(id, `/answers/${encoded(commentId)}/stop`, { method: "POST" }, ({ thread }) => upsert(thread));
 
-  // Asked again of the model with the version on screen, as Send to Model asks.
+  // Asked again of the model with the version on screen, as Send to Model and Edit page ask.
   const askAgain = (id, commentId) =>
     act(id, `/answers/${encoded(commentId)}/retry`, { method: "POST", body: { version: versionOnScreen() } }, ({ thread }) => upsert(thread));
+
+  const revertEdit = (id, commentId) =>
+    act(id, `/answers/${encoded(commentId)}/revert`, { method: "POST" }, ({ thread }) => upsert(thread));
 
   const stopWaiting = (id) => act(id, "", { method: "PATCH", body: { waiting: false } }, ({ thread }) => upsert(thread));
 
@@ -428,11 +432,23 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     cards.get(id)?.node.scrollIntoView({ block: "nearest" });
   }
 
+  const onLatest = () => {
+    const shown = versionOnScreen();
+    const live = latestVersion();
+    return shown === null || live === null || shown === live;
+  };
+
+  function syncBoxes() {
+    const latest = onLatest();
+    for (const box of boxes.values()) box.setEdit(canEdit, latest);
+  }
+
   function boxFor(key) {
     let box = boxes.get(key);
     if (box === undefined) {
       box = makeBox({ send: (then) => send(key, then), cancel: () => cancel(key) });
       box.setModel(current);
+      box.setEdit(canEdit, onLatest());
       boxes.set(key, box);
     }
     return box;
@@ -456,6 +472,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
         },
         stop: (comment) => stopAnswer(id, comment),
         askAgain: (comment) => askAgain(id, comment),
+        revert: (comment) => revertEdit(id, comment),
+        showVersion,
         stopWaiting: () => stopWaiting(id),
       });
       cards.set(id, card);
@@ -516,6 +534,7 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
     const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
     const shown = sorted([...threads.values()].map((t) => t.view).filter((v) => isKept(v.id) || isOpen(v) === (filter === "open")));
     drawnVersion = versionOnScreen();
+    syncBoxes();
     const nodes = shown.map(drawCard);
     if (composing) {
       composer ??= composerCard();
@@ -632,15 +651,29 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   }
 
   // The button, the panel and the pins come and go with openComments in the artifact's info.
+  // Also tracks `canEdit` and live `currentVersion` so Edit page and Revert stay accurate as versions
+  // or access change without a page reload.
   function infoChanged(info) {
     const may = Object.hasOwn(info, "openComments");
     if (!may) {
       withdraw();
-    } else if (!allowed) {
+      return;
+    }
+    const nextEdit = info.canEdit === true;
+    const nextVersion = info.artifact?.currentVersion ?? null;
+    const editChanged = nextEdit !== canEdit;
+    const versionChanged = knownVersion !== null && nextVersion !== null && nextVersion !== knownVersion;
+    canEdit = nextEdit;
+    knownVersion = nextVersion;
+    if (!allowed) {
       allowed = true;
       infoCount = info.openComments;
       render();
       void readList("open");
+    } else if (editChanged || versionChanged) {
+      syncBoxes();
+      if (active !== null && !gone.has(active)) readThread(active);
+      else render();
     }
   }
 
@@ -648,6 +681,8 @@ export function mountComments({ base, pushToPage, versionOnScreen }) {
   function withdraw() {
     if (!allowed) return;
     allowed = false;
+    canEdit = false;
+    knownVersion = null;
     mode = false;
     listed = resolvedListed = false;
     listFailed.open = listFailed.resolved = false;

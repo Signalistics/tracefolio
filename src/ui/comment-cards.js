@@ -60,32 +60,35 @@ function whereOf(anchor) {
   return `“${typeof anchor.label === "string" ? anchor.label : ""}”`;
 }
 
-// The line under a box's buttons: the model Send to Model asks, or that none is chosen, with the way to
-// the Models page. `current` is {model, remote}, or null for no model.
-function modelLine(line, current) {
+// The line under a box's buttons: the model Send to Model (and Edit page) asks, or that none is chosen,
+// with the way to the Models page. `current` is {model, remote}, or null for no model.
+function modelLine(line, current, mayEdit, onLatest) {
   if (current === null) {
     const link = el("a", "", "Models page");
     link.href = "/models";
     line.replaceChildren("No model is chosen. Choose one on the ", link, ".");
   } else {
+    const verbs = mayEdit ? "Send to Model and Edit page ask" : "Send to Model asks";
     const remote = current.remote ? " It is remote: the page and the comments leave this machine." : "";
-    line.replaceChildren(`Send to Model asks ${current.model}.${remote}`);
+    const stale = mayEdit && !onLatest ? " Switch to the latest version to edit." : "";
+    line.replaceChildren(`${verbs} ${current.model}.${remote}${stale}`);
   }
 }
 
 // The box to write in. The panel keeps it from update to update. `send(then)` is its sending buttons'
-// (then null, "model" or "agent"), `cancel()` its Cancel's. Returns {node, textarea, error, busy(on),
-// setModel(current)}: busy holds the sending buttons while a request is out; setModel says which model
-// Send to Model asks ({model, remote}, null for none, which holds Send to Model too, undefined for not known).
+// (then null, "model", "edit" or "agent"), `cancel()` its Cancel's. Returns {node, textarea, error,
+// busy(on), setModel(current), setEdit(mayEdit, onLatest)}.
 export function makeBox({ send, cancel }) {
   const textarea = el("textarea");
   textarea.placeholder = "Write a comment";
   textarea.setAttribute("aria-label", "Write a comment");
   const comment = button("Comment", "button small", () => send(null));
   const toModel = button("Send to Model", "button small primary", () => send("model"));
+  const editPage = button("Edit page", "button small", () => send("edit"));
+  editPage.hidden = true;
   const toAgent = button("Leave for an agent", "button small plain", () => send("agent"));
   const actions = el("div", "box-actions");
-  actions.append(comment, toModel, toAgent, button("Cancel", "button small plain", cancel));
+  actions.append(comment, toModel, editPage, toAgent, button("Cancel", "button small plain", cancel));
   const line = el("p", "box-model");
   line.hidden = true;
   const error = el("p", "box-error error");
@@ -95,11 +98,24 @@ export function makeBox({ send, cancel }) {
   node.append(textarea, actions, line, error);
   let busy = false;
   let noModel = false;
-  let said; // the line's model as last drawn, so a read that changed nothing draws nothing
+  let mayEdit = false;
+  let onLatest = true;
+  let cur; // last current passed to setModel
+  let said; // the line's state as last drawn, so a read that changed nothing draws nothing
   const hold = () => {
     comment.disabled = busy;
     toAgent.disabled = busy;
     toModel.disabled = busy || noModel;
+    editPage.hidden = !mayEdit;
+    editPage.disabled = busy || noModel || !onLatest;
+    editPage.title = onLatest ? "" : "Switch to the latest version to edit the page";
+  };
+  const drawLine = () => {
+    const key = cur === undefined ? "unset" : JSON.stringify([cur, mayEdit, onLatest]);
+    if (key === said) return;
+    said = key;
+    line.hidden = cur === undefined;
+    if (cur !== undefined) modelLine(line, cur, mayEdit, onLatest);
   };
   return {
     node,
@@ -110,12 +126,15 @@ export function makeBox({ send, cancel }) {
       hold();
     },
     setModel(current) {
-      const key = JSON.stringify(current);
-      if (key === said) return;
-      said = key;
+      cur = current;
       noModel = current === null;
-      line.hidden = current === undefined;
-      if (current !== undefined) modelLine(line, current);
+      drawLine();
+      hold();
+    },
+    setEdit(nextEdit, nextLatest) {
+      mayEdit = nextEdit === true;
+      onLatest = nextLatest !== false;
+      drawLine();
       hold();
     },
   };
@@ -126,7 +145,8 @@ const ANSWER_WORDS = { answering: "Answering…", stopped: "Stopped", cut: "Cut 
 
 // One comment: its author, its time and its text, and Delete where it may be deleted here. A model's
 // answer also says where it stands (with Stop while it runs) and why it failed when its view says, with
-// Ask again where its view allows. `act` holds ask(id) for the delete question, stop(id), askAgain(id).
+// Ask again where its view allows. A model edit also shows its version strip and Revert where allowed.
+// `act` holds ask(id), stop(id), askAgain(id), revert(id), showVersion(n).
 function commentItem(act) {
   const node = el("div", "comment");
   const who = el("span", "who");
@@ -134,12 +154,17 @@ function commentItem(act) {
   const text = el("div", "text");
   const answer = el("div", "answer");
   const words = el("span", "answer-state");
+  const editVer = button("", "button small plain edit-ver", () => {
+    if (shown?.answer?.edit?.toVersion != null) act.showVersion(shown.answer.edit.toVersion);
+  });
+  const revertedNote = el("span", "answer-state");
   const reason = el("p", "answer-reason");
   let shown = null;
   let drawnText = null;
   const remove = button("Delete", "button small plain", () => act.ask(shown.id));
   const stop = requestButton("Stop", "button small", () => act.stop(shown.id));
   const again = requestButton("Ask again", "button small", () => act.askAgain(shown.id));
+  const revert = requestButton("Revert", "button small", () => act.revert(shown.id));
   return {
     node,
     // `actionable`: the thread is open in the panel, and not deleted.
@@ -155,13 +180,32 @@ function commentItem(act) {
         drawnText = comment.text;
       }
       shown = comment;
-      const state = comment.answer?.state;
-      const stateWords = state === undefined ? null : ANSWER_WORDS[state] ?? null;
+      const ans = comment.answer;
+      const state = ans?.state;
+      const isEdit = ans?.mode === "edit";
+      const edit = ans?.edit;
+      let stateWords = state === undefined ? null : ANSWER_WORDS[state] ?? null;
+      if (isEdit && state === "answering") stateWords = `Editing ${edit?.file ?? "page"}…`;
+      else if (isEdit && state === "failed") stateWords = "Could not edit the page.";
+      else if (isEdit && state === "done" && (edit?.toVersion === null || edit?.toVersion === undefined)) stateWords = "No changes made";
       setClass(node, "answering", state === "answering");
       if (stateWords !== null) setText(words, stateWords);
-      const controls = [...(comment.answer?.canStop ? [stop] : []), ...(comment.answer?.canAskAgain ? [again] : [])];
-      syncChildren(answer, [...(stateWords !== null ? [words] : []), ...controls]);
-      const why = state === "failed" && typeof comment.answer.error === "string" ? comment.answer.error : null;
+
+      const editNodes = [];
+      if (isEdit && state === "done" && edit?.toVersion !== null && edit?.toVersion !== undefined) {
+        setText(editVer, `Updated to v${edit.toVersion}`);
+        editNodes.push(editVer);
+        if (edit.revertedToVersion !== null) {
+          setText(revertedNote, `· Reverted in v${edit.revertedToVersion}`);
+          editNodes.push(revertedNote);
+        } else if (edit.canRevert) {
+          editNodes.push(revert);
+        }
+      }
+
+      const controls = [...(ans?.canStop ? [stop] : []), ...(ans?.canAskAgain ? [again] : [])];
+      syncChildren(answer, [...(stateWords !== null ? [words] : []), ...editNodes, ...controls]);
+      const why = state === "failed" && typeof ans.error === "string" ? ans.error : null;
       if (why !== null) setText(reason, why);
       syncChildren(node, [
         ...(actionable && comment.canDelete ? [remove] : []),
