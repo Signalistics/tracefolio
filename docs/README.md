@@ -94,8 +94,8 @@ show as typed. Everything else, links, headings, tables and HTML included, shows
 
 ### Send to Model
 
-The comment box has four buttons: **Comment**, **Send to Model**, **Leave for an agent** and
-**Cancel**.
+The comment box has four buttons for commenters — **Comment**, **Send to Model**, **Leave for an
+agent** and **Cancel** — plus **Edit page** for Editors and owners.
 
 **Send to Model** posts your comment and asks the model you are using right now (the one in the
 picker) to answer it. Under the buttons the box names that model, and says so when it is remote:
@@ -143,6 +143,25 @@ changed or was taken away, their account was disabled, or, with TraceFolio's own
 the group that gave it), or when the artifact goes to the trash. Behind a sign-in proxy, the groups
 the proxy named when they asked hold until the answer ends. When the server stops, the answer
 fails, and it can be asked again once the server is back. Deleting the thread ends its answer too.
+
+### Edit page
+
+Editors and owners (`admin` or `owner`) also see **Edit page** in the comment box. It posts your
+comment and asks your current model to edit the page's HTML file directly (the anchored HTML file,
+or `index.html`), up to 250,000 characters as UTF-8, on the artifact's latest version only.
+
+Only the model's brief summary streams into the comment thread; its search/replace edit blocks stay
+on the server. If a search block fails to match, TraceFolio retries once automatically with the
+mismatch reason. When the edits apply cleanly, TraceFolio publishes a new immutable version through
+the normal publish pipeline (CDN allowlist, versioned URLs, size limits and live reload for every
+open view) and marks the comment `Updated to vN`. If the model replies with no edit blocks, nothing
+is published and the comment says `No changes made`.
+
+One model edit runs at a time per artifact. A running edit stops immediately and publishes nothing
+if the editor loses `admin` access or their account is disabled, or if another version is published
+before it finishes. While the edited version is still the latest, any Editor or owner can press
+**Revert** on the comment to publish a new version restoring the previous file without losing
+history. Agents cannot start **Edit page** (agents publish versions directly).
 
 ### Leave for an agent
 
