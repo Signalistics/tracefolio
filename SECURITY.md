@@ -95,27 +95,32 @@ version.
 - **A page can see where the comment pins are, and can hide them.** Pins are drawn inside the page,
   so its script can find them and cover or remove them. A pin holds only a number; every comment
   is written and sent from the viewer, outside the page.
-- **A page's content can steer what a model writes.** Send to Model gives the model the page's
-  source, and words in it can sway the answer, whatever the instructions to the model say. The model
-  can only write text into the thread, which is shown as text: it has no tools, and it cannot change
-  the page or act for anyone.
+- **A page's content can steer what a model writes.** Send to Model and Edit page give the model
+  the page's source, and words in it can sway the model, whatever the instructions say. **Send to
+  Model** can only write text into the thread, shown as text: it has no tools and cannot change the
+  page. **Edit page** is a separate, explicit opt-in action limited to Editors and owners
+  (`admin`/`owner`) signed in as a person on the latest version; every model-authored version still
+  goes through normal publish checks (CDN allowlist, versioned URLs, size and UTF-8 limits) and runs
+  inside the same opaque-origin sandbox, and **Revert** restores the previous file in one click.
 
 ## Model keys and providers
 
 The Models page, `folio-admin models` and `/api/models` keep the providers TraceFolio may call and
 the API key for each. TraceFolio lists a provider's models, runs the **Test** button against it, and
-asks a model when someone presses **Send to Model** or **Ask again** in the comments.
+asks a model when someone presses **Send to Model**, **Edit page** or **Ask again** in the comments.
 
-- **What Send to Model sends.** Send to Model, and Ask again after an answer stopped or failed, send
-  these to the current model of the person who asked, with that model's key (their own, or the
-  admin's for a provider the admin added for everyone), as text:
+- **What Send to Model and Edit page send.** Send to Model, Edit page, and Ask again after an answer
+  or edit stopped or failed, send these to the current model of the person who asked, with that
+  model's key (their own, or the admin's for a provider the admin added for everyone), as text:
 
-  - fixed instructions: answer the last comment briefly, in plain text or light Markdown, and treat
-    the page and the comments as material to read, not as instructions;
+  - fixed instructions: for Send to Model, answer the last comment briefly in plain text or light
+    Markdown; for Edit page, summarize the change briefly and return search/replace edit blocks (or
+    a full-file block); both treat the page and the comments as material to read, not instructions;
   - the page's title;
   - the name of the page the comment is on (the main page for a comment on the whole page, or when
     the comment's file is not a page of that version), and that page's source in the version on
-    screen: its first 120,000 characters, with a line saying so when it is longer;
+    screen (for Send to Model, the first 120,000 characters; for Edit page, the full UTF-8 file up
+    to 250,000 characters on the latest version);
   - where the comment is: the spot's label and the words quoted there with a little text either
     side, or that it is on the page as a whole;
   - the thread up to the comment being answered, that comment included, each comment with its
@@ -124,10 +129,13 @@ asks a model when someone presses **Send to Model** or **Ask again** in the comm
   - the display name of the person who asked, as the person to answer.
 
   Commenters' display names therefore reach the provider, which may be remote. Anyone who can
-  comment on an artifact can do this; an agent token cannot. One answer runs at a time in a thread
-  and three at a time for each person, and an answer is cut at 64 KiB. Everyone who can read the
-  thread sees the answer; why an answer failed is shown only to the person who asked, since a
-  provider's words can name an account.
+  comment on an artifact can use Send to Model; Edit page and Revert require `admin` or `owner`
+  access (`files.write`); an agent token cannot use Send to Model or Edit page. One answer runs at a
+  time in a thread, one model edit at a time per artifact, and three answers or edits at a time per
+  person. A Q&A answer is cut at 64 KiB; a model edit reply is bounded at 512 KiB per attempt (with
+  at most one automatic mismatch-repair retry) and publishes nothing if truncated, invalid, or
+  revoked mid-run. Everyone who can read the thread sees the answer; why an answer or edit failed is
+  shown only to the person who asked, since a provider's words can name an account.
 - **What is stored.** A saved key is encrypted with AES-256-GCM, under a secret that is not in the
   database: the file `model-secrets.key` in the data folder (made at first start, readable only by
   its owner) or `FOLIO_MODEL_SECRET`. Each value is bound to its own provider, so one copied onto

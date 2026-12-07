@@ -651,7 +651,18 @@ async function start() {
   renderPin();
   pinButton.disabled = false;
   if (info.grants) setUpShare();
-  comments = mountComments({ base, pushToPage: bridge.pushToPage, versionOnScreen: () => frameLink?.version ?? null });
+  comments = mountComments({
+    base,
+    pushToPage: bridge.pushToPage,
+    versionOnScreen: () => frameLink?.version ?? null,
+    latestVersion: () => info?.artifact?.currentVersion ?? null,
+    showVersion: (n) => {
+      if (closed || !info) return;
+      following = n === info.artifact.currentVersion;
+      remintedSinceGood = false;
+      show(n).then(() => showInAddress(n), linkFailed);
+    },
+  });
   comments.infoChanged(info);
   const asked = new URLSearchParams(location.search).get("v");
   following = asked === null || Number(asked) === info.artifact.currentVersion;

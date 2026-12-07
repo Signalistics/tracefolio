@@ -14,7 +14,9 @@ import { createArtifact, publishVersion, trashArtifact } from "../src/domain/art
 import { onChange, type ChangeEvent } from "../src/domain/changes";
 import { CommentError, type CommentErrorCode } from "../src/domain/comments/errors";
 import { readThread, removeComment, removeThread, startThread, type ThreadView } from "../src/domain/comments";
-import { ANSWERS, answersSettled, askAgain, failUnfinished, sendToModel, stopAnswer, stopAnswers } from "../src/domain/comments/answers";
+import { ANSWERS, answersSettled, askAgain, failUnfinished, revertEdit, sendToModel, stopAnswer, stopAnswers } from "../src/domain/comments/answers";
+import { getArtifact, getVersion } from "../src/domain/artifacts";
+import { blobPath } from "../src/store/blobs";
 import * as prompt from "../src/domain/comments/prompt";
 import { answerMessages, PAGE_CHARS, SYSTEM_PROMPT } from "../src/domain/comments/prompt";
 import type { Viewer } from "../src/domain/identity";
@@ -618,5 +620,361 @@ describe("an answer whose place goes mid-answer", () => {
   test("the asker below comment: stopped", async () => {
     const { t } = await goes((id) => setGrants(db, id, SHARES.map((g) => (g.principal === "user:bob" ? { ...g, level: "view" } : g)), () => true));
     expect(row(t.comments[1]!.id)).toMatchObject({ state: "stopped", text: "Hel" });
+  });
+});
+
+describe("Edit page from a comment", () => {
+  const sseChunks = (...texts: string[]) => new TextEncoder().encode(texts.map((t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`).join(""));
+  const sseStop = new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+  const sseLength = new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`);
+
+  function scriptedCalls(turns: { chunks: string[]; finish?: "stop" | "length" }[]): { fetchImpl: typeof fetch; calls: any[] } {
+    const calls: any[] = [];
+    let idx = 0;
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      calls.push(init?.body ? JSON.parse(String(init.body)) : null);
+      const turn = turns[Math.min(idx++, turns.length - 1)]!;
+      return new Response(new ReadableStream<Uint8Array>({
+        start(c) {
+          for (const chunk of turn.chunks) c.enqueue(sseChunks(chunk));
+          c.enqueue(turn.finish === "length" ? sseLength : sseStop);
+          c.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    return { fetchImpl, calls };
+  }
+
+  async function readFileOf(id: string, v: number, file = "index.html"): Promise<string> {
+    const ver = getVersion(db, id, v)!;
+    return await Bun.file(blobPath(dir, ver.manifest[file]!.sha)).text();
+  }
+
+  beforeEach(() => {
+    setChoice(db, "dave", "current", { providerId, model: "the-model", level: null });
+    recordPerson(db, "dave", "Dave Editor", null, []);
+  });
+
+  test("publishes a new version on index.html, streams only prose, calls onPublished, and records edit metadata", async () => {
+    const id = await make();
+    let publishedCalls = 0;
+    const { fetchImpl } = scriptedCalls([{
+      chunks: [
+        "Updated the fox text.\n",
+        "<<<",
+        "<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>The swift silver fox</p>\n>>>>>>> REPLACE",
+      ],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Make the fox swift and silver", anchor: ANCHOR, version: 1, mode: "edit" }, {
+      fetchImpl,
+      onPublished: () => { publishedCalls++; },
+    });
+    expect(t.comments[1]!.answer).toMatchObject({
+      state: "answering", mode: "edit", canStop: true, canAskAgain: false,
+      edit: { file: "index.html", fromVersion: 1, toVersion: null, revertedToVersion: null, canRevert: false },
+    });
+    await answersSettled();
+    expect(publishedCalls).toBe(1);
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(await readFileOf(id, 2)).toContain("<p>The swift silver fox</p>");
+    const done = answer(id, t, dave);
+    expect(done.text).toBe("Updated the fox text.");
+    expect(done.text).not.toContain("<<<<<<<");
+    expect(done.answer).toMatchObject({
+      state: "done", mode: "edit", canStop: false, canAskAgain: false,
+      edit: { file: "index.html", fromVersion: 1, toVersion: 2, revertedToVersion: null, canRevert: true },
+    });
+    expect(answer(id, t, bob).answer!.edit!.canRevert).toBe(false);
+    // Streamed comment-text events never contained edit markers.
+    const streamed = eventsFor(t.id).filter((e) => e.type === "comment-text").map((e) => (e as { text: string }).text).join("");
+    expect(streamed).not.toContain("<<<<<<<");
+    expect(events.some((x) => x.artifact === id && x.e.type === "version" && x.e.n === 2)).toBe(true);
+  });
+
+  test("edits a secondary HTML file (other.html) while preserving index.html", async () => {
+    const id = await make();
+    const { fetchImpl } = scriptedCalls([{
+      chunks: ["Fixed other page.\n<<<<<<< SEARCH\n<p>Another file entirely</p>\n=======\n<p>Updated other file</p>\n>>>>>>> REPLACE"],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, {
+      text: "Update wording", anchor: { ...ANCHOR, file: "other.html" }, version: 1, mode: "edit",
+    }, { fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(await readFileOf(id, 2, "other.html")).toContain("<p>Updated other file</p>");
+    expect(await readFileOf(id, 2, "index.html")).toContain("The quick brown fox");
+    expect(answer(id, t, dave).answer!.edit).toMatchObject({ file: "other.html", fromVersion: 1, toVersion: 2, canRevert: true });
+  });
+
+  test("retries once automatically when a SEARCH block fails to match, and succeeds on attempt 2", async () => {
+    const id = await make();
+    const { fetchImpl, calls } = scriptedCalls([
+      { chunks: ["Changing fox.\n<<<<<<< SEARCH\n<p>Wrong text</p>\n=======\n<p>New fox</p>\n>>>>>>> REPLACE"] },
+      { chunks: ["<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>New fox</p>\n>>>>>>> REPLACE"] },
+    ]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Change fox", version: 1, mode: "edit" }, { fetchImpl });
+    await answersSettled();
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls[1])).toContain("not found");
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(await readFileOf(id, 2)).toContain("<p>New fox</p>");
+    expect(answer(id, t, dave)).toMatchObject({ text: "Changing fox.", answer: { state: "done", edit: { toVersion: 2 } } });
+  });
+
+  test("fails cleanly without publishing when both attempts fail to match, and Ask again re-runs in edit mode", async () => {
+    const id = await make();
+    const { fetchImpl, calls } = scriptedCalls([
+      { chunks: ["Trying.\n<<<<<<< SEARCH\n<p>Nope 1</p>\n=======\n<p>X</p>\n>>>>>>> REPLACE"] },
+      { chunks: ["<<<<<<< SEARCH\n<p>Nope 2</p>\n=======\n<p>X</p>\n>>>>>>> REPLACE"] },
+    ]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Change fox", version: 1, mode: "edit" }, { fetchImpl });
+    await answersSettled();
+    expect(calls).toHaveLength(2);
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    const failed = answer(id, t, dave);
+    expect(failed.answer).toMatchObject({ state: "failed", mode: "edit", canAskAgain: true, edit: { toVersion: null, canRevert: false } });
+    expect(failed.answer!.error).toContain("not found");
+
+    // Ask again succeeds and publishes v2.
+    const retry = scriptedCalls([{
+      chunks: ["Fixed on retry.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Retried fox</p>\n>>>>>>> REPLACE"],
+    }]);
+    askAgain(db, cfg, dave, id, t.id, failed.id, 1, { fetchImpl: retry.fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(await readFileOf(id, 2)).toContain("<p>Retried fox</p>");
+    expect(answer(id, t, dave).answer).toMatchObject({ state: "done", mode: "edit", edit: { toVersion: 2, canRevert: true } });
+  });
+
+  test("zero edit blocks ends done with explanation and publishes nothing", async () => {
+    const id = await make();
+    const { fetchImpl } = scriptedCalls([{ chunks: ["Which color would you like instead?"] }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Change the color", version: 1, mode: "edit" }, { fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(answer(id, t, dave)).toMatchObject({
+      text: "Which color would you like instead?",
+      answer: { state: "done", mode: "edit", edit: { toVersion: null, canRevert: false } },
+    });
+  });
+
+  test("truncated edit (length or editReplyBytes) fails cleanly without publishing and offers Ask again", async () => {
+    const id = await make();
+    const truncated = scriptedCalls([{ chunks: ["Starting.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>"], finish: "length" }]);
+    const t1 = sendToModel(db, cfg, dave, id, { text: "Edit 1", version: 1, mode: "edit" }, { fetchImpl: truncated.fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(answer(id, t1, dave).answer).toMatchObject({ state: "failed", mode: "edit", canAskAgain: true, edit: { toVersion: null } });
+
+    ANSWERS.editReplyBytes = 40;
+    const huge = scriptedCalls([{ chunks: ["A".repeat(100)] }]);
+    const t2 = sendToModel(db, cfg, dave, id, { text: "Edit 2", version: 1, mode: "edit" }, { fetchImpl: huge.fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(answer(id, t2, dave).answer).toMatchObject({ state: "failed", mode: "edit", canAskAgain: true, edit: { toVersion: null } });
+  });
+
+  test("CDN refusal or concurrent version conflict mid-edit fails cleanly without publishing", async () => {
+    const id = await make();
+    // Model adds unallowlisted script URL -> publishVersion refuses with CdnError.
+    const badCdn = scriptedCalls([{
+      chunks: ["Added script.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<script src=\"https://evil.example/a.js\"></script>\n>>>>>>> REPLACE"],
+    }]);
+    const t1 = sendToModel(db, cfg, dave, id, { text: "Add script", version: 1, mode: "edit" }, { fetchImpl: badCdn.fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(answer(id, t1, dave).answer).toMatchObject({ state: "failed", mode: "edit", canAskAgain: true });
+    expect(answer(id, t1, dave).answer!.error).toContain("could not be published");
+
+    // Concurrent publish lands v2 while model is editing v1 -> ConflictError caught cleanly.
+    const racing = (async () => {
+      await publishVersion(db, cfg, id, { author: "erin", baseVersion: 1, page: new TextEncoder().encode("<p>Manual v2</p>"), files: [] });
+      return new Response(new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(sseChunks("Edited.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Stale edit</p>\n>>>>>>> REPLACE"));
+          c.enqueue(sseStop);
+          c.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    const t2 = sendToModel(db, cfg, dave, id, { text: "Race edit", version: 1, mode: "edit" }, { fetchImpl: racing });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(await readFileOf(id, 2)).toContain("Manual v2");
+    expect(answer(id, t2, dave).answer).toMatchObject({ state: "failed", mode: "edit", canAskAgain: true });
+    expect(answer(id, t2, dave).answer!.error).toContain("v2");
+  });
+
+  test("refuses non-editor, agent token, older version, concurrent second edit, non-UTF-8 and >250k-char pages before storing anything", async () => {
+    const id = await make();
+    // Commenter (bob) is forbidden; agent token is needs_person.
+    refused(() => sendToModel(db, cfg, bob, id, { text: "Edit", version: 1, mode: "edit" }), "forbidden");
+    const adminBot: Viewer = { kind: "agent", name: "bot", actsFor: "dave" };
+    refused(() => sendToModel(db, cfg, adminBot, id, { text: "Edit", version: 1, mode: "edit" }), "needs_person");
+    expect(count()).toBe(0);
+
+    // Older version is refused with conflict.
+    await publishVersion(db, cfg, id, { author: "erin", baseVersion: 1, page: new TextEncoder().encode("<p>V2</p>"), files: [] });
+    refused(() => sendToModel(db, cfg, dave, id, { text: "Edit old", version: 1, mode: "edit" }), "conflict");
+    expect(count()).toBe(0);
+
+    // Non-UTF-8 page is refused before insert (draft preserved).
+    const badUtf8 = await createArtifact(db, cfg, { owner: "dave", author: "dave", page: new Uint8Array([0xff, 0xfe, 0x00, 0x61]), files: [] });
+    refused(() => sendToModel(db, cfg, dave, badUtf8.id, { text: "Edit binary", version: 1, mode: "edit" }), "invalid");
+    expect(count()).toBe(0);
+
+    // >250,000-character ASCII page is refused before insert (draft preserved).
+    const huge = await createArtifact(db, cfg, { owner: "dave", author: "dave", page: new TextEncoder().encode(`<p>${"a".repeat(250_010)}</p>`), files: [] });
+    refused(() => sendToModel(db, cfg, dave, huge.id, { text: "Edit huge", version: 1, mode: "edit" }), "invalid");
+    expect(count()).toBe(0);
+
+    // Only one model edit at a time per artifact.
+    fake.setMode("drip");
+    const t1 = sendToModel(db, cfg, dave, id, { text: "First edit", version: 2, mode: "edit" });
+    refused(() => sendToModel(db, cfg, dave, id, { text: "Second edit", version: 2, mode: "edit" }), "busy");
+    stopAnswer(db, dave, id, t1.id, t1.comments[1]!.id);
+    await answersSettled();
+  });
+
+  test("losing files.write mid-edit stops the job and never publishes", async () => {
+    const id = await make();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const delayed = (async (_url: unknown, init?: RequestInit) => {
+      return new Response(new ReadableStream<Uint8Array>({
+        async start(c) {
+          c.enqueue(sseChunks("Working...\n"));
+          await gate;
+          if (!init?.signal?.aborted) {
+            c.enqueue(sseChunks("<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Injected</p>\n>>>>>>> REPLACE"));
+            c.enqueue(sseStop);
+          }
+          try { c.close(); } catch {}
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const t = sendToModel(db, cfg, dave, id, { text: "Edit", version: 1, mode: "edit" }, { fetchImpl: delayed });
+    await until(() => answer(id, t, dave).text.includes("Working"), "prose to arrive");
+    // Demote dave from admin to comment mid-edit.
+    setGrants(db, id, SHARES.map((g) => (g.principal === "user:dave" ? { ...g, level: "comment" } : g)), () => true);
+    release();
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(row(t.comments[1]!.id).state).toBe("stopped");
+  });
+
+  test("revertEdit restores prior file as a new version, blocks double-revert/stale-version/non-editor", async () => {
+    const id = await make();
+    const { fetchImpl } = scriptedCalls([{
+      chunks: ["Changed.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Edited fox</p>\n>>>>>>> REPLACE"],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Change fox", version: 1, mode: "edit" }, { fetchImpl });
+    await answersSettled();
+    const cid = t.comments[1]!.id;
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+
+    // Commenter cannot revert.
+    await expect(revertEdit(db, cfg, bob, id, t.id, cid)).rejects.toMatchObject({ code: "forbidden" });
+
+    // Admin reverts v2 -> v3 with v1's content (concurrent double-click only lets one succeed).
+    let woke = 0;
+    const [r1, r2] = await Promise.allSettled([
+      revertEdit(db, cfg, dave, id, t.id, cid, { onPublished: () => { woke++; } }),
+      revertEdit(db, cfg, dave, id, t.id, cid, { onPublished: () => { woke++; } }),
+    ]);
+    const won = [r1, r2].filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof revertEdit>>> => r.status === "fulfilled");
+    const lost = [r1, r2].filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect(lost[0]!.reason).toMatchObject({ code: "conflict" });
+    const reverted = won[0]!.value;
+    expect(woke).toBe(1);
+    expect(reverted.version).toBe(3);
+    expect(getArtifact(db, id)!.currentVersion).toBe(3);
+    expect(await readFileOf(id, 3)).toContain("<p>The quick brown fox</p>");
+    expect(reverted.thread.comments[1]!.answer!.edit).toEqual({
+      file: "index.html", fromVersion: 1, toVersion: 2, revertedToVersion: 3, canRevert: false,
+    });
+
+    // Reverting again is conflict.
+    await expect(revertEdit(db, cfg, dave, id, t.id, cid)).rejects.toMatchObject({ code: "conflict" });
+
+    // Stale version cannot be reverted: publish v4 via edit, then v5 manually, then try reverting v4.
+    const edit2 = scriptedCalls([{
+      chunks: ["Edit 2.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Fox v4</p>\n>>>>>>> REPLACE"],
+    }]);
+    const t2 = sendToModel(db, cfg, dave, id, { text: "Edit again", version: 3, mode: "edit" }, { fetchImpl: edit2.fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(4);
+    await publishVersion(db, cfg, id, { author: "erin", baseVersion: 4, page: new TextEncoder().encode("<p>Manual v5</p>"), files: [] });
+    await expect(revertEdit(db, cfg, dave, id, t2.id, t2.comments[1]!.id)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  test("stopping or revoking access during publishVersion CDN fetch aborts before commit and never publishes", async () => {
+    const id = await make();
+    let publishedCalls = 0;
+    let enteredFetch!: () => void;
+    const inFetch = new Promise<void>((r) => { enteredFetch = r; });
+    let releaseFetch!: () => void;
+    const gateFetch = new Promise<void>((r) => { releaseFetch = r; });
+    const fetcher = async () => {
+      enteredFetch();
+      await gateFetch;
+      return new Response("/* ok */", { headers: { "content-type": "text/css" } });
+    };
+    const { fetchImpl } = scriptedCalls([{
+      chunks: [
+        "Added style.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/normalize.css@8.0.1/normalize.css\"><p>Styled</p>\n>>>>>>> REPLACE",
+      ],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Add normalize", version: 1, mode: "edit" }, {
+      fetchImpl,
+      fetcher,
+      onPublished: () => { publishedCalls++; },
+    });
+    await inFetch;
+    // Stop while publishVersion is awaiting the CDN fetch.
+    stopAnswer(db, dave, id, t.id, t.comments[1]!.id);
+    releaseFetch();
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(publishedCalls).toBe(0);
+    expect(row(t.comments[1]!.id).state).toBe("stopped");
+  });
+
+  test("fenced edit block with no prose saves fallback summary instead of stray fence", async () => {
+    const id = await make();
+    const { fetchImpl } = scriptedCalls([{
+      chunks: ["```html\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Clean fox</p>\n>>>>>>> REPLACE\n```"],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Edit", version: 1, mode: "edit" }, { fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(answer(id, t, dave).text).toBe("Updated index.html.");
+  });
+
+  test("external version publish aborts a running edit stream immediately", async () => {
+    const id = await make();
+    let aborted = false;
+    let started!: () => void;
+    const streamStarted = new Promise<void>((r) => { started = r; });
+    const slow = (async (_url: unknown, init?: RequestInit) => {
+      init?.signal?.addEventListener("abort", () => { aborted = true; }, { once: true });
+      started();
+      return new Response(new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(sseChunks("Working..."));
+          init?.signal?.addEventListener("abort", () => { try { c.close(); } catch {} }, { once: true });
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const t = sendToModel(db, cfg, dave, id, { text: "Slow edit", version: 1, mode: "edit" }, { fetchImpl: slow });
+    await streamStarted;
+    await publishVersion(db, cfg, id, { author: "erin", baseVersion: 1, page: new TextEncoder().encode("<p>External v2</p>"), files: [] });
+    await answersSettled();
+    expect(aborted).toBe(true);
+    expect(answer(id, t, dave).answer).toMatchObject({ state: "failed", error: expect.stringContaining("v2") });
   });
 });

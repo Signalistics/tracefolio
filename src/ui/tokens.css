@@ -797,6 +797,12 @@ a.wordmark {
   float: none;
 }
 
+.comment .answer .edit-ver {
+  padding-inline: 4px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
 .answer-reason {
   margin: 2px 0 0;
   font-size: 12px;

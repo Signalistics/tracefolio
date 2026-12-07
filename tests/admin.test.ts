@@ -147,7 +147,7 @@ describe("folio-admin", () => {
     old.close();
 
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
     expect(upgraded.query("SELECT artifact_id, principal, level FROM grants").all()).toEqual([{ artifact_id: "a", principal: "user:frank", level: "view" }]);
     expect(upgraded.query("SELECT count(*) AS n FROM accounts").get()).toEqual({ n: 0 });
     expect(upgraded.query("SELECT count(*) AS n FROM account_links").get()).toEqual({ n: 0 });

@@ -28,13 +28,13 @@ async function countFiles(root: string): Promise<number> {
 describe("openDb", () => {
   test("migrate is idempotent", () => {
     const first = openDb(dir);
-    expect(first.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
+    expect(first.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
     expect(first.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     expect(first.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
     first.close();
 
     const second = openDb(dir);
-    expect(second.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
+    expect(second.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
     const tables = (
       second
         .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -99,7 +99,7 @@ describe("openDb", () => {
     fresh.close();
 
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
     expect(cdnIndexes(upgraded)).toEqual(["cdn_cache_sha"]);
     upgraded.close();
   });
@@ -139,8 +139,26 @@ describe("openDb", () => {
     const codes = await Promise.all(runs.map(async (p) => [await p.exited, await new Response(p.stderr).text()] as const));
     expect(codes.filter(([code]) => code !== 0)).toEqual([]);
     const db = openDb(target);
-    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
     db.close();
+  });
+
+  test("a version 13 database gains the model-edit columns on comments", () => {
+    const fresh = openDb(dir);
+    for (const col of ["mode", "edit_file", "edit_from_version", "edit_to_version", "reverted_to_version"]) {
+      fresh.run(`ALTER TABLE comments DROP COLUMN ${col}`);
+    }
+    fresh.run("PRAGMA user_version = 13");
+    fresh.close();
+    const upgraded = openDb(dir);
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    const cols = (upgraded.query("PRAGMA table_info(comments)").all() as { name: string }[]).map((r) => r.name);
+    expect(cols).toContain("mode");
+    expect(cols).toContain("edit_file");
+    expect(cols).toContain("edit_from_version");
+    expect(cols).toContain("edit_to_version");
+    expect(cols).toContain("reverted_to_version");
+    upgraded.close();
   });
 
   test("a database from a newer Folio is refused", () => {

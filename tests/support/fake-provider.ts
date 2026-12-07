@@ -25,7 +25,7 @@
 //   endless-error 500 to every request, with a body that never ends
 // Every stream and every model answer carries reasoning text that must never come back as the answer.
 export type FakeMode =
-  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "length" | "bold" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error";
+  | "normal" | "slow" | "html" | "error-echo" | "drip" | "redirect" | "garbage" | "odd-list" | "long-error" | "cut" | "no-done" | "done-only" | "fails-midway" | "length" | "bold" | "parts" | "null-message" | "endless" | "endless-text" | "endless-error" | "custom";
 export const LONG_ERROR = "e".repeat(5000);
 export type Recorded = { method: string; path: string; query: string; headers: Record<string, string>; body: any };
 
@@ -187,6 +187,7 @@ function stream(req: Request, events: string[], hang: boolean): Response {
 export function fakeProvider() {
   const requests: Recorded[] = [];
   let mode: FakeMode = "normal";
+  let customText = "Hello";
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -225,6 +226,15 @@ export function fakeProvider() {
       if (mode === "drip") return stream(req, events.slice(0, firstText + 1), true);
       if (mode === "length") return stream(req, [...events.slice(0, firstText + 1), ...LENGTH_ENDS[url.pathname]!], false);
       if (mode === "bold") return stream(req, events.map((e) => e.replace('"Hel"', '"**Hel"').replace('"lo"', '"lo**"')), false);
+      if (mode === "custom" && chat) {
+        const mid = Math.max(1, Math.floor(customText.length / 2));
+        return stream(req, [
+          event({ choices: [{ delta: { role: "assistant", content: customText.slice(0, mid) } }] }),
+          event({ choices: [{ delta: { content: customText.slice(mid) } }] }),
+          event({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+          "data: [DONE]\n\n",
+        ], false);
+      }
       const lastText = events.findLastIndex((e) => e.includes('"lo"'));
       if (mode === "cut") return stream(req, events.slice(0, lastText + 1), false);
       if (mode === "no-done") return stream(req, events.filter((e) => !e.includes("[DONE]")), false);
@@ -240,9 +250,14 @@ export function fakeProvider() {
     setMode(next: FakeMode) {
       mode = next;
     },
+    setCustomText(text: string) {
+      customText = text;
+      mode = "custom";
+    },
     reset() {
       requests.length = 0;
       mode = "normal";
+      customText = "Hello";
       hungUp = 0;
     },
     stop: () => server.stop(true),

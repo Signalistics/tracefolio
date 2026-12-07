@@ -22,7 +22,7 @@ import {
 import {
   changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
 } from "../domain/comments";
-import { askAgain, sendToModel, stopAnswer } from "../domain/comments/answers";
+import { askAgain, revertEdit, sendToModel, stopAnswer } from "../domain/comments/answers";
 import { checkDownload } from "../domain/downloads";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
@@ -638,25 +638,29 @@ export function appHandler(
   // refusal tells nothing about the artifact. `then: "model"` sends the comment to the person's model
   // (domain/comments/answers.ts); the answer arrives in the thread after the response.
   const comments = (req: Request, url: URL, id: string, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    const modelHooks = { onPublished: () => thumbnails.wake() };
     if (rest === "") {
       return byMethod(req, {
         // The domain checks `show`, after the viewer's level, so an outsider's bad value is still a 404.
         GET: () => json({ threads: listThreads(db, viewer, id, url.searchParams.get("show") ?? "open") }),
         POST: async () => {
-          const usage = 'send {"text": "...", "anchor"?: {...}, "version": n, "then"?: "agent" | "model"}';
+          const usage = 'send {"text": "...", "anchor"?: {...}, "version": n, "then"?: "agent" | "model" | "edit"}';
           const { text, anchor, version, then } = await readFields(req, ["text", "anchor", "version", "then"], usage);
-          const thread = then === "model" ? sendToModel(db, cfg, viewer, id, { text, anchor, version }) : startThread(db, viewer, id, { text, anchor, version, then });
+          const thread = then === "model" || then === "edit"
+            ? sendToModel(db, cfg, viewer, id, { text, anchor, version, mode: then === "edit" ? "edit" : "answer" }, modelHooks)
+            : startThread(db, viewer, id, { text, anchor, version, then });
           return json({ thread }, 201);
         },
       });
     }
-    const [, answerRef, answerId, action] = /^\/([^/]+)\/answers\/([^/]+)\/(stop|retry)$/.exec(rest) ?? [];
+    const [, answerRef, answerId, action] = /^\/([^/]+)\/answers\/([^/]+)\/(stop|retry|revert)$/.exec(rest) ?? [];
     if (answerRef !== undefined && answerId !== undefined) {
       return byMethod(req, {
         POST: async () => {
           if (action === "stop") return json({ thread: stopAnswer(db, viewer, id, answerRef, answerId) });
+          if (action === "revert") return json(await revertEdit(db, cfg, viewer, id, answerRef, answerId, modelHooks));
           const { version } = await readFields(req, ["version"], 'send {"version": n}');
-          return json({ thread: askAgain(db, cfg, viewer, id, answerRef, answerId, version) });
+          return json({ thread: askAgain(db, cfg, viewer, id, answerRef, answerId, version, modelHooks) });
         },
       });
     }
@@ -678,10 +682,13 @@ export function appHandler(
     if (commentId === undefined) {
       return byMethod(req, {
         POST: async () => {
-          const usage = 'send {"text": "...", "then"?: "agent"}, or {"text": "...", "then": "model", "version": n}';
+          const usage = 'send {"text": "...", "then"?: "agent"}, or {"text": "...", "then": "model" | "edit", "version": n}';
           const { text, then, version } = await readFields(req, ["text", "then", "version"], usage);
-          if (then !== "model" && version !== undefined) throw badRequest(`version goes only with "then": "model"; ${usage}`);
-          const thread = then === "model" ? sendToModel(db, cfg, viewer, id, { thread: ref, text, version }) : reply(db, viewer, id, ref, { text, then });
+          const toModel = then === "model" || then === "edit";
+          if (!toModel && version !== undefined) throw badRequest(`version goes only with "then": "model" or "edit"; ${usage}`);
+          const thread = toModel
+            ? sendToModel(db, cfg, viewer, id, { thread: ref, text, version, mode: then === "edit" ? "edit" : "answer" }, modelHooks)
+            : reply(db, viewer, id, ref, { text, then });
           return json({ thread }, 201);
         },
       });
@@ -752,6 +759,7 @@ export function appHandler(
       manifest: version.manifest,
       capabilities: version.capabilities,
       level,
+      canEdit: atLeast(level, ACTION_LEVELS["files.write"]),
       pinned: isPinned(db, actingUser(viewer), id),
       ...openCommentsOf(openCounts(db, viewer, [id]), id),
       ...(level === "owner" ? { grants: listGrants(db, id), grantLevels: GRANT_LEVELS } : {}),

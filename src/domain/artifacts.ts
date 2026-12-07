@@ -75,6 +75,9 @@ export type PublishInput = Details & {
   // wrapped), and a file whose name gives no type and that names none (it is not stored as
   // application/octet-stream).
   strict?: boolean;
+  // Optional hook invoked inside the final IMMEDIATE transaction right after preconditions pass and
+  // before inserting the new version; throwing aborts the publish cleanly with nothing written.
+  beforeCommit?: (version: number) => void;
 };
 
 // A file whose sha256 differs between two versions (null: absent from the newer one).
@@ -549,6 +552,7 @@ export async function publishVersion(
       const manifest = nextManifest(base.manifest, remove, added);
       checkFileCount(cfg, Object.keys(manifest).length);
       const n = live.current_version + 1;
+      input.beforeCommit?.(n);
       const now = new Date().toISOString();
       insertVersion(db, id, n, input.author, input.label, now, manifest, capabilities ?? base.capabilities);
       const title = input.page ? resolveTitle(input.page, input.title, live.title) : (input.title ?? live.title);

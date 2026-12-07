@@ -4,6 +4,7 @@
 import type { Database } from "bun:sqlite";
 
 export type AnswerState = "answering" | "done" | "stopped" | "cut" | "failed";
+export type AnswerMode = "answer" | "edit";
 export type ThreadRow = {
   id: string; artifact_id: string; n: number; version: number; anchor: string | null; created_by: string;
   created_at: string; updated_at: string; resolved_by: string | null; resolved_at: string | null; waiting: number;
@@ -12,6 +13,8 @@ export type CountedThreadRow = ThreadRow & { count: number };
 export type CommentRow = {
   id: string; thread_id: string; seq: number; kind: "person" | "agent" | "model"; author: string; acting_for: string;
   text: string; created_at: string; state: AnswerState | null; error: string | null;
+  mode: AnswerMode | null; edit_file: string | null; edit_from_version: number | null;
+  edit_to_version: number | null; reverted_to_version: number | null;
 };
 export type ThreadFilter = "open" | "resolved" | "all" | "waiting";
 export type ThreadState = { updatedAt: string; waiting: boolean; resolvedBy: string | null; resolvedAt: string | null };
@@ -100,7 +103,7 @@ export function insertThread(db: Database, row: Omit<ThreadRow, "resolved_by" | 
 }
 
 // Adds a comment after the thread's last one.
-export function insertComment(db: Database, row: Omit<CommentRow, "seq" | "state" | "error">): void {
+export function insertComment(db: Database, row: Pick<CommentRow, "id" | "thread_id" | "kind" | "author" | "acting_for" | "text" | "created_at">): void {
   db.query(
     `INSERT INTO comments (id, thread_id, seq, kind, author, acting_for, text, created_at)
      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM comments WHERE thread_id = ?), ?, ?, ?, ?, ?)`,
@@ -139,16 +142,44 @@ export function countAnsweringFor(db: Database, person: string): number {
   return (db.query("SELECT COUNT(*) AS n FROM comments WHERE acting_for = ? AND state = 'answering'").get(person) as { n: number }).n;
 }
 
-// Adds the model's empty answer after the thread's last comment.
-export function insertAnswer(db: Database, row: Pick<CommentRow, "id" | "thread_id" | "author" | "acting_for" | "created_at">): void {
-  db.query(
-    `INSERT INTO comments (id, thread_id, seq, kind, author, acting_for, text, created_at, state)
-     VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM comments WHERE thread_id = ?), 'model', ?, ?, '', ?, 'answering')`,
-  ).run(row.id, row.thread_id, row.thread_id, row.author, row.acting_for, row.created_at);
+// Running model edits on this artifact (at most one at a time, so edits never race on baseVersion).
+export function countEditingInArtifact(db: Database, artifactId: string): number {
+  return (
+    db
+      .query(
+        `SELECT COUNT(*) AS n FROM comments c JOIN comment_threads t ON t.id = c.thread_id
+         WHERE t.artifact_id = ? AND c.state = 'answering' AND c.mode = 'edit'`,
+      )
+      .get(artifactId) as { n: number }
+  ).n;
 }
 
-// The same answer, asked again: empty, running, its author the model it is now asked of.
-export function restartAnswer(db: Database, id: string, author: string): void {
+// Adds the model's empty answer after the thread's last comment.
+export function insertAnswer(
+  db: Database,
+  row: Pick<CommentRow, "id" | "thread_id" | "author" | "acting_for" | "created_at"> & {
+    mode?: AnswerMode; edit_file?: string | null; edit_from_version?: number | null;
+  },
+): void {
+  db.query(
+    `INSERT INTO comments (id, thread_id, seq, kind, author, acting_for, text, created_at, state, mode, edit_file, edit_from_version)
+     VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM comments WHERE thread_id = ?), 'model', ?, ?, '', ?, 'answering', ?, ?, ?)`,
+  ).run(
+    row.id, row.thread_id, row.thread_id, row.author, row.acting_for, row.created_at,
+    row.mode ?? "answer", row.edit_file ?? null, row.edit_from_version ?? null,
+  );
+}
+
+// The same answer, asked again: empty, running, its author the model it is now asked of. For an edit,
+// also refreshes the target file and starting version and clears any prior publish/revert markers.
+export function restartAnswer(db: Database, id: string, author: string, edit?: { file: string; fromVersion: number }): void {
+  if (edit !== undefined) {
+    db.query(
+      `UPDATE comments SET text = '', state = 'answering', error = NULL, author = ?,
+       edit_file = ?, edit_from_version = ?, edit_to_version = NULL, reverted_to_version = NULL WHERE id = ?`,
+    ).run(author, edit.file, edit.fromVersion, id);
+    return;
+  }
   db.query("UPDATE comments SET text = '', state = 'answering', error = NULL, author = ? WHERE id = ?").run(author, id);
 }
 
@@ -157,9 +188,21 @@ export function saveAnswerText(db: Database, id: string, text: string): boolean 
   return db.query("UPDATE comments SET text = ? WHERE id = ? AND state = 'answering'").run(text, id).changes > 0;
 }
 
-// How a running answer ended, with its text. False when there is none to write to: it ended, or it is gone.
-export function endAnswer(db: Database, id: string, state: Exclude<AnswerState, "answering">, text: string, error: string | null): boolean {
-  return db.query("UPDATE comments SET state = ?, text = ?, error = ? WHERE id = ? AND state = 'answering'").run(state, text, error, id).changes > 0;
+// How a running answer ended, with its text (and, for a published edit, the version it created). False
+// when there is none to write to: it ended, or it is gone.
+export function endAnswer(
+  db: Database, id: string, state: Exclude<AnswerState, "answering">, text: string, error: string | null, editToVersion: number | null = null,
+): boolean {
+  return db
+    .query("UPDATE comments SET state = ?, text = ?, error = ?, edit_to_version = ? WHERE id = ? AND state = 'answering'")
+    .run(state, text, error, editToVersion, id).changes > 0;
+}
+
+// Marks a published edit as reverted by `revertedToVersion`. False if already reverted or gone.
+export function markReverted(db: Database, id: string, revertedToVersion: number): boolean {
+  return db
+    .query("UPDATE comments SET reverted_to_version = ? WHERE id = ? AND edit_to_version IS NOT NULL AND reverted_to_version IS NULL")
+    .run(revertedToVersion, id).changes > 0;
 }
 
 // A thread changed by its answer (an answer ended, or was asked again): its updated_at moves.

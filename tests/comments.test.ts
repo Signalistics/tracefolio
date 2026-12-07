@@ -551,6 +551,36 @@ describe("the answer part of a view", () => {
     expect(answers(dave).map((a) => a!.canStop)).toEqual([true, false, false]);
     expect(readThread(db, bob, id, t.id).comments.slice(1).map((c) => c.canDelete)).toEqual([true, true, true]);
   });
+
+  test("an edit answer carries mode and edit fields; canRevert and canAskAgain require files.write and current version", async () => {
+    const id = await make();
+    const t = start(id);
+    const now = new Date().toISOString();
+    const addEdit = (seq: number, actingFor: string, state: string, toV: number | null, revV: number | null) => {
+      db.query(
+        `INSERT INTO comments (id, thread_id, seq, kind, author, acting_for, text, created_at, state, mode, edit_file, edit_from_version, edit_to_version, reverted_to_version)
+         VALUES (?, ?, ?, 'model', 'lan/m', ?, 'Edited', ?, ?, 'edit', 'index.html', 1, ?, ?)`,
+      ).run(`e${seq}`, t.id, seq, actingFor, now, state, toV, revV);
+    };
+    addEdit(2, "dave", "done", 1, null); // published at current version (1)
+    addEdit(3, "dave", "done", 1, 2); // already reverted
+    addEdit(4, "bob", "failed", null, null); // asker is bob (comment only, not editor)
+    addEdit(5, "dave", "failed", null, null); // asker is dave (admin)
+
+    const forDave = readThread(db, dave, id, t.id).comments.slice(1).map((c) => c.answer);
+    expect(forDave).toEqual([
+      { state: "done", mode: "edit", canStop: false, canAskAgain: false, edit: { file: "index.html", fromVersion: 1, toVersion: 1, revertedToVersion: null, canRevert: true } },
+      { state: "done", mode: "edit", canStop: false, canAskAgain: false, edit: { file: "index.html", fromVersion: 1, toVersion: 1, revertedToVersion: 2, canRevert: false } },
+      { state: "failed", mode: "edit", canStop: false, canAskAgain: false, edit: { file: "index.html", fromVersion: 1, toVersion: null, revertedToVersion: null, canRevert: false } },
+      { state: "failed", mode: "edit", canStop: false, canAskAgain: true, edit: { file: "index.html", fromVersion: 1, toVersion: null, revertedToVersion: null, canRevert: false } },
+    ]);
+    const forBob = readThread(db, bob, id, t.id).comments.slice(1).map((c) => c.answer);
+    expect(forBob[0]!.edit!.canRevert).toBe(false); // commenter cannot revert
+    expect(forBob[2]!.canAskAgain).toBe(false); // commenter who lost edit rights cannot ask again on an edit
+    // Once a newer version exists, canRevert turns false even for an admin.
+    db.query("UPDATE artifacts SET current_version = 2 WHERE id = ?").run(id);
+    expect(readThread(db, dave, id, t.id).comments[1]!.answer!.edit!.canRevert).toBe(false);
+  });
 });
 
 describe("the artifact's life", () => {

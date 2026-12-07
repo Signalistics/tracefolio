@@ -194,9 +194,9 @@ describe("the line under the buttons", () => {
     const owner = await openViewer(id, bob);
     try {
       await composeWhole(owner.page, "draft");
-      expect(await owner.page.$$eval("#folio-comments-list .composer .box-actions button", (bs) => bs.map((b) => b.textContent)))
-        .toEqual(["Comment", "Send to Model", "Leave for an agent", "Cancel"]);
-      await untilText(owner.page, "#folio-comments-list .composer .box-model", "Send to Model asks model-one.");
+      expect(await owner.page.$$eval("#folio-comments-list .composer .box-actions button:not([hidden])", (bs) => bs.map((b) => b.textContent)))
+        .toEqual(["Comment", "Send to Model", "Edit page", "Leave for an agent", "Cancel"]);
+      await untilText(owner.page, "#folio-comments-list .composer .box-model", "Send to Model and Edit page ask model-one.");
 
       // A model chosen elsewhere (a provider at a public address) shows when the box is opened again.
       const remote = addInstanceProvider(r.srv.db, r.cfg, { name: "far", baseUrl: "https://example.com/v1", api: "openai-chat", manualModels: ["far-model"] }).id;
@@ -204,15 +204,17 @@ describe("the line under the buttons", () => {
       await press(owner.page, "#folio-comments-list .composer", "Cancel");
       await composeWhole(owner.page, "again");
       await untilText(owner.page, "#folio-comments-list .composer .box-model",
-        "Send to Model asks far-model. It is remote: the page and the comments leave this machine.");
+        "Send to Model and Edit page ask far-model. It is remote: the page and the comments leave this machine.");
       expect(owner.errors).toEqual([]); // the shell threw nothing
     } finally {
       await owner.page.close();
     }
 
-    const viewer = await openViewer(id, alice); // alice has no model
+    const viewer = await openViewer(id, alice); // alice has no model and comment-only access
     try {
       await composeWhole(viewer.page, "no model");
+      expect(await viewer.page.$$eval("#folio-comments-list .composer .box-actions button:not([hidden])", (bs) => bs.map((b) => b.textContent)))
+        .toEqual(["Comment", "Send to Model", "Leave for an agent", "Cancel"]);
       await untilText(viewer.page, "#folio-comments-list .composer .box-model", "No model is chosen. Choose one on the Models page.");
       expect(await viewer.page.$eval("#folio-comments-list .composer .box-model a", (a) => [a.textContent, a.getAttribute("href")])).toEqual(["Models page", "/models"]);
       const sendToModel = () => viewer.page.$$eval("#folio-comments-list .composer button", (bs) => bs.find((b) => b.textContent === "Send to Model")?.disabled);
@@ -420,6 +422,111 @@ describe("a thread left for an agent", () => {
       expect(tab.errors).toEqual([]); // the shell threw nothing
     } finally {
       await page.close();
+    }
+  });
+});
+
+describe("Edit page and Revert", () => {
+  const frameText = async (page: Page) => {
+    const handle = await page.$("#folio-frame");
+    const frame = await handle?.contentFrame();
+    if (!frame) return "";
+    return await frame.$eval("p", (e) => e.textContent ?? "").catch(() => "");
+  };
+
+  const waitFrameText = async (page: Page, want: string) => {
+    const deadline = Date.now() + WAIT_MS;
+    while (Date.now() < deadline) {
+      if ((await frameText(page)) === want) return;
+      await Bun.sleep(50);
+    }
+    throw new Error(`timed out waiting for frame text "${want}", saw "${await frameText(page)}"`);
+  };
+
+  test("editor clicks Edit page, sees live reload to v2 with Updated to v2 + Revert, clicks Revert to restore v3; commenter sees neither button", async () => {
+    useFake("bob");
+    const id = await publish(r, PAGE);
+    await grant(id, "comment");
+    fake.setCustomText(
+      "Updated the paragraph.\n<<<<<<< SEARCH\n<p id=\"first\">First paragraph of the plan.</p>\n=======\n<p id=\"first\">Updated paragraph of the plan.</p>\n>>>>>>> REPLACE",
+    );
+    const owner = await openViewer(id, bob);
+    const commenter = await openViewer(id, alice);
+    try {
+      await waitFrameText(owner.page, "First paragraph of the plan.");
+      await composeWhole(owner.page, "Update the first paragraph");
+      await press(owner.page, "#folio-comments-list .composer", "Edit page");
+
+      await untilText(owner.page, `${answer(1)} .text`, "Updated the paragraph.");
+      await untilHolds(owner.page, `${answer(1)} .answer`, "Updated to v2");
+      expect(await hasButton(owner.page, `${answer(1)} .answer`, "Revert")).toBe(true);
+      await waitFrameText(owner.page, "Updated paragraph of the plan.");
+      expect(await owner.page.$eval("#folio-version", (e) => (e as HTMLSelectElement).value)).toBe("2");
+
+      // Commenter sees the updated page and summary + version badge, but no Revert or Edit page.
+      await waitFrameText(commenter.page, "Updated paragraph of the plan.");
+      await openPanel(commenter.page);
+      await pressOn(commenter.page, `${card(1)} .where`);
+      await untilHolds(commenter.page, `${answer(1)} .answer`, "Updated to v2");
+      expect(await hasButton(commenter.page, `${answer(1)} .answer`, "Revert")).toBe(false);
+      expect(await hasButton(commenter.page, `${card(1)} .box`, "Edit page")).toBe(false);
+
+      // Switching owner to v1 disables Edit page and shows hint.
+      await owner.page.select("#folio-version", "1");
+      await waitFrameText(owner.page, "First paragraph of the plan.");
+      await waitFor(owner.page, "Edit page disabled on v1", () => {
+        const b = [...document.querySelectorAll("#folio-comments-list .box button")].find((x) => x.textContent?.trim() === "Edit page") as HTMLButtonElement | undefined;
+        return b?.disabled === true;
+      });
+      await untilHolds(owner.page, `${card(1)} .box .box-model`, "Switch to the latest version to edit.");
+
+      // Switch back to v2 via the version badge in the comment card, then click Revert.
+      await press(owner.page, `${answer(1)} .answer`, "Updated to v2");
+      await waitFrameText(owner.page, "Updated paragraph of the plan.");
+      await press(owner.page, `${answer(1)} .answer`, "Revert");
+      await untilHolds(owner.page, `${answer(1)} .answer`, "Reverted in v3");
+      expect(await hasButton(owner.page, `${answer(1)} .answer`, "Revert")).toBe(false);
+      await waitFrameText(owner.page, "First paragraph of the plan.");
+      expect(await owner.page.$eval("#folio-version", (e) => (e as HTMLSelectElement).value)).toBe("3");
+
+      expect(owner.errors).toEqual([]);
+      expect(commenter.errors).toEqual([]);
+    } finally {
+      await owner.page.close();
+      await commenter.page.close();
+    }
+  });
+
+  test("an external publish landing a newer version hides the stale Revert button live", async () => {
+    useFake("bob");
+    const id = await publish(r, PAGE);
+    fake.setCustomText(
+      "Tweaked text.\n<<<<<<< SEARCH\n<p id=\"first\">First paragraph of the plan.</p>\n=======\n<p id=\"first\">Second version text.</p>\n>>>>>>> REPLACE",
+    );
+    const owner = await openViewer(id, bob);
+    try {
+      await composeWhole(owner.page, "Tweak text");
+      await press(owner.page, "#folio-comments-list .composer", "Edit page");
+      await untilHolds(owner.page, `${answer(1)} .answer`, "Updated to v2");
+      expect(await hasButton(owner.page, `${answer(1)} .answer`, "Revert")).toBe(true);
+
+      // Close the panel (so thread #1 is cached but not active), then land v3 externally.
+      await pressOn(owner.page, "#folio-comments-close");
+      const form = new FormData();
+      form.append("page", new Blob([`<title>Plan</title><p id="first">Manual v3.</p>`], { type: "text/html" }), "index.html");
+      form.append("base_version", "2");
+      const pub = await fetch(`${r.app}/api/artifacts/${id}/versions`, { method: "POST", headers: bob, body: form });
+      expect(pub.ok).toBe(true);
+
+      await waitFrameText(owner.page, "Manual v3.");
+      // Re-open the panel and thread #1 -> stale cache refreshes and Revert is gone.
+      await openPanel(owner.page);
+      await pressOn(owner.page, `${card(1)} .where`);
+      await waitFor(owner.page, "Revert button to hide", (s: string) =>
+        ![...(document.querySelector(s)?.querySelectorAll("button") ?? [])].some((b) => b.textContent?.trim() === "Revert"), `${answer(1)} .answer`);
+      expect(owner.errors).toEqual([]);
+    } finally {
+      await owner.page.close();
     }
   });
 });

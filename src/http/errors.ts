@@ -56,7 +56,7 @@ const MODEL_STATUS: Record<ModelErrorCode, number> = {
 // A missing thread and an artifact the viewer may not comment on both answer with the body of "no
 // such artifact" (NOT_FOUND_MESSAGE), so neither says what exists.
 const COMMENT_STATUS: Record<CommentErrorCode, number> = {
-  not_found: 404, forbidden: 403, needs_person: 403, invalid: 400, limit: 409, busy: 409,
+  not_found: 404, forbidden: 403, needs_person: 403, invalid: 400, limit: 409, busy: 409, conflict: 409,
 };
 
 export function toResponse(e: unknown): Response {
