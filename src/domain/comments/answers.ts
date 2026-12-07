@@ -9,7 +9,7 @@ import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
 import type { Database } from "bun:sqlite";
 import type { Config } from "../../config";
-import { ACTION_LEVELS, atLeast, levelFor } from "../access";
+import { ACTION_LEVELS, actingUser, atLeast, levelFor } from "../access";
 import {
   BadPathError, ConflictError, ContentError, LimitError, NotFoundError, NotUtf8Error,
   getArtifact, getVersion, publishVersion, type Manifest,
@@ -25,7 +25,7 @@ import { formatChoice, resolve, type ModelChoice } from "../models/roles";
 import { blobPath } from "../../store/blobs";
 import { isPageType } from "../mediatype";
 import { INDEX_FILE } from "../paths";
-import { bytes, invalid, stripControls, type Anchor } from "./anchor";
+import { bytes, firstChars, invalid, stripControls, type Anchor } from "./anchor";
 import { applyEdits, createEditStreamFilter } from "./edits";
 import { CommentError } from "./errors";
 import {
@@ -54,6 +54,12 @@ export type AnswerHooks = { fetchImpl?: typeof fetch; fetcher?: Fetcher; onPubli
 
 type Ending = { state: Exclude<AnswerState, "answering">; error: string | null; editToVersion?: number | null } | "gone";
 
+// Internal sentinel thrown from publishVersion's beforeCommit hook when a running edit was stopped,
+// deleted, or lost files.write while publishVersion was awaiting CDN fetches or disk I/O.
+class EditAborted extends Error {}
+
+type EditTarget = { file: string; source: string; contentType: string };
+
 type Job = {
   db: Database;
   cfg: AnswerConfig;
@@ -63,8 +69,7 @@ type Job = {
   commentId: string;
   version: number; // whose source the model is shown (and baseVersion for edits)
   mode: AnswerMode;
-  editFile: string | null;
-  editSource: string | null;
+  editTarget: EditTarget | null;
   choice: ModelChoice; // the model asked, as the answer's author names it
   authorLabel: string; // formatted provider/model label stored on the comment
   hooks: AnswerHooks;
@@ -74,6 +79,7 @@ type Job = {
   rawReply: string; // raw output for the current edit attempt
   rawBytes: number;
   editFilter: ReturnType<typeof createEditStreamFilter> | null;
+  publishing: boolean; // true while this job's own publishVersion is committing
   sent: number; // characters of `text` already announced
   sentAt: number; // when the last text event went out
   timer: ReturnType<typeof setTimeout> | null;
@@ -219,7 +225,7 @@ function pageFile(manifest: Manifest, anchor: Anchor | null): string {
 
 // Pre-insert validation for Edit page: live version only, valid UTF-8, and at most EDIT_PAGE_CHARS.
 // Runs synchronously before the comment transaction so invalid files keep the editor's draft intact.
-function prepareEditTarget(db: Database, cfg: AnswerConfig, artifactId: string, version: number, anchor: Anchor | null): { file: string; source: string } {
+function prepareEditTarget(db: Database, cfg: AnswerConfig, artifactId: string, version: number, anchor: Anchor | null): EditTarget {
   const artifact = getArtifact(db, artifactId);
   if (artifact === null || artifact.deletedAt !== null) throw new CommentError("not_found", "no such artifact");
   if (artifact.currentVersion !== version) {
@@ -238,7 +244,7 @@ function prepareEditTarget(db: Database, cfg: AnswerConfig, artifactId: string, 
   if (countCodePoints(source) > EDIT_PAGE_CHARS) {
     invalid(`${file} is too large for model editing (over ${EDIT_PAGE_CHARS.toLocaleString("en-US")} characters)`);
   }
-  return { file, source };
+  return { file, source, contentType: entry.type };
 }
 
 // An earlier answer with nothing in it (still answering, or failed or stopped before any text) says
@@ -290,10 +296,9 @@ async function runAnswer(job: Job, fetchImpl: typeof fetch): Promise<void> {
 
 async function runEdit(job: Job, fetchImpl: typeof fetch): Promise<void> {
   const ctx = threadContext(job);
-  if (ctx === null || job.editFile === null || job.editSource === null) return end(job, "gone");
+  if (ctx === null || job.editTarget === null) return end(job, "gone");
   if (job.ended) return;
-  const file = job.editFile;
-  const source = job.editSource;
+  const { file, source, contentType } = job.editTarget;
   const messages = editMessages({ title: ctx.artifact.title, file, source, anchor: ctx.anchor, comments: ctx.comments, asker: ctx.asker });
 
   // Attempt 1
@@ -310,12 +315,14 @@ async function runEdit(job: Job, fetchImpl: typeof fetch): Promise<void> {
   if (ans1.finish === "length") return end(job, { state: "failed", error: TRUNCATED_EDIT });
 
   let outcome = applyEdits(source, job.rawReply, file);
-  const attempt1Summary = job.text.trim();
+  const attempt1Summary = outcome.summary;
+  let retried = false;
 
   // 1 automatic mismatch/format repair retry
   if (!outcome.ok) {
     if (job.ended) return;
     if (!askerMayStill(job)) return end(job, { state: "stopped", error: null });
+    retried = true;
     const attempt1Raw = job.rawReply;
     const repairMessages = [
       ...messages,
@@ -334,35 +341,49 @@ async function runEdit(job: Job, fetchImpl: typeof fetch): Promise<void> {
     if (!outcome.ok) {
       return end(job, { state: "failed", error: `Could not apply the model's edit: ${outcome.reason}` });
     }
-    if (outcome.summary === "" && attempt1Summary !== "") outcome = { ...outcome, summary: attempt1Summary };
   }
 
-  const summary = cutToBytes(stripControls(outcome.summary), ANSWERS.answerBytes);
+  const chosenSummary = outcome.summary || (retried ? attempt1Summary : "");
+  const summary = cutToBytes(stripControls(chosenSummary), ANSWERS.answerBytes);
   if (outcome.kind === "noop") {
-    job.text = summary || attempt1Summary;
+    job.text = summary;
     return end(job, { state: "done", error: null });
   }
 
-  // Re-verify rights and existence right before publishing.
+  // Re-verify rights and existence right before publishing, and again atomically inside beforeCommit
+  // so a revocation, Stop, deletion, or server shutdown during CDN localization never publishes.
   if (job.ended) return;
   if (!askerMayStill(job)) return end(job, { state: "stopped", error: null });
   if (!answerExists(job.db, job.commentId)) return end(job, "gone");
 
   const encoded = new TextEncoder().encode(outcome.content);
-  const label = `Edited by ${job.authorLabel} (#${ctx.thread.n})`.slice(0, 120);
+  const label = firstChars(`Edited by ${job.authorLabel} (#${ctx.thread.n})`, 120);
   let version: number;
+  job.publishing = true;
   try {
     const published = await publishVersion(job.db, job.cfg, job.artifactId, {
       author: job.viewer.name,
       baseVersion: job.version,
       ...(file === INDEX_FILE
         ? { page: encoded, files: [] }
-        : { files: [{ path: file, data: encoded, contentType: "text/html", text: true }] }),
+        : { files: [{ path: file, data: encoded, contentType, text: true }] }),
       label,
       fetcher: job.hooks.fetcher,
+      beforeCommit: () => {
+        if (job.ended || closing.has(job.db) || !askerMayStill(job) || !answerExists(job.db, job.commentId)) {
+          throw new EditAborted();
+        }
+      },
     });
     version = published.version;
   } catch (err) {
+    if (err instanceof EditAborted) {
+      if (!job.ended) {
+        if (!answerExists(job.db, job.commentId)) end(job, "gone");
+        else end(job, { state: "stopped", error: null });
+      }
+      return;
+    }
     if (job.ended) return;
     if (err instanceof ConflictError) {
       return end(job, {
@@ -375,10 +396,13 @@ async function runEdit(job: Job, fetchImpl: typeof fetch): Promise<void> {
       return end(job, { state: "failed", error: `The edited page could not be published: ${err.message}` });
     }
     throw err;
+  } finally {
+    job.publishing = false;
   }
 
+  if (job.ended) return;
   job.hooks.onPublished?.();
-  job.text = summary || attempt1Summary || `Updated ${file}.`;
+  job.text = summary || `Updated ${file}.`;
   end(job, { state: "done", error: null, editToVersion: version });
 }
 
@@ -409,7 +433,7 @@ function askerMayStill(job: Job): boolean {
 // change to the thread ends the job without a word if the answer went with it.
 function startJob(
   db: Database, cfg: AnswerConfig, viewer: Viewer, artifactId: string, threadId: string, commentId: string, version: number,
-  choice: ModelChoice, authorLabel: string, mode: AnswerMode, edit: { file: string; source: string } | null, hooks: AnswerHooks,
+  choice: ModelChoice, authorLabel: string, mode: AnswerMode, editTarget: EditTarget | null, hooks: AnswerHooks,
 ): void {
   if (closing.has(db)) {
     saveEnding(db, artifactId, threadId, commentId, { state: "failed", error: RESTART_REASON }, "");
@@ -417,8 +441,8 @@ function startJob(
   }
   const job: Job = {
     db, cfg, viewer, artifactId, threadId, commentId, version, mode,
-    editFile: edit?.file ?? null, editSource: edit?.source ?? null, choice, authorLabel, hooks,
-    controller: new AbortController(), text: "", bytes: 0, rawReply: "", rawBytes: 0, editFilter: null,
+    editTarget, choice, authorLabel, hooks,
+    controller: new AbortController(), text: "", bytes: 0, rawReply: "", rawBytes: 0, editFilter: null, publishing: false,
     sent: 0, sentAt: 0, timer: null, ended: false, unsubscribe: () => {}, settled: Promise.resolve(),
   };
   const stopUnlessAllowed = () => {
@@ -428,6 +452,12 @@ function startJob(
     if (changed !== artifactId || job.ended) return;
     if (e.type === "access") stopUnlessAllowed();
     else if (e.type === "comments" && e.thread === threadId && !answerExists(db, commentId)) end(job, "gone");
+    else if (mode === "edit" && e.type === "version" && !job.publishing) {
+      end(job, {
+        state: "failed",
+        error: `Another version (v${e.n}) was published while the model was editing; switch to the latest version and try again.`,
+      });
+    }
   });
   const unsubscribePerson = onPersonChange((e) => {
     if (job.ended || e.type === "session-ended" || e.name !== viewer.name) return;
@@ -598,6 +628,18 @@ export async function revertEdit(
         : { files: [{ path: row.edit_file, data: oldBytes, contentType: entry.type, text: true }] }),
       label: `Reverted v${row.edit_to_version} to v${row.edit_from_version} (#${thread.n})`,
       fetcher: hooks.fetcher,
+      beforeCommit: (nextVersion) => {
+        if (isDisabled(db, actingUser(viewer)) || !atLeast(levelFor(db, withCurrentGroups(viewer, cfg, db), artifactId), ACTION_LEVELS["files.write"])) {
+          throw new CommentError("forbidden", "reverting a page edit needs admin access");
+        }
+        if (threadById(db, artifactId, thread.id) === null || commentById(db, thread.id, row.id) === null) {
+          throw new CommentError("not_found", "no such thread");
+        }
+        if (!markReverted(db, row.id, nextVersion)) {
+          throw new CommentError("conflict", "this edit was already reverted");
+        }
+        touchThread(db, thread.id, nowIso());
+      },
     });
     version = published.version;
   } catch (err) {
@@ -607,13 +649,11 @@ export async function revertEdit(
     if (err instanceof NotFoundError) throw new CommentError("not_found", "no such artifact");
     throw err;
   }
-  db.transaction(() => {
-    markReverted(db, row.id, version);
-    touchThread(db, thread.id, nowIso());
-  }).immediate();
   hooks.onPublished?.();
   announce(artifactId, thread.id);
-  return { thread: fullView(db, ctx, threadById(db, artifactId, thread.id)!), version };
+  const updated = threadById(db, artifactId, thread.id);
+  if (updated === null) throw new CommentError("not_found", "no such thread");
+  return { thread: fullView(db, ctx, updated), version };
 }
 
 // At start, before any job runs: an answer the last process left running will never finish.

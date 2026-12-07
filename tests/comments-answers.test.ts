@@ -910,4 +910,71 @@ describe("Edit page from a comment", () => {
     await publishVersion(db, cfg, id, { author: "erin", baseVersion: 4, page: new TextEncoder().encode("<p>Manual v5</p>"), files: [] });
     await expect(revertEdit(db, cfg, dave, id, t2.id, t2.comments[1]!.id)).rejects.toMatchObject({ code: "conflict" });
   });
+
+  test("stopping or revoking access during publishVersion CDN fetch aborts before commit and never publishes", async () => {
+    const id = await make();
+    let publishedCalls = 0;
+    let enteredFetch!: () => void;
+    const inFetch = new Promise<void>((r) => { enteredFetch = r; });
+    let releaseFetch!: () => void;
+    const gateFetch = new Promise<void>((r) => { releaseFetch = r; });
+    const fetcher = async () => {
+      enteredFetch();
+      await gateFetch;
+      return new Response("/* ok */", { headers: { "content-type": "text/css" } });
+    };
+    const { fetchImpl } = scriptedCalls([{
+      chunks: [
+        "Added style.\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/normalize.css@8.0.1/normalize.css\"><p>Styled</p>\n>>>>>>> REPLACE",
+      ],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Add normalize", version: 1, mode: "edit" }, {
+      fetchImpl,
+      fetcher,
+      onPublished: () => { publishedCalls++; },
+    });
+    await inFetch;
+    // Stop while publishVersion is awaiting the CDN fetch.
+    stopAnswer(db, dave, id, t.id, t.comments[1]!.id);
+    releaseFetch();
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(1);
+    expect(publishedCalls).toBe(0);
+    expect(row(t.comments[1]!.id).state).toBe("stopped");
+  });
+
+  test("fenced edit block with no prose saves fallback summary instead of stray fence", async () => {
+    const id = await make();
+    const { fetchImpl } = scriptedCalls([{
+      chunks: ["```html\n<<<<<<< SEARCH\n<p>The quick brown fox</p>\n=======\n<p>Clean fox</p>\n>>>>>>> REPLACE\n```"],
+    }]);
+    const t = sendToModel(db, cfg, dave, id, { text: "Edit", version: 1, mode: "edit" }, { fetchImpl });
+    await answersSettled();
+    expect(getArtifact(db, id)!.currentVersion).toBe(2);
+    expect(answer(id, t, dave).text).toBe("Updated index.html.");
+  });
+
+  test("external version publish aborts a running edit stream immediately", async () => {
+    const id = await make();
+    let aborted = false;
+    let started!: () => void;
+    const streamStarted = new Promise<void>((r) => { started = r; });
+    const slow = (async (_url: unknown, init?: RequestInit) => {
+      init?.signal?.addEventListener("abort", () => { aborted = true; }, { once: true });
+      started();
+      return new Response(new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(sseChunks("Working..."));
+          init?.signal?.addEventListener("abort", () => { try { c.close(); } catch {} }, { once: true });
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const t = sendToModel(db, cfg, dave, id, { text: "Slow edit", version: 1, mode: "edit" }, { fetchImpl: slow });
+    await streamStarted;
+    await publishVersion(db, cfg, id, { author: "erin", baseVersion: 1, page: new TextEncoder().encode("<p>External v2</p>"), files: [] });
+    await answersSettled();
+    expect(aborted).toBe(true);
+    expect(answer(id, t, dave).answer).toMatchObject({ state: "failed", error: expect.stringContaining("v2") });
+  });
 });

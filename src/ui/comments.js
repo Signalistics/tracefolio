@@ -62,6 +62,8 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
   const reads = new Map(); // id -> the number of the newest read of it; an older answer is dropped
   const reading = new Set(); // threads with a read on its way: one at a time per thread
   const readAgain = new Set(); // news came while that read was out: one more read of it after it
+  const stale = new Set(); // cached threads whose server-computed flags (canRevert/canAskAgain) need a fresh read
+  let freshnessEpoch = 0; // bumped whenever canEdit or live version changes
   const pieces = new Map(); // thread id -> pieces of an answer added here, so a read sent before one keeps it
   const gone = new Set(); // deleted while open in the panel: kept up, with what was typed
   const deletingHere = new Set();
@@ -91,6 +93,7 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
     threads.delete(id);
     reads.set(id, (reads.get(id) ?? 0) + 1);
     readAgain.delete(id);
+    stale.delete(id);
     pieces.delete(id);
     gone.delete(id);
     boxes.delete(id);
@@ -163,7 +166,7 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
     for (const view of views) {
       const held = threads.get(view.id);
       if (held && held.stamp > since) continue; // changed after this list was asked for
-      if (held && held.view.updatedAt === view.updatedAt && held.view.comments.length === held.view.count) continue; // held whole
+      if (held && !stale.has(view.id) && held.view.updatedAt === view.updatedAt && held.view.comments.length === held.view.count) continue; // held whole and fresh
       upsert(view);
     }
     listFailed[show] = false;
@@ -174,10 +177,10 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
     else if (active !== null) readWhole(active); // the thread open in the panel, if the list gave only its start
   }
 
-  // An opened thread held only as the list gave it is read whole: one read at a time, and none once it is whole.
+  // An opened thread held only as the list gave it (or marked stale by a version/access change) is read whole.
   function readWhole(id) {
     const view = viewOf(id);
-    if (view && view.comments.length < view.count && !reading.has(id)) readThread(id);
+    if (view && (stale.has(id) || view.comments.length < view.count) && !reading.has(id)) readThread(id);
   }
 
   // Reads a thread whole. One read of a thread is out at a time: asked for again meanwhile (news of it
@@ -196,6 +199,7 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
 
   async function readOnce(id) {
     const mine = (reads.get(id) ?? 0) + 1;
+    const epoch = freshnessEpoch;
     reads.set(id, mine);
     const piecesBefore = pieces.get(id) ?? 0;
     let view;
@@ -209,6 +213,7 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
       return;
     }
     if (reads.get(id) !== mine || !allowed) return;
+    if (epoch === freshnessEpoch) stale.delete(id);
     upsert((pieces.get(id) ?? 0) === piecesBefore ? view : keepArrived(view, viewOf(id)));
     changed();
   }
@@ -671,6 +676,8 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
       render();
       void readList("open");
     } else if (editChanged || versionChanged) {
+      freshnessEpoch++;
+      for (const id of threads.keys()) stale.add(id);
       syncBoxes();
       if (active !== null && !gone.has(active)) readThread(active);
       else render();
@@ -689,6 +696,7 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
     active = composing = asking = null;
     filter = "open";
     for (const id of [...threads.keys()]) drop(id);
+    stale.clear();
     boxes.clear();
     missing = new Set();
     render();

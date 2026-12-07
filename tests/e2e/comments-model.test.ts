@@ -510,7 +510,8 @@ describe("Edit page and Revert", () => {
       await untilHolds(owner.page, `${answer(1)} .answer`, "Updated to v2");
       expect(await hasButton(owner.page, `${answer(1)} .answer`, "Revert")).toBe(true);
 
-      // Another publish creates v3 outside the thread -> Revert button disappears live.
+      // Close the panel (so thread #1 is cached but not active), then land v3 externally.
+      await pressOn(owner.page, "#folio-comments-close");
       const form = new FormData();
       form.append("page", new Blob([`<title>Plan</title><p id="first">Manual v3.</p>`], { type: "text/html" }), "index.html");
       form.append("base_version", "2");
@@ -518,6 +519,9 @@ describe("Edit page and Revert", () => {
       expect(pub.ok).toBe(true);
 
       await waitFrameText(owner.page, "Manual v3.");
+      // Re-open the panel and thread #1 -> stale cache refreshes and Revert is gone.
+      await openPanel(owner.page);
+      await pressOn(owner.page, `${card(1)} .where`);
       await waitFor(owner.page, "Revert button to hide", (s: string) =>
         ![...(document.querySelector(s)?.querySelectorAll("button") ?? [])].some((b) => b.textContent?.trim() === "Revert"), `${answer(1)} .answer`);
       expect(owner.errors).toEqual([]);

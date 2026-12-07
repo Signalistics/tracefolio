@@ -194,9 +194,10 @@ whole or about the words given with `--quote`.
 
 `read` prints the thread's line, then each comment as its writer's name, a colon and its text. A
 comment's own lines after its first start with a tab, so a line that starts at the left is always a
-new comment. A model's answer that has not ended well says where it stands after the model's name:
-`[answering]` while it is still being written, then `[stopped]`, `[cut]` or `[failed]`. The tools
-below show an answer's state the same way.
+new comment. A model's answer carries its state or edit outcome after the model's name:
+`[answering]` (or `[editing]` for Edit page) while running, `[updated to vN]`,
+`[updated to vN, reverted in vM]` or `[no changes]` for completed edits, and `[stopped]`, `[cut]`
+or `[failed]` when it did not finish cleanly. The tools below show an answer's state the same way.
 
 The same work is four tools for agents (see [Agents (MCP)](#agents-mcp)):
 

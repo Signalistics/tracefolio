@@ -91,6 +91,7 @@ describe("applyEdits", () => {
     expect(res).toEqual({
       ok: false,
       kind: "match",
+      summary: "Changed note.",
       reason: "edit block #1 matched 2 places in index.html; include more surrounding lines",
     });
   });
@@ -107,6 +108,7 @@ describe("applyEdits", () => {
     expect(res).toEqual({
       ok: false,
       kind: "match",
+      summary: "",
       reason: "edit block #1 was not found in index.html",
     });
   });
@@ -164,6 +166,14 @@ describe("applyEdits", () => {
     if (!res.ok || res.kind !== "edited") throw new Error("expected edited");
     expect(res.summary).toBe("Updated[31m heading.");
     expect(res.content).toContain("<h1>Clean</h1>");
+  });
+
+  test("lineMatches distinguishes deleting lines from replacing with a single blank line", () => {
+    const withSpaces = SAMPLE.replace("<body>", "<body>   ");
+    const del = applyEdits(withSpaces, "<<<<<<< SEARCH\n<body>\n  <h1>Sales</h1>\n=======\n>>>>>>> REPLACE", "index.html");
+    expect(del.ok && del.kind === "edited" ? del.content : "").not.toContain("<body>\n\n");
+    const blank = applyEdits(withSpaces, "<<<<<<< SEARCH\n<body>\n  <h1>Sales</h1>\n=======\n\n>>>>>>> REPLACE", "index.html");
+    expect(blank.ok && blank.kind === "edited" ? blank.content : "").toContain("</head>\n\n  <p class=\"note\">");
   });
 });
 

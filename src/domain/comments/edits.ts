@@ -11,9 +11,9 @@ export const FULL_END = ">>>>>>> REPLACE_FILE";
 export type EditOutcome =
   | { ok: true; kind: "edited"; content: string; summary: string }
   | { ok: true; kind: "noop"; summary: string }
-  | { ok: false; kind: "format" | "match"; reason: string };
+  | { ok: false; kind: "format" | "match"; reason: string; summary: string };
 
-type EditBlock = { kind: "search"; search: string; replace: string } | { kind: "full"; content: string };
+type EditBlock = { kind: "search"; search: string; replace: string; replaceLines: string[] } | { kind: "full"; content: string };
 
 const rtrim = (line: string): string => line.replace(/[ \t]+$/, "");
 const isBlockStart = (trimmed: string): boolean => trimmed === SEARCH_START || trimmed === FULL_START;
@@ -124,24 +124,28 @@ export function applyEdits(source: string, rawReply: string, file: string): Edit
   let curReplace: string[] = [];
   let curFull: string[] = [];
 
+  const fail = (kind: "format" | "match", reason: string): EditOutcome => ({
+    ok: false, kind, reason, summary: cleanSummary(proseLines, true),
+  });
+
   for (const line of lines) {
     const mark = rtrim(line);
     if (state === "outside") {
       if (mark === SEARCH_START) {
         if (blocks.some((b) => b.kind === "full")) {
-          return { ok: false, kind: "format", reason: "cannot mix SEARCH/REPLACE and REPLACE_FILE blocks" };
+          return fail("format", "cannot mix SEARCH/REPLACE and REPLACE_FILE blocks");
         }
         state = "search";
         curSearch = [];
         curReplace = [];
       } else if (mark === FULL_START) {
         if (blocks.length > 0) {
-          return { ok: false, kind: "format", reason: "REPLACE_FILE may only be used once and cannot be mixed with SEARCH/REPLACE" };
+          return fail("format", "REPLACE_FILE may only be used once and cannot be mixed with SEARCH/REPLACE");
         }
         state = "full";
         curFull = [];
       } else if (mark === SEARCH_SEP || mark === SEARCH_END || mark === FULL_END) {
-        return { ok: false, kind: "format", reason: `unexpected ${mark} marker outside an edit block` };
+        return fail("format", `unexpected ${mark} marker outside an edit block`);
       } else if (blocks.length === 0) {
         proseLines.push(line);
       }
@@ -149,16 +153,16 @@ export function applyEdits(source: string, rawReply: string, file: string): Edit
       if (mark === SEARCH_SEP) {
         state = "replace";
       } else if (mark === SEARCH_START || mark === SEARCH_END || mark === FULL_START || mark === FULL_END) {
-        return { ok: false, kind: "format", reason: `malformed SEARCH block: unexpected ${mark} before ${SEARCH_SEP}` };
+        return fail("format", `malformed SEARCH block: unexpected ${mark} before ${SEARCH_SEP}`);
       } else {
         curSearch.push(line);
       }
     } else if (state === "replace") {
       if (mark === SEARCH_END) {
-        blocks.push({ kind: "search", search: curSearch.join("\n"), replace: curReplace.join("\n") });
+        blocks.push({ kind: "search", search: curSearch.join("\n"), replace: curReplace.join("\n"), replaceLines: curReplace });
         state = "outside";
       } else if (mark === SEARCH_START || mark === SEARCH_SEP || mark === FULL_START || mark === FULL_END) {
-        return { ok: false, kind: "format", reason: `malformed REPLACE block: unexpected ${mark} before ${SEARCH_END}` };
+        return fail("format", `malformed REPLACE block: unexpected ${mark} before ${SEARCH_END}`);
       } else {
         curReplace.push(line);
       }
@@ -172,14 +176,14 @@ export function applyEdits(source: string, rawReply: string, file: string): Edit
     }
   }
 
-  if (state !== "outside") return { ok: false, kind: "format", reason: "unclosed edit block" };
+  if (state !== "outside") return fail("format", "unclosed edit block");
 
   const summary = cleanSummary(proseLines, blocks.length > 0);
   if (blocks.length === 0) return { ok: true, kind: "noop", summary };
 
   if (blocks[0]!.kind === "full") {
     const content = blocks[0]!.content;
-    if (content.trim() === "") return { ok: false, kind: "format", reason: "REPLACE_FILE block is empty" };
+    if (content.trim() === "") return fail("format", "REPLACE_FILE block is empty");
     if (content === normalizedSource) return { ok: true, kind: "noop", summary };
     return { ok: true, kind: "edited", content, summary };
   }
@@ -189,7 +193,7 @@ export function applyEdits(source: string, rawReply: string, file: string): Edit
     const block = blocks[i] as Extract<EditBlock, { kind: "search" }>;
     const n = i + 1;
     if (block.search.trim() === "") {
-      return { ok: false, kind: "format", reason: `edit block #${n} has an empty SEARCH section` };
+      return fail("format", `edit block #${n} has an empty SEARCH section`);
     }
     const exact = exactMatches(current, block.search);
     if (exact.length === 1) {
@@ -198,20 +202,19 @@ export function applyEdits(source: string, rawReply: string, file: string): Edit
       continue;
     }
     if (exact.length > 1) {
-      return { ok: false, kind: "match", reason: `edit block #${n} matched ${exact.length} places in ${file}; include more surrounding lines` };
+      return fail("match", `edit block #${n} matched ${exact.length} places in ${file}; include more surrounding lines`);
     }
     const byLine = lineMatches(current, block.search);
     if (byLine.starts.length === 1) {
       const start = byLine.starts[0]!;
-      const replacement = block.replace === "" ? [] : block.replace.split("\n");
-      byLine.lines.splice(start, byLine.count, ...replacement);
+      byLine.lines.splice(start, byLine.count, ...block.replaceLines);
       current = byLine.lines.join("\n");
       continue;
     }
     if (byLine.starts.length > 1) {
-      return { ok: false, kind: "match", reason: `edit block #${n} matched ${byLine.starts.length} places in ${file}; include more surrounding lines` };
+      return fail("match", `edit block #${n} matched ${byLine.starts.length} places in ${file}; include more surrounding lines`);
     }
-    return { ok: false, kind: "match", reason: `edit block #${n} was not found in ${file}` };
+    return fail("match", `edit block #${n} was not found in ${file}`);
   }
 
   if (current === normalizedSource) return { ok: true, kind: "noop", summary };
