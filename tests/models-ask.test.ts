@@ -66,7 +66,7 @@ describe("asking each API style", () => {
     test(`${api}: a streamed answer arrives in order, onText sees the whole and the piece, reasoning is left out`, async () => {
       const seen: [string, string][] = [];
       const answer = await ask(db, cfg, "alice", { choice: choice(api, null), messages: hello, onText: (whole, delta) => seen.push([whole, delta]) });
-      expect(answer).toEqual({ text: "Hello", provider: `fake-${api}`, model: "the-model", level: null });
+      expect(answer).toEqual({ text: "Hello", provider: `fake-${api}`, model: "the-model", level: null, finish: "stop" });
       expect(seen).toEqual([["Hel", "Hel"], ["Hello", "lo"]]);
       expect(answer.text).not.toContain(THINKING);
       const req = fake.requests.at(-1)!;
@@ -94,8 +94,26 @@ describe("asking each API style", () => {
       fake.setMode("fails-midway");
       const err = await refused(ask(db, cfg, "alice", { choice: choice(api), messages: hello, onText: () => {} }), "provider_error");
       expect(err.message).toContain(`fake-${api}`);
-      expect(err.message).toContain({ "openai-chat": "the server went away", "openai-responses": "max_output_tokens", anthropic: "Overloaded" }[api]);
+      expect(err.message).toContain({ "openai-chat": "the server went away", "openai-responses": "content_filter", anthropic: "Overloaded" }[api]);
     });
+
+    for (const streamed of [true, false]) {
+      const how = streamed ? "streamed" : "not streamed";
+      const onText = streamed ? { onText: () => {} } : {};
+
+      test(`${api}: ${how}, an answer cut short by the token limit is finish "length" with the text so far`, async () => {
+        fake.setMode("length");
+        const answer = await ask(db, cfg, "alice", { choice: choice(api), messages: hello, ...onText });
+        expect(answer).toMatchObject({ text: "Hel", finish: "length" });
+        expect(lastBody().stream).toBe(streamed);
+      });
+
+      test(`${api}: ${how}, a whole answer is finish "stop"`, async () => {
+        const answer = await ask(db, cfg, "alice", { choice: choice(api), messages: hello, ...onText });
+        expect(answer).toMatchObject({ text: "Hello", finish: "stop" });
+        expect(lastBody().stream).toBe(streamed);
+      });
+    }
 
     test(`${api}: discovery leaves out entries that are not model ids and keeps the rest`, async () => {
       fake.setMode("odd-list");
@@ -114,6 +132,19 @@ describe("asking each API style", () => {
       expect(Date.parse(stored.discoveredAt!)).toBeGreaterThanOrEqual(before - 1000);
     });
   }
+});
+
+describe("a Responses answer left incomplete for a reason other than the token limit", () => {
+  test("is the provider's failure, streamed or not", async () => {
+    fake.setMode("fails-midway");
+    for (const streamed of [true, false]) {
+      const err = await refused(ask(db, cfg, "alice", { choice: choice("openai-responses"), messages: hello, ...(streamed ? { onText: () => {} } : {}) }), "provider_error");
+      expect(err.message).toContain("fake-openai-responses");
+      expect(err.message).toContain("cut off");
+      expect(err.message).toContain("content_filter");
+      expect(lastBody().stream).toBe(streamed);
+    }
+  });
 });
 
 describe("how a Chat stream says it finished", () => {
@@ -539,6 +570,32 @@ describe("cancelling", () => {
     const err = await ask(db, cfg, "alice", { choice: choice("anthropic"), messages: hello, onText: () => { throw mine; } }).then(() => null, (e: unknown) => e);
     expect(err).toBe(mine);
   });
+
+  // Leaving the stream early closes what the client reads from; here that refuses to close. It must not
+  // replace the error that made ask leave. A body of our own, not a ReadableStream: Bun does not hand a
+  // stream's refusal to cancel back to the one closing it.
+  test("an error thrown by onText comes back as it is when closing the stream fails too", async () => {
+    const mine = new Error("the reader went away");
+    const piece = new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hel" } }] })}\n\n`);
+    const refusing = async () => ({
+      ok: true,
+      headers: new Headers({ "content-type": "text/event-stream" }),
+      body: {
+        [Symbol.asyncIterator]() {
+          let sent = false; // one piece, then the end: nothing here sends without waiting
+          return {
+            next: async () => (sent ? { done: true, value: undefined } : ((sent = true), { done: false, value: piece })),
+            return: async () => {
+              throw new Error("closing refused");
+            },
+          };
+        },
+      },
+    }) as unknown as Response;
+    const stuck = Object.assign(refusing, { preconnect: fetch.preconnect }) as typeof fetch;
+    const err = await ask(db, cfg, "alice", { choice: choice("openai-chat"), messages: hello, onText: () => { throw mine; } }, stuck).then(() => null, (e: unknown) => e);
+    expect(err).toBe(mine);
+  });
 });
 
 describe("whose model and whose key", () => {
@@ -559,7 +616,7 @@ describe("whose model and whose key", () => {
     meantFor.length = 0;
 
     const answer = await ask(db, cfg, "alice", { slot: "think", messages: hello }, toFake);
-    expect(answer).toEqual({ text: "Hello", provider: "Anthropic", model: "alice-thinker", level: "high" });
+    expect(answer).toEqual({ text: "Hello", provider: "Anthropic", model: "alice-thinker", level: "high", finish: "stop" });
     const req = fake.requests.at(-1)!;
     expect(meantFor).toEqual(["api.anthropic.com"]);
     expect(req.headers["x-api-key"]).toBe(ALICE_KEY);

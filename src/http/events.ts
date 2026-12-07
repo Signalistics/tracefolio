@@ -2,7 +2,9 @@
 // It relays the in-process change feed (domain/changes) as server-sent events, each filtered for the
 // viewer who opened it: `version` for a new version, `db` naming only the documents this viewer may
 // read under the rules in force (domain/db: the current version's, whichever version the stream was
-// opened for, and none at all when the current version declares no db), a `: ping` comment so proxies keep
+// opened for, and none at all when the current version declares no db), `comments` naming a thread that
+// changed (or went) and `comment-text` carrying more of a model's answer, both while the viewer's level
+// now lets them read comments, a `: ping` comment so proxies keep
 // the connection, and `revoked`, which ends the stream, once the viewer can no longer view: access to
 // the artifact went (a sharing change, or a builtin-mode user leaving the group that granted it), the
 // account it acts as was disabled, or the sign-in session it was opened under ended.
@@ -10,6 +12,7 @@ import type { Database } from "bun:sqlite";
 import type { Config } from "../config";
 import { actingUser, levelFor, type Level } from "../domain/access";
 import { onChange, onPersonChange, type ChangeEvent, type PersonEvent } from "../domain/changes";
+import { mayReadComments } from "../domain/comments";
 import { checkStoredRules, readableInForce } from "../domain/db";
 import { dbSubject } from "../domain/db/subject";
 import { withCurrentGroups, type Viewer } from "../domain/identity";
@@ -27,7 +30,9 @@ function frame(event: string, data: unknown): string {
 export function eventStream(db: Database, cfg: Config, subject: StreamSubject, signal: AbortSignal): Response {
   const { artifactId, viewer, v } = subject;
   checkStoredRules(db, artifactId); // refuse up front, before any event depends on them
-  let reader = dbSubject(cfg, artifactId, viewer, subject.level);
+  // The viewer's level now, and the db reader built on it: both follow every recheck.
+  let level = subject.level;
+  let reader = dbSubject(cfg, artifactId, viewer, level);
   const encoder = new TextEncoder();
   let stop = () => {};
 
@@ -65,7 +70,8 @@ export function eventStream(db: Database, cfg: Config, subject: StreamSubject, s
           revoke();
           return;
         }
-        reader = dbSubject(cfg, artifactId, current, now);
+        level = now;
+        reader = dbSubject(cfg, artifactId, current, level);
       };
 
       const relay = (e: ChangeEvent) => {
@@ -78,6 +84,12 @@ export function eventStream(db: Database, cfg: Config, subject: StreamSubject, s
             if (readable.length > 0) send(frame("db", { paths: readable }));
             return;
           }
+          case "comments":
+            if (mayReadComments(level)) send(frame("comments", e.gone ? { thread: e.thread, gone: true } : { thread: e.thread }));
+            return;
+          case "comment-text":
+            if (mayReadComments(level)) send(frame("comment-text", { thread: e.thread, comment: e.comment, at: e.at, text: e.text }));
+            return;
           case "access":
             recheck();
             return;

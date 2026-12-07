@@ -1,5 +1,6 @@
 // The event stream a viewer shell follows (GET /api/artifacts/:id/events), read as raw SSE over HTTP:
-// new versions, db writes filtered to what the stream's viewer may read, the ping, and the revoke.
+// new versions, db writes filtered to what the stream's viewer may read, comment changes for a viewer
+// who may read comments, the ping, and the revoke.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -118,6 +119,15 @@ async function until(what: string, ok: () => boolean, ms = WAIT_MS): Promise<voi
 }
 
 const dbPaths = (s: Stream) => s.events.filter((e) => e.event === "db").map((e) => (e.data as { paths: string[] }).paths);
+const commentEvents = (s: Stream) => s.events.filter((e) => e.event === "comments").map((e) => e.data);
+
+async function comment(method: string, path: string, body?: unknown): Promise<{ thread?: { id: string; comments: { id: string }[] } }> {
+  const res = await fetch(`${base}${path}`, {
+    method, headers: { ...bob, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  expect(res.status).toBeLessThan(300);
+  return (await res.json()) as { thread?: { id: string; comments: { id: string }[] } };
+}
 
 describe("event stream", () => {
   test("version event on publish", async () => {
@@ -236,6 +246,72 @@ describe("event stream", () => {
       await Bun.sleep(200);
       expect(dbPaths(asBob)).toEqual([[`journal/${bobId}`]]);
       expect(dbPaths(asAlice)).toEqual([[`journal/${aliceId}`]]);
+    } finally {
+      asBob.close();
+      asAlice.close();
+    }
+  });
+
+  test("a commenter hears comments for a new thread, a reply and a delete", async () => {
+    const id = await publishWith();
+    await setGrants(id, [{ principal: "user:alice", level: "comment" }]);
+    const asAlice = await openStream(id, alice);
+    try {
+      const { thread } = await comment("POST", `/api/artifacts/${id}/comments`, { text: "hello", version: 1 });
+      const replied = await comment("POST", `/api/artifacts/${id}/comments/${thread!.id}/replies`, { text: "more" });
+      await comment("DELETE", `/api/artifacts/${id}/comments/${thread!.id}/replies/${replied.thread!.comments[1]!.id}`);
+      await comment("DELETE", `/api/artifacts/${id}/comments/${thread!.id}`);
+      await until("four comments events", () => commentEvents(asAlice).length === 4);
+      expect(commentEvents(asAlice)).toEqual([
+        { thread: thread!.id }, { thread: thread!.id }, { thread: thread!.id }, { thread: thread!.id, gone: true },
+      ]);
+    } finally {
+      asAlice.close();
+    }
+  });
+
+  test("a model's answer text goes out as comment-text, under the rule for comments", async () => {
+    const id = await publishWith();
+    await setGrants(id, [{ principal: "user:alice", level: "comment" }]);
+    const asAlice = await openStream(id, alice);
+    try {
+      const piece = { type: "comment-text", thread: "t1", comment: "c1", at: 0, text: "Hel" } as const;
+      changes.emitChange(id, piece);
+      await until("the text on her stream", () => asAlice.events.some((e) => e.event === "comment-text"));
+      expect(asAlice.events.find((e) => e.event === "comment-text")!.data).toEqual({ thread: "t1", comment: "c1", at: 0, text: "Hel" });
+
+      await setGrants(id, [{ principal: "user:alice", level: "view" }]);
+      changes.emitChange(id, { ...piece, at: 3, text: "lo" });
+      await republish(id, 1, bob);
+      await until("the version event on her stream", () => asAlice.events.some((e) => e.event === "version"));
+      expect(asAlice.events.map((e) => e.event)).toEqual(["comment-text", "version"]);
+    } finally {
+      asAlice.close();
+    }
+  });
+
+  // RF1: her view stays open at view, but comments are no longer hers to see.
+  test("lowered from comment to view, a viewer hears no more comments and is told the comments are not there", async () => {
+    const id = await publishWith();
+    await setGrants(id, [{ principal: "user:alice", level: "comment" }]);
+    const asBob = await openStream(id, bob);
+    const asAlice = await openStream(id, alice);
+    try {
+      await comment("POST", `/api/artifacts/${id}/comments`, { text: "one", version: 1 });
+      await until("the first thread on both streams", () => commentEvents(asBob).length === 1 && commentEvents(asAlice).length === 1);
+
+      await setGrants(id, [{ principal: "user:alice", level: "view" }]);
+      await comment("POST", `/api/artifacts/${id}/comments`, { text: "two", version: 1 });
+      await until("the second thread on bob's stream", () => commentEvents(asBob).length === 2);
+      await Bun.sleep(200);
+      expect(commentEvents(asAlice)).toHaveLength(1);
+      expect(asAlice.done).toBe(false);
+      const res = await fetch(`${base}/api/artifacts/${id}/comments`, { headers: alice });
+      expect(res.status).toBe(404);
+
+      await republish(id, 1, bob);
+      await until("the version event on her stream", () => asAlice.events.some((e) => e.event === "version"));
+      expect(asAlice.events.map((e) => e.event)).toEqual(["comments", "version"]);
     } finally {
       asBob.close();
       asAlice.close();

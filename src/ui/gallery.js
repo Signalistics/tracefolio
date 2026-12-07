@@ -1,7 +1,7 @@
 // The gallery: the viewer's library by scope, searchable, newest first. Display only: which
 // artifacts belong to a scope, and their order, are the API's answer.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
-import { fullTime, timeAgo } from "./format.js";
+import { commentCount, fullTime, timeAgo } from "./format.js";
 import { mountPicker } from "./picker.js";
 
 const SEARCH_DELAY_MS = 250;
@@ -66,12 +66,22 @@ function card(item, keepRoom) {
     a.append(description);
   }
 
+  const foot = document.createElement("div");
+  foot.className = "card-foot";
   const time = document.createElement("time");
   time.className = "card-time";
   time.dateTime = item.updatedAt;
   time.title = fullTime(item.updatedAt);
   time.textContent = `Updated ${timeAgo(item.updatedAt)}`;
-  a.append(time);
+  foot.append(time);
+  // The API gives openComments only to a viewer who may read the comments; the card shows what it gets.
+  if (item.openComments > 0) {
+    const comments = document.createElement("span");
+    comments.className = "card-comments";
+    comments.textContent = commentCount(item.openComments);
+    foot.append(comments);
+  }
+  a.append(foot);
   return a;
 }
 

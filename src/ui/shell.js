@@ -5,6 +5,7 @@
 // a new version reloads a view that shows the current one, and db news and a revoke go into the page.
 import { SESSION_EXPIRED, api, apiResponse, signInAgainLink, whenSignedOut } from "./api.js";
 import { DECLINE_COOLDOWN_MS, startBridge } from "./bridge.js";
+import { mountComments } from "./comments.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
 import { mountPicker } from "./picker.js";
@@ -90,7 +91,9 @@ let offeredLink = null; // the outside link the bar is showing: {href, shownAt}
 let stream = null; // the open view's event stream: {source, version}
 let streamRetryMs = STREAM_RETRY_MIN_MS;
 let streamRetryTimer = 0;
+let followedBefore = false; // a stream has been opened in this view before (for any version)
 let following = true; // the view shows the current version, not one the viewer picked from the list
+let comments = null; // the Comments button and panel (comments.js), once the artifact's info is read
 // Versions this view's page made itself by a files publish: it is already running them, so their
 // news does not reload it.
 const publishedHere = new Set();
@@ -115,6 +118,7 @@ function showMessage(heading, text, action = null) {
 // Ends the view: the page is unloaded and no timer brings it back.
 function closeView(heading, text, action) {
   closed = true;
+  comments?.withdraw();
   unfollow();
   withdrawLink();
   clearTimeout(refreshTimer);
@@ -169,12 +173,15 @@ function linkFailed(err) {
 }
 
 // The page now in the frame saves its storage before the frame moves on (the bridge waits at most a
-// second for it), so the next document's snapshot has everything the page wrote. A move made after
-// another one has started is dropped: the newer one is what the viewer asked for.
+// second for it), so the next document's snapshot has everything the page wrote. Every move also waits
+// for a read of the artifact's info after an access change that is still on its way (accessRead). A move
+// made after another one has started is dropped: the newer one is what the viewer asked for.
 let moves = 0;
+let accessRead = null; // the info read again after an access change, while it is on its way
 async function moveFrame(pick) {
   const mine = ++moves;
   await bridge.flush();
+  await accessRead;
   if (closed || mine !== moves) return;
   const link = pick();
   frameLink = link;
@@ -182,11 +189,33 @@ async function moveFrame(pick) {
 }
 
 function load(link) {
+  // A link of another access epoch: who may see what changed, so what this viewer may do with comments may
+  // have too. The artifact's info is read (and the comments told) before the frame moves, this move or any
+  // made while the read is on its way, so no next document is sent threads its viewer may no longer read.
+  if (shownEpoch !== null && link.epoch !== shownEpoch) {
+    const read = accessChanged();
+    accessRead = read;
+    void read.finally(() => {
+      if (accessRead === read) accessRead = null;
+    });
+  }
   shownEpoch = link.epoch;
   versionPicker.value = String(link.version);
   renderExport(link.version);
   follow(link.version);
   void moveFrame(() => link);
+}
+
+// Reads the artifact's info again after its access changed, for the comments to follow it (their button,
+// panel and pins go with openComments). A failure is left to the checks that report it (a 404 closes the
+// view as the link's own refusal does).
+async function accessChanged() {
+  try {
+    const fresh = await api(base);
+    if (!closed) comments?.infoChanged(fresh);
+  } catch (err) {
+    if (err.status !== 404 && err.code !== SESSION_EXPIRED) console.error("Folio: could not read the artifact's access again", err);
+  }
 }
 
 // A renewal never competes with a mint already under way (a version switch or a recovery): that
@@ -273,6 +302,7 @@ frame.addEventListener("load", checkLoad);
 // The page's capabilities: its calls go through the shell, which alone acts as the viewer.
 const bridge = startBridge(frame, base, () => frameLink, {
   onPublished: publishedByThisView, onMoveToLive: moveToLive, declineCooldownMs: DECLINE_COOLDOWN_MS,
+  onComments: (method, args) => comments?.fromPage(method, args),
 });
 
 // ---- live updates ----
@@ -283,22 +313,29 @@ const bridge = startBridge(frame, base, () => frameLink, {
 // `reopened`: the view had a stream for this version that failed, so even its first open follows a gap.
 function follow(version, reopened = false) {
   if (closed || stream?.version === version) return;
+  const moved = followedBefore; // this stream replaces one for another version
+  followedBefore = true;
   unfollow();
   const source = new EventSource(`${base}/events?v=${encodeURIComponent(version)}`);
   stream = { source, version };
   source.addEventListener("version", (event) => newVersion(JSON.parse(event.data).n));
   source.addEventListener("db", (event) => bridge.push("db", JSON.parse(event.data), version));
+  // Comments, and a model's answer as it arrives, are the shell's alone: the page never hears these.
+  source.addEventListener("comments", (event) => comments?.event(JSON.parse(event.data)));
+  source.addEventListener("comment-text", (event) => comments?.text(JSON.parse(event.data)));
   // The page hears it at once; the shell's access check (checkAccess) takes the frame down.
   source.addEventListener("revoked", () => {
     bridge.push("revoked", null, version);
     unfollow();
   });
   // Every open after the first (the browser's own reconnect, or the shell's retry) follows a gap in which
-  // news may have been missed (Folio or the gateway restarting, a dropped connection).
+  // news may have been missed (Folio or the gateway restarting, a dropped connection). A view that moved
+  // to this version may have missed comment news while it had no stream, so it reads its comments again.
   let opens = reopened ? 1 : 0;
   source.addEventListener("open", () => {
     streamRetryMs = STREAM_RETRY_MIN_MS;
     if (opens++ > 0) catchUp(version);
+    else if (moved) comments?.resync();
   });
   // The browser retries a dropped connection itself, but gives up for good on a response that is not
   // a stream. Then the shell retries, and asks whether the view still stands: a viewer who lost
@@ -318,6 +355,7 @@ function follow(version, reopened = false) {
 // live data (a listener whose data did not change tells its page nothing).
 function catchUp(version) {
   bridge.push("resync", null, version);
+  comments?.resync();
   newVersion();
 }
 
@@ -345,6 +383,7 @@ async function newVersion(heard) {
   const n = heard ?? fresh.artifact.currentVersion;
   info.artifact = fresh.artifact;
   info.versions = fresh.versions;
+  comments?.infoChanged(fresh);
   renderTitle();
   renderVersions();
   versionPicker.value = String(frameLink?.version ?? wanted);
@@ -612,6 +651,8 @@ async function start() {
   renderPin();
   pinButton.disabled = false;
   if (info.grants) setUpShare();
+  comments = mountComments({ base, pushToPage: bridge.pushToPage, versionOnScreen: () => frameLink?.version ?? null });
+  comments.infoChanged(info);
   const asked = new URLSearchParams(location.search).get("v");
   following = asked === null || Number(asked) === info.artifact.currentVersion;
   try {

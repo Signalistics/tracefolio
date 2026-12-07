@@ -9,7 +9,9 @@ import { DB_LEVELS } from "../domain/db/rules";
 import { artifactIdFrom } from "../domain/ids";
 import { safePath } from "../domain/paths";
 import { isObject } from "../domain/values";
-import { FolioApiError, type ArtifactSummary, type Details, type FileUpload, type FolioClient, type Grant } from "./client";
+import {
+  FolioApiError, type ArtifactSummary, type CommentView, type Details, type FileUpload, type FolioClient, type Grant, type ThreadView, type WaitingItem,
+} from "./client";
 import { loadState, recordPublish, type Env, type Published } from "./state";
 
 const LIVE_DIR = ".folio-live";
@@ -310,3 +312,91 @@ export async function dataCall(
 
 // What a data call prints: what it did, or the JSON value it read.
 export const dataText = (result: { value: unknown } | { done: string }): string => ("done" in result ? result.done : JSON.stringify(result.value));
+
+// ---- comments ----
+
+// How long `--wait` pauses between asks. Mutable so a test can shorten it and put it back.
+export const COMMENTS_WAIT = { pollMs: 5000 };
+
+// What is done to each piece of text other people wrote (a comment, an author's name, a spot's label,
+// an artifact's title) as it goes into a line. The tools wrap it in a tag. The command adds no mark, but
+// starts each line of a piece after its first with a tab (an empty one is a lone tab), so a line that
+// starts at the left is always the start of a comment, never words inside one.
+export type Mark = (text: string) => string;
+export const unmarked: Mark = (text) => text.replace(/\n/g, "\n\t");
+
+const countOf = (n: number): string => (n === 1 ? "1 comment" : `${n} comments`);
+// A comment as `<author>: <text>`; a model's answer that has not ended done has its state after the author.
+function spoken(c: CommentView, mark: Mark, text: string): string {
+  const state = c.answer !== undefined && c.answer.state !== "done" ? ` [${c.answer.state}]` : "";
+  return `${mark(oneLine(c.author.display))}${state}: ${mark(text)}`;
+}
+
+// One thread as one tab-separated line: its number, whether it is open, its spot (the label in quotes,
+// or the whole page), the version it was written on, how many comments, `waiting for an agent` when
+// it is, and its first comment.
+export function threadLine(thread: ThreadView, mark: Mark): string {
+  const first = thread.comments[0];
+  return [
+    `#${thread.n}`,
+    thread.resolved === null ? "open" : "resolved",
+    thread.anchor === null ? "the whole page" : `"${mark(oneLine(thread.anchor.label))}"`,
+    `v${thread.version}`,
+    countOf(thread.count),
+    ...(thread.waiting ? ["waiting for an agent"] : []),
+    ...(first === undefined ? [] : [spoken(first, mark, oneLine(first.text))]),
+  ].join("\t");
+}
+
+// A thread read whole: its line, then every comment in order with its whole text.
+export const threadReading = (thread: ThreadView, mark: Mark): string =>
+  [threadLine(thread, mark), ...thread.comments.map((c) => spoken(c, mark, c.text))].join("\n");
+
+// Threads from several artifacts: for each artifact a line naming it (id, title, link, tab-separated),
+// then its threads' lines. Artifacts come in the order of their first thread.
+export function waitingLines(items: WaitingItem[], mark: Mark): string[] {
+  const byArtifact = new Map<string, { artifact: WaitingItem["artifact"]; lines: string[] }>();
+  for (const { artifact, thread } of items) {
+    const entry = byArtifact.get(artifact.id) ?? { artifact, lines: [] };
+    byArtifact.set(artifact.id, entry);
+    entry.lines.push(threadLine(thread, mark));
+  }
+  return [...byArtifact.values()].flatMap(({ artifact, lines }) => [[artifact.id, mark(oneLine(artifact.title)), artifact.url].join("\t"), ...lines]);
+}
+
+// Starts a thread on the artifact's live version, read just before. `quote` is words on the page it is about.
+export async function addComment(api: FolioClient, id: string, opts: { text: string; quote?: string; forAgent?: boolean }): Promise<ThreadView> {
+  const version = (await api.show(id)).artifact.currentVersion;
+  return api.startThread(id, {
+    text: opts.text, version,
+    ...(opts.quote === undefined ? {} : { anchor: { quote: { exact: opts.quote } } }),
+    ...(opts.forAgent === true ? { then: "agent" as const } : {}),
+  });
+}
+
+export const replyComment = (api: FolioClient, id: string, n: number, text: string): Promise<ThreadView> => api.replyToThread(id, n, { text });
+
+export const resolveComment = (api: FolioClient, id: string, n: number, reopen: boolean): Promise<ThreadView> => api.changeThread(id, n, { resolved: !reopen });
+
+const pause = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((done) => {
+    if (signal?.aborted === true) return done();
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      done();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+
+// Asks what waits for an agent every COMMENTS_WAIT.pollMs until something does, and returns it. Aborting
+// the signal ends the wait with nothing.
+export async function waitForComments(api: FolioClient, signal?: AbortSignal): Promise<WaitingItem[]> {
+  while (signal?.aborted !== true) {
+    const items = await api.waiting();
+    if (items.length > 0) return items;
+    await pause(COMMENTS_WAIT.pollMs, signal);
+  }
+  return [];
+}

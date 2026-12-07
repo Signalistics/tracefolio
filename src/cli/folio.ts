@@ -6,10 +6,12 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { mediaType } from "../domain/mediatype";
+import { INDEX_FILE } from "../domain/paths";
 import { isObject } from "../domain/values";
 import {
-  actOnArtifact, artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, dataText, exportToFile, grantLine, isDataVerb, moreArtifacts,
-  publishPage, publishTarget, refuseExisting, requireFile, shareWith, sharePrincipal, UsageError, uploadFor, writeNew, zipNote,
+  actOnArtifact, addComment, artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, dataText, exportToFile, grantLine, isDataVerb, moreArtifacts,
+  publishPage, publishTarget, refuseExisting, replyComment, requireFile, resolveComment, shareWith, sharePrincipal, threadLine, threadReading, UsageError, unmarked, uploadFor, waitForComments, waitingLines, writeNew,
+  zipNote,
 } from "./actions";
 import { FolioApiError, FolioClient, type Details, type FileUpload } from "./client";
 import { importClaudeDir, summarize } from "./importclaude";
@@ -27,6 +29,11 @@ const USAGE = `usage:
   folio share <id> (--user name | --group g | --everyone) --level view|comment|interact|admin|none
   folio import <bundle.zip>
   folio data <id> get|list|set|update|delete <path> [json] [--as-level view|interact|admin]
+  folio comments <id> [--all | --resolved | --waiting]         (a text of - is read from standard input)
+  folio comments --waiting [--wait]                            (every artifact; --wait asks until something waits)
+  folio comments <id> read|resolve|reopen <n>
+  folio comments <id> add <text> [--quote text] [--for-agent]
+  folio comments <id> reply <n> <text>
   folio import-claude <dir> [--dry-run]
   folio mcp                    (an MCP server on stdin/stdout, for agents: claude mcp add folio -- folio mcp)
 config: $FOLIO_CONFIG or ~/.config/folio, cli.json {server, token}; FOLIO_SERVER, FOLIO_TOKEN override
@@ -36,7 +43,8 @@ const EXIT_FAILURE = 1;
 const EXIT_USAGE = 2;
 const EXIT_CONFLICT = 3;
 
-export type Io = { out: (text: string) => void; err: (text: string) => void; bytes: (data: Uint8Array) => void };
+// `stdin` reads all of standard input; a caller that has none leaves it out.
+export type Io = { out: (text: string) => void; err: (text: string) => void; bytes: (data: Uint8Array) => void; stdin?: () => Promise<string> };
 type Opts = Record<string, string | boolean | (string | boolean)[] | undefined>;
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean; short?: string }>;
 
@@ -137,7 +145,7 @@ async function read(args: string[], io: Io, client: () => FolioClient): Promise<
   const out = str(values, "o");
   const force = values.force === true;
   refuseExisting(out, force);
-  const data = await client().file(id, str(values, "path") ?? "index.html", version);
+  const data = await client().file(id, str(values, "path") ?? INDEX_FILE, version);
   if (out === undefined) io.bytes(data);
   else writeNew(out, data, force);
   return 0;
@@ -227,6 +235,76 @@ async function data(args: string[], io: Io, client: () => FolioClient): Promise<
   return 0;
 }
 
+// ---- comments ----
+
+// A text of "-" is standard input, less the one newline that ends it (the one `echo` adds; CRLF counts as one).
+async function textArg(text: string, io: Io): Promise<string> {
+  if (text !== "-") return text;
+  if (io.stdin === undefined) throw new UsageError("there is no standard input to read here");
+  return (await io.stdin()).replace(/\r?\n$/, "");
+}
+
+// The flags a form of the command does not take are refused, never quietly ignored.
+function onlyFlags(values: Opts, allowed: string[], form: string): void {
+  for (const name of Object.keys(values)) if (!allowed.includes(name)) throw new UsageError(`${form} does not take --${name}`);
+}
+
+const LIST_FLAGS = ["all", "resolved", "waiting"];
+const COMMENT_VERBS = ["read", "add", "reply", "resolve", "reopen"] as const;
+const isCommentVerb = (verb: string): verb is (typeof COMMENT_VERBS)[number] => (COMMENT_VERBS as readonly string[]).includes(verb);
+
+async function comments(args: string[], io: Io, client: () => FolioClient): Promise<number> {
+  const { values, positionals } = parse(args, {
+    all: { type: "boolean" }, resolved: { type: "boolean" }, waiting: { type: "boolean" }, wait: { type: "boolean" },
+    quote: { type: "string" }, "for-agent": { type: "boolean" },
+  });
+  const [rawId, verb, ...rest] = positionals;
+  const printed = (lines: string[]): number => {
+    for (const line of lines) io.out(line + "\n");
+    return 0;
+  };
+
+  if (rawId === undefined) {
+    onlyFlags(values, ["waiting", "wait"], "comments with no <id>");
+    if (values.waiting !== true) throw new UsageError("comments needs an <id>, or --waiting for every artifact");
+    const items = values.wait === true ? await waitForComments(client()) : await client().waiting();
+    return printed(waitingLines(items, unmarked));
+  }
+  const id = artifactId(rawId);
+
+  if (verb === undefined) {
+    onlyFlags(values, LIST_FLAGS, "comments <id>");
+    const shown = LIST_FLAGS.filter((name) => values[name] === true);
+    if (shown.length > 1) throw new UsageError(`name only one of ${shown.map((name) => `--${name}`).join(", ")}`);
+    return printed((await client().threads(id, shown[0])).map((thread) => threadLine(thread, unmarked)));
+  }
+
+  if (!isCommentVerb(verb)) throw new UsageError(`unknown comments command: ${verb}`);
+  onlyFlags(values, verb === "add" ? ["quote", "for-agent"] : [], `comments ${verb}`);
+  switch (verb) {
+    case "read": {
+      const n = positiveInt(exactly(rest, 1, "comments <id> read <n>")[0]!, "<n>");
+      return printed([threadReading(await client().thread(id, n), unmarked)]);
+    }
+    case "add": {
+      const text = await textArg(exactly(rest, 1, "comments <id> add <text>")[0]!, io);
+      const thread = await addComment(client(), id, { text, quote: str(values, "quote"), forAgent: values["for-agent"] === true });
+      return printed([threadLine(thread, unmarked)]);
+    }
+    case "reply": {
+      const [rawN, rawText] = exactly(rest, 2, "comments <id> reply <n> <text>");
+      const n = positiveInt(rawN!, "<n>");
+      const text = await textArg(rawText!, io);
+      return printed([threadLine(await replyComment(client(), id, n, text), unmarked)]);
+    }
+    case "resolve":
+    case "reopen": {
+      const n = positiveInt(exactly(rest, 1, `comments <id> ${verb} <n>`)[0]!, "<n>");
+      return printed([threadLine(await resolveComment(client(), id, n, verb === "reopen"), unmarked)]);
+    }
+  }
+}
+
 // ---- mcp ----
 
 // Serves the tools on stdin/stdout until the client closes the input. stdout is the protocol's: nothing else writes to it.
@@ -271,6 +349,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
       case "import": return await importCommand(args, io, client);
       case "import-claude": return await importClaude(args, io, client);
       case "data": return await data(args, io, client);
+      case "comments": return await comments(args, io, client);
       case "mcp": return await mcp(args, env);
       default: throw new UsageError(`unknown command: ${command}`);
     }
@@ -291,5 +370,6 @@ if (import.meta.main) {
     out: (text) => void process.stdout.write(text),
     err: (text) => void process.stderr.write(text),
     bytes: (data) => void process.stdout.write(data),
+    stdin: () => Bun.stdin.text(),
   });
 }

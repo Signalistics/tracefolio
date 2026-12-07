@@ -41,6 +41,10 @@ export function fillModelSelect(select, providers, chosen, { empty = null, filte
   select.replaceChildren(...groups);
 }
 
+// What the person's `current` role comes to in /api/models's `roles`: {choice, from, provider}, or null
+// when it comes to no model.
+export const currentResolved = (roles) => roles.find((r) => r.slot === "current").resolved ?? null;
+
 // The search box that narrows a model select: `narrow` gets what is typed, at each keystroke.
 export function modelSearch(label, narrow) {
   const search = el("input", "field model-search");
@@ -63,7 +67,7 @@ export async function mountPicker(host) {
     if (err.code !== SESSION_EXPIRED) console.error("could not load the models for the picker:", err);
     return;
   }
-  const currentOf = (roles) => roles.find((r) => r.slot === "current").resolved?.choice ?? null;
+  const currentOf = (roles) => currentResolved(roles)?.choice ?? null;
   let shown = currentOf(view.roles);
   const select = el("select", "field picker-select");
   select.setAttribute("aria-label", "Current model");

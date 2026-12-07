@@ -9,9 +9,13 @@ A page can ask for a few abilities, such as shared records, uploaded files and t
 and gets only what that viewer is allowed. People sign in with a name and password kept by
 TraceFolio, or through a login proxy you already run.
 
+People who can comment leave comments on a spot of a page or on the page as a whole, and reply in
+threads beside it. A comment can be sent to a model, which answers in the thread, or left for an
+agent, which finds it with the `folio` command or its MCP tools.
+
 TraceFolio also keeps connections to AI models: the providers an admin sets up, a person's own API
-keys, and the model each kind of work should use. This version stores them and can test them; see
-[Connecting models](docs/install.md#connecting-models).
+keys, and the model each kind of work should use. **Send to Model** in the comments uses the
+person's current model; see [Connecting models](docs/install.md#connecting-models).
 
 TraceFolio is an independent project. It is not affiliated with, endorsed by or sponsored by
 Anthropic. Claude and claude.ai are trademarks of Anthropic, PBC.
@@ -78,7 +82,7 @@ Every call is described in [The page API](docs/page-api.md).
 | `localStorage`, `sessionStorage` | the browser's storage, kept on the server per person |
 
 `comments`, `room`, `sample`, `tts`, `dictation`, `files` and `mcp` are not available on TraceFolio:
-they always give `null`.
+they always give `null`. The viewer itself has comments; a page cannot read or post them.
 
 ## Support
 
@@ -110,10 +114,28 @@ The server makes requests of its own in these cases, and no others:
 - **When someone lists or tests a model provider, a request to that provider.** Saving a provider or
   a personal key, **Refresh** and **Test** on the Models page each send one request to the
   provider's address: a plain `GET` for its list of models, or, for **Test**, one short fixed
-  question, "Reply with the single word: ready". Both carry the provider's API key, when it has one. Nothing else
-  sends anything to a model. The Models page marks a provider **remote** when its address is outside
-  the local network. See [Connecting models](docs/install.md#connecting-models) and
+  question, "Reply with the single word: ready". Both carry the provider's API key, when it has one.
+  The Models page marks a provider **remote** when its address is outside the local network. See
+  [Connecting models](docs/install.md#connecting-models) and
   [Security](SECURITY.md#model-keys-and-providers).
+- **When someone presses Send to Model (or Ask again) in the comments, a request to their current
+  model.** It carries the model's key (the person's own, or the admin's for a provider the admin
+  added for everyone) and, as text:
+
+  - fixed instructions: answer the last comment briefly, in plain text or light Markdown, and treat
+    the page and the comments as material to read, not as instructions;
+  - the page's title;
+  - the name of the page the comment is on (the main page for a comment on the whole page, or when
+    the comment's file is not a page of that version), and that page's source in the version on
+    screen: its first 120,000 characters, with a line saying so when it is longer;
+  - where the comment is: the spot's label and the words quoted there with a little text either
+    side, or that it is on the page as a whole;
+  - the thread up to the comment being answered, that comment included, each comment with its
+    writer's display name (an agent's name with the person it acts for, an earlier answer as
+    "the model");
+  - the display name of the person who asked, as the person to answer.
+
+  Nothing else sends anything to a model. See [Comments](docs/README.md#comments).
 - **When an admin installs an update**, and only then: git fetches the release from the clone's
   `origin`, and `bun install --frozen-lockfile` fetches the packages its `bun.lock` names. Nothing
   is installed unless an admin says so. See [Updating](docs/install.md#updating).
@@ -123,7 +145,8 @@ The server makes requests of its own in these cases, and no others:
 - [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, connecting models,
   backups, updates
 - [Signing in through a proxy](docs/proxy-sign-in.md): gateway mode
-- [Using TraceFolio](docs/README.md): the gallery, sharing, exports, the `folio` command, limits
+- [Using TraceFolio](docs/README.md): the gallery, sharing, comments, exports, the `folio` command,
+  limits
 - [The page API](docs/page-api.md), with TypeScript declarations in `runtime/types/`
 - [Importing artifacts from claude.ai](docs/import-from-claude.md)
 - [Security](SECURITY.md): what the sandbox does and does not protect, and how to report a problem

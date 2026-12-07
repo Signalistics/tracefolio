@@ -2,11 +2,11 @@
 // anthropic-version, system messages apart from the conversation, images as a base64 source. A level
 // turns on adaptive thinking with the level as its effort, and max_tokens leaves room for the thinking
 // and the answer; no level sends neither (the model's own). The answer is the text blocks; thinking
-// blocks are never the answer.
+// blocks are never the answer. An answer cut short by the token limit has stop_reason "max_tokens".
 // Model list: GET <base>/v1/models.
 import type { Level } from "../roles";
 import { cutOff, events } from "./sse";
-import { call, listedModels, ProviderFailure, readJson, type AskMessage, type ListRequest, type SendRequest } from "./wire";
+import { call, listedModels, ProviderFailure, readJson, type AskMessage, type Finish, type ListRequest, type SendRequest } from "./wire";
 
 const VERSION = "2023-06-01";
 const ANSWER_TOKENS = 8192; // room for the answer when the model does not think
@@ -26,15 +26,17 @@ function content(m: AskMessage) {
   return [...m.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mediaType, data: i.base64 } })), { type: "text", text: m.text }];
 }
 
-type Event = { type?: unknown; delta?: { type?: unknown; text?: unknown }; error?: unknown };
-type Answer = { content?: { type?: unknown; text?: unknown }[] };
+type Event = { type?: unknown; delta?: { type?: unknown; text?: unknown; stop_reason?: unknown }; error?: unknown };
+type Answer = { stop_reason?: unknown; content?: { type?: unknown; text?: unknown }[] };
+
+const finishOf = (stopReason: unknown): Finish => (stopReason === "max_tokens" ? "length" : "stop");
 
 function textOf(answer: Answer): string {
   if (!Array.isArray(answer?.content)) throw new ProviderFailure(`answered without content: ${JSON.stringify(answer)}`);
   return answer.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text as string).join("");
 }
 
-export async function* send(req: SendRequest): AsyncIterable<string> {
+export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
   const system = req.messages.filter((m) => m.role === "system").map((m) => m.text);
   const body = {
     model: req.model,
@@ -45,18 +47,22 @@ export async function* send(req: SendRequest): AsyncIterable<string> {
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/v1/messages`, method: "POST", headers: headers(req.key), body });
   if (!req.stream) {
-    yield textOf((await readJson(res)) as Answer);
-    return;
+    const answer = (await readJson(res)) as Answer;
+    yield textOf(answer);
+    return finishOf(answer.stop_reason);
   }
   let finished = false;
+  let finish: Finish = "stop";
   for await (const data of events(res)) {
     const event = data as Event;
     if (event?.type === "error") throw new ProviderFailure(`sent an error: ${JSON.stringify(event.error ?? event)}`);
     const delta = event?.delta;
     if (event?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string" && delta.text !== "") yield delta.text;
+    if (event?.type === "message_delta" && typeof delta?.stop_reason === "string") finish = finishOf(delta.stop_reason); // a later one with only usage leaves it
     if (event?.type === "message_stop") finished = true;
   }
   if (!finished) throw cutOff();
+  return finish;
 }
 
 export async function models(req: ListRequest): Promise<string[]> {

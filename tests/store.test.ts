@@ -28,19 +28,19 @@ async function countFiles(root: string): Promise<number> {
 describe("openDb", () => {
   test("migrate is idempotent", () => {
     const first = openDb(dir);
-    expect(first.query("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+    expect(first.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
     expect(first.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     expect(first.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
     first.close();
 
     const second = openDb(dir);
-    expect(second.query("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+    expect(second.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
     const tables = (
       second
         .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .all() as { name: string }[]
     ).map((row) => row.name);
-    expect(tables).toEqual(["account_links", "accounts", "agent_tokens", "artifacts", "assets", "cdn_cache", "db_docs", "grants", "model_providers", "model_roles", "page_storage", "people", "pins", "signins", "update_dismissals", "update_state", "versions"]);
+    expect(tables).toEqual(["account_links", "accounts", "agent_tokens", "artifacts", "assets", "cdn_cache", "comment_counters", "comment_threads", "comments", "db_docs", "grants", "model_providers", "model_roles", "page_storage", "people", "pins", "signins", "update_dismissals", "update_state", "versions"]);
     second.close();
   });
 
@@ -79,6 +79,9 @@ describe("openDb", () => {
     expect(cdnIndexes(fresh)).toEqual(["cdn_cache_sha"]);
     // Wind it back to what a version 1 database looks like.
     for (const column of ["thumb_sha", "thumb_source", "thumb_failed_at", "thumb_failed_by", "thumb_error"]) fresh.run(`ALTER TABLE versions DROP COLUMN ${column}`);
+    fresh.run("DROP TABLE comment_counters");
+    fresh.run("DROP TABLE comments");
+    fresh.run("DROP TABLE comment_threads");
     fresh.run("DROP TABLE model_roles");
     fresh.run("DROP TABLE model_providers");
     fresh.run("DROP TABLE update_dismissals");
@@ -96,7 +99,7 @@ describe("openDb", () => {
     fresh.close();
 
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
     expect(cdnIndexes(upgraded)).toEqual(["cdn_cache_sha"]);
     upgraded.close();
   });
@@ -104,6 +107,9 @@ describe("openDb", () => {
   test("a version 2 database gains the access epoch, and existing rows start at 0", () => {
     const fresh = openDb(dir);
     for (const column of ["thumb_sha", "thumb_source", "thumb_failed_at", "thumb_failed_by", "thumb_error"]) fresh.run(`ALTER TABLE versions DROP COLUMN ${column}`);
+    fresh.run("DROP TABLE comment_counters");
+    fresh.run("DROP TABLE comments");
+    fresh.run("DROP TABLE comment_threads");
     fresh.run("DROP TABLE model_roles");
     fresh.run("DROP TABLE model_providers");
     fresh.run("DROP TABLE update_dismissals");
@@ -133,7 +139,7 @@ describe("openDb", () => {
     const codes = await Promise.all(runs.map(async (p) => [await p.exited, await new Response(p.stderr).text()] as const));
     expect(codes.filter(([code]) => code !== 0)).toEqual([]);
     const db = openDb(target);
-    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 13 });
     db.close();
   });
 

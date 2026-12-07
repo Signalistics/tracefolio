@@ -34,6 +34,9 @@ export const ACTION_LEVELS = {
   "files.write": "admin", // publish a version
   "assets.write": "admin", // upload or delete an asset
   "people.add": "owner", // change who it is shared with
+  "comments.read": "comment", // see its comment threads at all
+  "comments.write": "comment", // start, reply, resolve, reopen, leave for an agent
+  "comments.moderate": "admin", // delete anyone's thread or comment
 } as const satisfies Record<string, Level>;
 export type Action = keyof typeof ACTION_LEVELS;
 

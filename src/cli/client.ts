@@ -1,6 +1,8 @@
 // The Folio HTTP API as seen from a client: one method per route. It knows the wire (paths, headers,
 // multipart, the error shape) and nothing about argv, files on disk or printing, so the folio command
-// and the importer share it. It never imports the server: the CLI is compiled to a single binary.
+// and the importer share it. It never imports the server at run time: the CLI is compiled to a single
+// binary. The one thing taken from it is a type, erased before the binary is built.
+import type { CommentView, ThreadView } from "../domain/comments";
 
 // `type` is only accepted when an artifact is created.
 export type Details = { title?: string; description?: string; icon?: string; label?: string; type?: string; capabilities?: Record<string, unknown> };
@@ -22,6 +24,10 @@ export type Shown = {
   level: string; pinned: boolean; grants?: Grant[];
 };
 export type Exported = { bytes: Uint8Array; contentType: string; contentDisposition: string | null };
+// What an agent may send with a comment: `then` is only "agent" (the model is for a person's own view).
+export type NewThread = { text: string; version: number; anchor?: { quote: { exact: string } }; then?: "agent" };
+export type WaitingItem = { artifact: { id: string; title: string; url: string }; thread: ThreadView };
+export type { CommentView, ThreadView };
 
 // An answer other than success, in the server's one error shape. `body` is the whole `error` object,
 // so a conflict still carries `live` and `manifest`.
@@ -160,6 +166,41 @@ export class FolioClient {
   async runtime(id: string, v: number, cap: string, method: string, args: unknown[]): Promise<unknown> {
     const body = JSON.stringify({ v, cap, method, args });
     return (await this.json<{ value: unknown }>("POST", `/api/artifacts/${id}/runtime`, { body, headers: { "Content-Type": "application/json" } })).value;
+  }
+
+  // ---- comments ----
+
+  // `show` is open, resolved, all or waiting; the server judges it. Threads carry their first comment only.
+  async threads(id: string, show?: string): Promise<ThreadView[]> {
+    const query = show === undefined ? "" : `?show=${encodeURIComponent(show)}`;
+    return (await this.json<{ threads: ThreadView[] }>("GET", `/api/artifacts/${id}/comments${query}`)).threads;
+  }
+
+  // One thread with every comment, by its number.
+  async thread(id: string, n: number): Promise<ThreadView> {
+    return (await this.json<{ thread: ThreadView }>("GET", `/api/artifacts/${id}/comments/${n}`)).thread;
+  }
+
+  private async sendThread(method: string, path: string, body: Record<string, unknown>): Promise<ThreadView> {
+    const sent = { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
+    return (await this.json<{ thread: ThreadView }>(method, path, sent)).thread;
+  }
+
+  startThread(id: string, thread: NewThread): Promise<ThreadView> {
+    return this.sendThread("POST", `/api/artifacts/${id}/comments`, thread);
+  }
+
+  replyToThread(id: string, n: number, reply: { text: string }): Promise<ThreadView> {
+    return this.sendThread("POST", `/api/artifacts/${id}/comments/${n}/replies`, reply);
+  }
+
+  changeThread(id: string, n: number, change: { resolved?: boolean; waiting?: boolean }): Promise<ThreadView> {
+    return this.sendThread("PATCH", `/api/artifacts/${id}/comments/${n}`, change);
+  }
+
+  // Every thread waiting for an agent, on every artifact the token may comment on.
+  async waiting(): Promise<WaitingItem[]> {
+    return (await this.json<{ items: WaitingItem[] }>("GET", "/api/comments/waiting")).items;
   }
 
   importZip(zip: Blob): Promise<Created> {

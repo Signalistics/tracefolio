@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { INDEX_FILE } from "../src/domain/paths";
 
 const ROOT = join(import.meta.dir, "..");
 const SKIPPED = new Set(["bun.lock"]);
@@ -219,5 +220,25 @@ describe("docs", () => {
     const file = join(ROOT, "docs", "install.md");
     const guide = existsSync(file) ? readFileSync(file, "utf8") : "";
     expect([...names].filter((name) => !new RegExp(`\\b${name}\\b`).test(guide)).sort()).toEqual([]);
+  });
+});
+
+// The viewer shell is served as plain JS modules and cannot import a .ts constant, so it keeps its own
+// copy of the entry file's name. This keeps that copy equal to INDEX_FILE.
+describe("copies the shell keeps", () => {
+  test("src/ui/bridge.js sends the entry file named by INDEX_FILE as the page", () => {
+    const source = readFileSync(join(ROOT, "src", "ui", "bridge.js"), "utf8");
+    expect(source).toContain(`if (path === ${JSON.stringify(INDEX_FILE)}) {\n      form.set("page", blob);`);
+  });
+
+  // The pins are drawn inside the page's frame, which cannot load the shell's stylesheet, so the runtime
+  // writes the viewer's light colours for them again.
+  test("runtime/src/comments.ts draws the pins in the colours of src/ui/tokens.css", () => {
+    const tokens = readFileSync(join(ROOT, "src", "ui", "tokens.css"), "utf8");
+    const runtime = readFileSync(join(ROOT, "runtime", "src", "comments.ts"), "utf8");
+    const light = (name: string) => new RegExp(`^  --${name}: (#[0-9a-f]{6});$`, "m").exec(tokens)?.[1]; // the first, :root's
+    expect(runtime).toContain(`background: ${light("pin")};`);
+    expect(runtime).toContain(`color: ${light("pin-text")};`);
+    expect(runtime).toContain(`solid ${light("accent")};`);
   });
 });

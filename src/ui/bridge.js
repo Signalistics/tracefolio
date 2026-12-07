@@ -6,8 +6,9 @@
 // stream was opened for. Relay only: the server decides what a call may do and what a view serves.
 // The calls made here rather than relayed are the artifact capability's publish and the assets
 // capability's upload (below), which make their own requests as the viewer, and the downloads
-// capability's save, which asks the viewer in a dialog, and the runtime's `storage.flushed`, the page's answer to the shell's flush().
-// Everything else is the server's to decide.
+// capability's save, which asks the viewer in a dialog, and the runtime's `storage.flushed`, the page's answer to the shell's flush(),
+// and the runtime's `comments.ui` calls, the page's word to the shell's comments (comments.js), which
+// never reach the server. Everything else is the server's to decide.
 import { ApiError, api } from "./api.js";
 import { fileSize } from "./format.js";
 import { capabilityNotGranted, notGranted } from "./refusals.js";
@@ -117,6 +118,8 @@ function publishForm(arg, baseVersion) {
       continue;
     }
     const blob = typeof file.content === "string" ? new Blob([file.content]) : file.content;
+    // The entry file's name: INDEX_FILE in src/domain/paths.ts, written again here because the shell is
+    // served as plain JS modules and cannot import it (tests/hygiene.test.ts holds the two equal).
     if (path === "index.html") {
       form.set("page", blob); // the page always travels as `page`
       continue;
@@ -214,8 +217,10 @@ function startDownload(filename, type, blob) {
 // `onPublished(n)`: the page in the frame made version n by a files publish and keeps running.
 // `onMoveToLive(n)`: the frame should show version n, the live one (after an html publish, or a
 // conflict). `declineCooldownMs`: how long a page the viewer declined a save to must wait before it
-// asks again. Returns {push(kind, data, version), settled(), flush()}.
-export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLive, declineCooldownMs }) {
+// asks again. `onComments(method, args)`: the document now in the frame made a `comments.ui` call
+// (args always an array); what the page says is not trusted. Returns {push(kind, data, version),
+// pushToPage(kind, data), settled(), flush()}.
+export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLive, declineCooldownMs, onComments }) {
   let session = null; // {port, version, ready, init, base, publishes, revoked}: the channel of the document now in the frame
   let loadsSinceHello = 0;
   const publishing = new Set(); // publishes on their way, from any document
@@ -338,7 +343,18 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     if (!Number.isSafeInteger(msg?.id)) return;
     let reply;
     try {
-      if (msg.cap === "storage" && msg.method === "flushed") {
+      if (msg.cap === "comments.ui") {
+        // For the shell alone, answered here at once, and only while this document is the one in the frame.
+        // Always with null: a fault in the comments code is logged here, never told to the page.
+        if (session === mine) {
+          try {
+            onComments(msg.method, Array.isArray(msg.args) ? msg.args : []);
+          } catch (err) {
+            console.error("Folio: the comments panel failed on a call from the page", err);
+          }
+        }
+        reply = { id: msg.id, ok: true, value: null };
+      } else if (msg.cap === "storage" && msg.method === "flushed") {
         // The page's answer to flush(): its storage is saved. Nothing for the server.
         if (Array.isArray(msg.args)) flushing.get(msg.args[0])?.();
         reply = { id: msg.id, ok: true, value: null };
@@ -411,6 +427,12 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     else session.port.postMessage({ push: kind, data });
   }
 
+  // The shell's comments speak to whichever document is in the frame, of any version, once it finished
+  // its handshake: each says `comments.ui ready` as it starts, and hears the comments' state then.
+  function pushToPage(kind, data) {
+    if (session?.ready) session.port.postMessage({ push: kind, data });
+  }
+
   // Resolves once every publish now on its way has its answer, so news of a version can be told
   // apart from one this view just made itself.
   function settled() {
@@ -436,5 +458,5 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     });
   }
 
-  return { push, settled, flush };
+  return { push, pushToPage, settled, flush };
 }

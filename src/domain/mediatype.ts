@@ -58,6 +58,9 @@ export function baseType(type: string): string {
   return type.split(";")[0]!.trim().toLowerCase();
 }
 
+// A file of this type is a page: served with the runtime in a frame, and what a model is shown as one.
+export const isPageType = (type: string): boolean => baseType(type) === "text/html";
+
 export function isTextType(type: string): boolean {
   const base = baseType(type);
   return base.startsWith("text/") || TEXT_TYPES.has(base);

@@ -23,10 +23,14 @@ export type SendRequest = {
 };
 export type ListRequest = Pick<SendRequest, "baseUrl" | "key" | "signal" | "fetchImpl">;
 
-// What each client module provides: the answer as pieces of text (one piece when not streaming), and the
-// provider's model ids.
+// How an answer ended: whole, or cut short by the token limit. Each client reads it out of its own
+// style's answer.
+export type Finish = "stop" | "length";
+
+// What each client module provides: the answer as pieces of text (one piece when not streaming) that end
+// with how it ended, and the provider's model ids.
 export type Client = {
-  send(req: SendRequest): AsyncIterable<string>;
+  send(req: SendRequest): AsyncGenerator<string, Finish>;
   models(req: ListRequest): Promise<string[]>;
 };
 
