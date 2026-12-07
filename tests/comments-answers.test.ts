@@ -194,11 +194,20 @@ describe("a new thread sent to the model", () => {
     expect(pieces.map((p) => (p as { text: string }).text).join("")).toBe("Hello");
   });
 
+  const sse = (...texts: string[]) => new TextEncoder().encode(texts.map((t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`).join(""));
+  const sseEnd = new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+  const streamOf = (...texts: string[]) => (async () => new Response(new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(sse(...texts));
+      c.enqueue(sseEnd);
+      c.close();
+    },
+  }), { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
+
   // A piece waits on a timer; then, once that timer is due but before it can run, two pieces arrive in
   // one read. The first goes out at once; the second must wait a whole pieceMs, not ride the old timer.
   test("no two text events for one answer are closer than pieceMs, even when pieces arrive as a timer comes due", async () => {
     ANSWERS.pieceMs = 50;
-    const sse = (...texts: string[]) => new TextEncoder().encode(texts.map((t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`).join(""));
     const scripted = (async () => new Response(new ReadableStream<Uint8Array>({
       async start(c) {
         const begun = Date.now();
@@ -209,7 +218,7 @@ describe("a new thread sent to the model", () => {
         while (Date.now() < begun + ANSWERS.pieceMs + 10); // hold the loop past the timer's time, so it cannot run first
         c.enqueue(sse("C", "D")); // one read: C goes out at once, D must wait
         await Bun.sleep(ANSWERS.pieceMs * 3);
-        c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`));
+        c.enqueue(sseEnd);
         c.close();
       },
     }), { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
@@ -227,6 +236,32 @@ describe("a new thread sent to the model", () => {
     }
     expect(at.length).toBeGreaterThan(2);
     for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!, `between text events ${i} and ${i + 1}`).toBeGreaterThanOrEqual(ANSWERS.pieceMs - 2);
+  });
+
+  test("control characters other than newline and tab are dropped from a streamed answer, in events and in storage", async () => {
+    const id = await make();
+    const t = sendToModel(db, cfg, bob, id, { text: "Check", version: 1 }, streamOf("Line 1\r\n", "\r\x00", "\x1b[31mforged\x7f", "\tkept\x85\x9b2K\nend"));
+    await answersSettled();
+    const expected = "Line 1\n[31mforged\tkept2K\nend";
+    expect(answer(id, t)).toMatchObject({ text: expected, answer: { state: "done" } });
+    expect(row(t.comments[1]!.id)).toEqual({ state: "done", text: expected, error: null });
+    const pieces = eventsFor(t.id).filter((e) => e.type === "comment-text") as { at: number; text: string }[];
+    expect(pieces.length).toBeGreaterThan(0);
+    let at = 0;
+    for (const p of pieces) {
+      expect(p.at).toBe(at);
+      expect(p.text.length).toBeGreaterThan(0);
+      at += p.text.length;
+    }
+    expect(pieces.map((p) => p.text).join("")).toBe(expected);
+  });
+
+  test("an answer cut at the size limit drops control characters before cutting", async () => {
+    ANSWERS.answerBytes = 10;
+    const id = await make();
+    const t = sendToModel(db, cfg, bob, id, { text: "Check cut", version: 1 }, streamOf("\r\x1babcde", "\x00fghijklm"));
+    await answersSettled();
+    expect(answer(id, t)).toMatchObject({ text: "abcdefghij", answer: { state: "cut" } });
   });
 
   test("a reply sent to the model asks in the same thread and reopens it", async () => {

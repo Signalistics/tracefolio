@@ -20,13 +20,17 @@ const encoder = new TextEncoder();
 export const bytes = (s: string): number => encoder.encode(s).length;
 const chars = (s: string): number => Array.from(s).length;
 
-// C0 and C1 controls and DEL: the one pattern for control characters in what people send as comments.
+// C0 and C1 controls and DEL: the one pattern for control characters in comments and answers.
 const CONTROLS = "\\u0000-\\u001f\\u007f-\\u009f";
 const CONTROL = new RegExp(`[${CONTROLS}]`);
+const CONTROL_ALL = new RegExp(`[${CONTROLS}]`, "g");
 // A run of white space or control characters, which a label made from a quote holds as one space.
 const BLANK_RUN = new RegExp(`[\\s${CONTROLS}]+`, "g");
 // Whether `text` holds a control character; with `lines`, newlines and tabs do not count.
 export const holdsControl = (text: string, lines: boolean): boolean => CONTROL.test(lines ? text.replace(/[\n\t]/g, "") : text);
+// Drops control characters other than newlines and tabs, so a stored model answer holds only characters
+// a person's comment may hold.
+export const stripControls = (text: string): string => text.replace(CONTROL_ALL, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
 
 export function invalid(message: string): never {
   throw new CommentError("invalid", message);

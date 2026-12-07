@@ -18,7 +18,7 @@ import { formatChoice, resolve, type ModelChoice } from "../models/roles";
 import { blobPath } from "../../store/blobs";
 import { isPageType } from "../mediatype";
 import { INDEX_FILE } from "../paths";
-import { bytes, invalid, type Anchor } from "./anchor";
+import { bytes, invalid, stripControls, type Anchor } from "./anchor";
 import { CommentError } from "./errors";
 import {
   NO_SUCH_COMMENT, addReply, addThread, announce, askableAgain, authorOf, checkedNewThread, checkedText, checkedVersion, contextFor,
@@ -125,17 +125,21 @@ function cutToBytes(text: string, max: number): string {
   return text.slice(0, i);
 }
 
-// A piece of the answer arrived: past the size limit the answer is cut there and ends; otherwise it is
-// saved and announced now, or once pieceMs has passed since the last time.
-function onText(job: Job, whole: string, delta: string): void {
+// A piece of the answer arrived: control characters other than newline and tab are dropped; past the
+// size limit the answer is cut there and ends; otherwise it is saved and announced now, or once pieceMs
+// has passed since the last time.
+function onText(job: Job, _whole: string, delta: string): void {
   if (job.ended) return;
-  job.bytes += bytes(delta);
+  const clean = stripControls(delta);
+  if (clean === "") return;
+  const next = job.text + clean;
+  job.bytes += bytes(clean);
   if (job.bytes > ANSWERS.answerBytes) {
-    job.text = cutToBytes(whole, ANSWERS.answerBytes);
+    job.text = cutToBytes(next, ANSWERS.answerBytes);
     end(job, { state: "cut", error: null });
     return;
   }
-  job.text = whole;
+  job.text = next;
   const wait = job.sentAt + ANSWERS.pieceMs - Date.now();
   if (wait <= 0) flush(job);
   else job.timer ??= setTimeout(() => flush(job), wait);
