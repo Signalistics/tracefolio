@@ -8,10 +8,12 @@ import { SettingError, loadConfig, type Config } from "./config";
 import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/accounts";
 import { purgeTrash } from "./domain/artifacts";
 import { failUnfinished, stopAnswers } from "./domain/comments/answers";
+import { createRoomHub } from "./domain/room/hub";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
 import { checkIfDue, clearInstalledVersion, currentVersion } from "./domain/updates";
 import { appHandler } from "./http/app";
+import { roomWebSocket } from "./http/room";
 import { closeRenderer } from "./export/render";
 import { startThumbnails, type ThumbnailMaker } from "./export/thumbnail";
 import { ffmpegPath } from "./domain/video";
@@ -138,6 +140,7 @@ export function startServer(cfg: Config): RunningServer {
   timer.unref();
 
   const thumbnails = startThumbnails(db, cfg);
+  const rooms = createRoomHub(db, cfg);
 
   const app = Bun.serve({
     hostname: "127.0.0.1",
@@ -145,6 +148,7 @@ export function startServer(cfg: Config): RunningServer {
     idleTimeout: MAX_IDLE_SECONDS,
     maxRequestBodySize: cfg.limits.videoBytes + BODY_SLACK_BYTES,
     fetch: appHandler(db, cfg, (to) => restart(to), thumbnails),
+    websocket: roomWebSocket(rooms),
   });
   const content = Bun.serve({
     hostname: "127.0.0.1",
@@ -170,6 +174,7 @@ export function startServer(cfg: Config): RunningServer {
     stop: () => {
       if (stopping === null) {
         clearInterval(timer);
+        rooms.stop();
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
