@@ -6,7 +6,8 @@
 // stream was opened for. Relay only: the server decides what a call may do and what a view serves.
 // The calls made here rather than relayed are the artifact capability's publish and the assets
 // capability's upload (below), which make their own requests as the viewer, and the downloads
-// capability's save, which asks the viewer in a dialog, and the runtime's `storage.flushed`, the page's answer to the shell's flush(),
+// capability's save, which asks the viewer in a dialog, the room capability's lazy WebSocket
+// (below), the runtime's `storage.flushed`, the page's answer to the shell's flush(),
 // and the runtime's `comments.ui` calls, the page's word to the shell's comments (comments.js), which
 // never reach the server. Everything else is the server's to decide.
 import { ApiError, api } from "./api.js";
@@ -220,8 +221,16 @@ function startDownload(filename, type, blob) {
 // asks again. `onComments(method, args)`: the document now in the frame made a `comments.ui` call
 // (args always an array); what the page says is not trusted. Returns {push(kind, data, version),
 // pushToPage(kind, data), settled(), flush()}.
+// ---- the room capability's lazy WebSocket (runtime/types/room.d.ts) ----
+// One WebSocket per open document, opened only when the page calls `window.claude.use("room")`.
+// The shell keeps the reconnect token to itself and closes the socket immediately when the frame
+// reloads, moves versions, or loses access.
+const ROOM_RETRY_MIN_MS = 500;
+const ROOM_RETRY_MAX_MS = 15_000;
+const ROOM_PING_MS = 25_000;
+
 export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLive, declineCooldownMs, onComments }) {
-  let session = null; // {port, version, ready, init, base, publishes, revoked}: the channel of the document now in the frame
+  let session = null; // {port, version, ready, init, base, publishes, revoked, room}: the channel of the document now in the frame
   let loadsSinceHello = 0;
   const publishing = new Set(); // publishes on their way, from any document
   let saving = false; // a save is being checked or asked about: the dialog serves one at a time
@@ -230,8 +239,176 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
   let lastFlush = 0;
   const flushing = new Map(); // id of a flush request -> the function that settles it
 
+  function closeRoom(mine, revoked = false) {
+    const state = mine?.room;
+    if (!state) return;
+    mine.room = null;
+    state.closed = true;
+    state.connected = false;
+    clearTimeout(state.retryTimer);
+    clearInterval(state.pingTimer);
+    state.retryTimer = null;
+    state.pingTimer = null;
+    const ws = state.ws;
+    state.ws = null;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      try {
+        ws.close(1000, "closed");
+      } catch {
+        // already closing
+      }
+    }
+    const err = revoked
+      ? { code: "revoked", message: "this view's access was withdrawn" }
+      : { code: "upstream_error", message: "room connection closed" };
+    for (const resolve of state.pending.values()) resolve({ ok: false, error: err });
+    state.pending.clear();
+  }
+
+  function resolveRoomPending(state, reqId, result) {
+    if (typeof reqId !== "string") return;
+    const resolve = state.pending.get(reqId);
+    if (!resolve) return;
+    state.pending.delete(reqId);
+    resolve(result);
+  }
+
+  function openRoomSocket(mine, state) {
+    if (state.closed || session !== mine || mine.revoked) return;
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const qs = new URLSearchParams({ v: String(mine.version) });
+    if (state.reconnectToken) qs.set("token", state.reconnectToken);
+    const ws = new WebSocket(`${wsProto}//${location.host}${base}/room?${qs.toString()}`);
+    state.ws = ws;
+
+    ws.addEventListener("open", () => {
+      if (state.ws !== ws || state.closed || session !== mine) {
+        try { ws.close(1000, "stale"); } catch {}
+        return;
+      }
+      state.retryMs = ROOM_RETRY_MIN_MS;
+      state.pingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: "ping" })); } catch {}
+        }
+      }, ROOM_PING_MS);
+    });
+
+    ws.addEventListener("message", (ev) => {
+      if (state.ws !== ws || state.closed || session !== mine || typeof ev.data !== "string") return;
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+      switch (msg.type) {
+        case "welcome":
+          if (typeof msg.reconnectToken === "string") state.reconnectToken = msg.reconnectToken;
+          state.connected = true;
+          mine.port.postMessage({ push: "room", data: { type: "welcome", peer: msg.peer, peers: msg.peers } });
+          return;
+        case "ack":
+          resolveRoomPending(state, msg.reqId, { ok: true, value: null });
+          return;
+        case "joined":
+          resolveRoomPending(state, msg.reqId, { ok: true, value: { name: msg.name, peers: msg.peers } });
+          return;
+        case "left":
+          resolveRoomPending(state, msg.reqId, { ok: true, value: null });
+          return;
+        case "error": {
+          const code = typeof msg.code === "string" ? msg.code : "upstream_error";
+          const message = typeof msg.message === "string" ? msg.message : "room error";
+          resolveRoomPending(state, msg.reqId, { ok: false, error: { code, message } });
+          if (code === "revoked") revoke(mine);
+          return;
+        }
+        case "revoked":
+          revoke(mine);
+          return;
+        case "event":
+        case "peer_joined":
+        case "peer_updated":
+        case "peer_left":
+          mine.port.postMessage({ push: "room", data: msg });
+          return;
+        case "pong":
+          return;
+      }
+    });
+
+    ws.addEventListener("close", (ev) => {
+      if (state.ws !== ws) return;
+      clearInterval(state.pingTimer);
+      state.pingTimer = null;
+      state.ws = null;
+      const wasConnected = state.connected;
+      state.connected = false;
+      if (ev.code === 4003) {
+        revoke(mine);
+        return;
+      }
+      const err = { code: "upstream_error", message: "room connection closed" };
+      for (const resolve of state.pending.values()) resolve({ ok: false, error: err });
+      state.pending.clear();
+      if (state.closed || session !== mine || mine.revoked) return;
+      if (wasConnected) {
+        mine.port.postMessage({ push: "room", data: { type: "connection", connected: false } });
+      }
+      const delay = state.retryMs;
+      state.retryMs = Math.min(ROOM_RETRY_MAX_MS, state.retryMs * 2);
+      state.retryTimer = setTimeout(() => {
+        state.retryTimer = null;
+        openRoomSocket(mine, state);
+      }, delay);
+    });
+  }
+
+  function roomCall(mine, method, args) {
+    if (!mine.init.serve.includes("room")) return { ok: false, error: capabilityNotGranted("room") };
+    if (mine.revoked) return { ok: false, error: { code: "revoked", message: "this view's access was withdrawn" } };
+    if (!mine.room) {
+      mine.room = {
+        ws: null, connected: false, reconnectToken: null,
+        retryMs: ROOM_RETRY_MIN_MS, retryTimer: null, pingTimer: null,
+        reqSeq: 0, pending: new Map(), closed: false,
+      };
+      openRoomSocket(mine, mine.room);
+    }
+    const state = mine.room;
+    if (method === "connect") return { ok: true, value: null };
+    if (!state.connected || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      return { ok: false, error: { code: "upstream_error", message: "room is not connected" } };
+    }
+    const reqId = `r${++state.reqSeq}`;
+    let frame;
+    if (method === "emit") {
+      frame = { type: "emit", reqId, room: args[0] ?? null, topic: args[1], ...(args.length >= 3 ? { data: args[2] } : {}) };
+    } else if (method === "presence") {
+      frame = { type: "presence", reqId, room: args[0] ?? null, patch: args[1] };
+    } else if (method === "join") {
+      frame = { type: "join", reqId, name: args[0] };
+    } else if (method === "leave") {
+      frame = { type: "leave", reqId, name: args[0] };
+    } else {
+      return { ok: false, error: { code: "invalid_argument", message: `unknown room method ${String(method)}` } };
+    }
+    return new Promise((resolve) => {
+      state.pending.set(reqId, resolve);
+      try {
+        state.ws.send(JSON.stringify(frame));
+      } catch {
+        state.pending.delete(reqId);
+        resolve({ ok: false, error: { code: "upstream_error", message: "room send failed" } });
+      }
+    });
+  }
+
   // An answer still on its way to the closed port goes nowhere: that document is gone, and so is its question.
   function end() {
+    closeRoom(session, false);
     session?.port.close();
     session = null;
     closeDialog?.();
@@ -371,6 +548,8 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
         reply = { id: msg.id, ...(await uploadAsset(mine, base, msg.args)) };
       } else if (msg.cap === "downloads" && msg.method === "save" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await save(mine, msg.args)) };
+      } else if (msg.cap === "room" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await roomCall(mine, msg.method, msg.args)) };
       } else {
         const { value } = await api(`${base}/runtime`, { method: "POST", body: { v: version, cap: msg.cap, method: msg.method, args: msg.args } });
         reply = { id: msg.id, ok: true, value };
@@ -387,6 +566,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
   function revoke(mine) {
     if (mine.revoked) return;
     mine.revoked = true;
+    closeRoom(mine, true);
     mine.port.postMessage({ push: "revoked", data: null });
   }
 
@@ -400,7 +580,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     const link = linkInFrame();
     if (link === null || !underLink(hello.href, link.src)) return;
     const channel = new MessageChannel();
-    const mine = { port: channel.port1, version: link.version, ready: false, init: null, base: link.version, publishes: Promise.resolve(), revoked: false };
+    const mine = { port: channel.port1, version: link.version, ready: false, init: null, base: link.version, publishes: Promise.resolve(), revoked: false, room: null };
     session = mine;
     const target = event.source;
     api(`${base}/runtime?v=${link.version}`).then((init) => {
