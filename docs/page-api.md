@@ -36,6 +36,7 @@ scripts run.
 | `db` | the version being shown declares `db` |
 | `assets` | the version being shown declares `assets`, and the viewer may use assets under the current version (an Editor or the owner; a Contributor too when it declares `{"upload": "interact"}`) |
 | `downloads` | the version being shown declares `downloads` |
+| `room` | both the version being shown and the current version declare `room`, except in an exported copy |
 
 A page declares what it uses when it is published, as a JSON object of name to options: for example
 `{"db": {}, "downloads": true}`. Declaring `permissions`, `desktop`, a name TraceFolio does not know, or both
@@ -58,7 +59,7 @@ any call that rejects at all:
 
 - `unavailable`: the viewer could not be reached, or the server or network failed. A page may try again.
 - `revoked`: the viewer lost access while the page was open. Every call from then on rejects with it,
-  and live `db` listeners end with it. When the artifact's sharing changed, the viewer also closes the
+  and live `db` and `room` listeners end with it. When the artifact's sharing changed, the viewer also closes the
   page; when the person was taken out of the group that granted access, the page stays on screen
   until its link expires or the viewer reloads.
 
@@ -280,6 +281,49 @@ Limits: 1000 files and 20 GiB per artifact. A file is at most 15 MiB, a text fil
   asks a page for a file.
 - A save has no size limit.
 
+## `room`
+
+Ephemeral real-time presence, broadcasts and named sub-rooms shared across open views of the same
+artifact. Nothing is written to the database: when every view closes (or the server restarts), the
+room is empty.
+
+Declare `{"room": true}`, `{"room": {}}`, or `{"room": {"topics": {"<topic>": "interact" | "admin"}}}`
+(up to 16 topic entries). Any topic not listed defaults to `admin` (Editors and owners). As with `db`,
+topic permissions follow the artifact's current version even on an older open view.
+
+### Presence and peers
+
+- `presence(patch)` merges a plain JSON object into this view's presence state (top-level `null` removes
+  a key; merged presence at most 4 KiB). Local `peers()` updates at once, and network sends coalesce at
+  ~30 Hz so `pointermove` updates stay smooth.
+- `peers()` returns a frozen array of frozen `Peer` objects (`{peer, by, isMe, sameTab, kind, guest,
+  presence, updatedAt}`). Unchanged peers keep the same object reference (`===`) across deliveries.
+  `by` is the sender's `user.id()` when the current version also declares `user`, else `null`.
+- `onPeers(handler, onError?)` delivers `{peers, joined, left, updated}` at most once per animation
+  frame (`change.peers === room.peers()`).
+
+### Events and named rooms
+
+- `emit(topic, data?)` broadcasts an ephemeral event (`topic` matches `^[a-z][a-z0-9_.-]{0,47}$`,
+  `data` is optional JSON up to 4 KiB) to every peer in the room, including the sender (`isMe: true`,
+  `sameTab: true`). When `!connected()`, `emit` resolves quietly without echoing. Rejects `not_permitted`
+  when the viewer's level is below the topic's level, `invalid_argument` for bad inputs, or `revoked`.
+- `on(topic, handler, onError?)` receives frozen `{topic, data?, peer, by, isMe, sameTab, kind, guest}`
+  messages. Passing a non-function `handler` throws `TypeError` synchronously; a malformed topic calls
+  `onError` with `invalid_argument`.
+- `join(name)` joins a named sub-room (`^[a-z0-9][a-z0-9_.-]{0,47}$`, up to 16 per view) with its own
+  isolated presence, peers and events, and resolves a `NamedRoom` handle with `leave()`. Calling
+  `leave()` stops that room's listeners without firing `onError`.
+- `connected()` and `onConnection(handler, onError?)` report whether the room WebSocket is live. On a
+  brief disconnect the shell reconnects automatically, preserving `peer`, lobby presence and active
+  named rooms.
+- `canSendToClaudeSession()` resolves `"off"`, and `sendToClaudeSession()` rejects `claude_unavailable`
+  (TraceFolio has no chat session beside the page).
+
+Limits: 4 KiB per payload or merged presence (max nesting depth 32), 40 messages/s sustained (burst 80)
+per view, 16 named rooms per view, and up to 256 peers in a snapshot. Exported copies resolve
+`use("room")` to `null`.
+
 ## `permissions`
 
 Built in, and never declared. Nothing on TraceFolio needs the viewer's consent, so every name the view serves
@@ -292,7 +336,7 @@ is `"granted"` and every other is `"unavailable"`, and no dialog is shown.
 
 ## Names TraceFolio does not serve
 
-Each of these resolves `null`: `comments`, `room`, `sample`, `tts`, `dictation`, `files` and `mcp`. They
+Each of these resolves `null`: `comments`, `sample`, `tts`, `dictation`, `files` and `mcp`. They
 may be declared, and the declaration is kept with the version, but they do nothing. TraceFolio's
 viewer has comments of its own (see [Comments](README.md#comments)), but a page cannot read, post
 or open them.
@@ -336,4 +380,4 @@ setting items as properties), with these differences:
   a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
-  `not_granted`, and live listeners hear no changes. `publish`, `edit` and `sync` reject `not_granted`.
+  `not_granted`, live listeners hear no changes, and `use("room")` resolves `null`. `publish`, `edit` and `sync` reject `not_granted`.

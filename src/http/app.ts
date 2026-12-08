@@ -23,7 +23,9 @@ import {
   changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
 } from "../domain/comments";
 import { askAgain, revertEdit, sendToModel, stopAnswer } from "../domain/comments/answers";
+import { declares } from "../domain/capabilities";
 import { checkDownload } from "../domain/downloads";
+import type { RoomPeerMeta } from "../domain/room/hub";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
 import { isPinned, pin, unpin } from "../domain/pins";
@@ -73,10 +75,13 @@ const SCALAR_FIELDS = ["title", "description", "icon", "label"] as const;
 const TYPE_NAME = /^[a-z0-9-]{1,32}$/;
 
 type Handler = () => Response | Promise<Response>;
-// The one thing the app needs from Bun's server: where a request came from.
-// The parts of Bun's server a handler uses: the client's address, and lifting the idle timeout for one
-// long request (absent in tests that call the handler directly).
-export type AddressSource = { requestIP(req: Request): { address: string } | null; timeout?(req: Request, seconds: number): void };
+// The parts of Bun's server a handler uses: the client's address, lifting the idle timeout for one
+// long request, and upgrading a WebSocket (optional in tests that call the handler directly).
+export type AddressSource = {
+  requestIP(req: Request): { address: string } | null;
+  timeout?(req: Request, seconds: number): void;
+  upgrade?(req: Request, options: { data: RoomPeerMeta }): boolean;
+};
 
 const notFound = () => new HttpError(404, "not_found", NOT_FOUND_MESSAGE);
 const badRequest = (message: string, code = "bad_request") => new HttpError(400, code, message);
@@ -834,6 +839,37 @@ export function appHandler(
   };
 
   // The stream is for the version the view shows (`v`, else the current one); it filters db events with the rules in force.
+  const roomRoute = (req: Request, url: URL, id: string, viewer: Viewer, server?: AddressSource): Response => {
+    // WebSocket upgrades are GET requests, so checkSameSite skipped them; enforce same-origin here
+    // to stop cross-site WebSocket hijacking (CSWSH).
+    const site = req.headers.get("sec-fetch-site");
+    const origin = req.headers.get("origin");
+    if ((site !== null && site !== "same-origin") || origin === null || origin !== cfg.publicAppOrigin) {
+      const message = openedElsewhere(req, origin) ? `open TraceFolio at ${cfg.publicAppOrigin}` : "this request did not come from the TraceFolio app";
+      throw new HttpError(403, "cross_site", message);
+    }
+    if (viewer.kind !== "user") {
+      throw new HttpError(403, "needs_person", "only a signed-in person may connect to a room");
+    }
+    const level = requireLevel(db, viewer, id, "view");
+    const v = integerParam(url.searchParams.get("v"), "v");
+    const ver = getVersion(db, id, v);
+    if (!ver) throw notFound();
+    const current = getVersion(db, id, undefined);
+    if (!declares(ver.capabilities, "room") || !declares(current?.capabilities ?? null, "room")) {
+      throw new HttpError(403, "not_granted", "room is not declared on this artifact");
+    }
+    const meta: RoomPeerMeta = {
+      artifactId: id,
+      version: ver.n,
+      viewer,
+      level,
+      reconnectToken: url.searchParams.get("token"),
+    };
+    if (server?.upgrade?.(req, { data: meta })) return undefined as unknown as Response;
+    throw new HttpError(426, "upgrade_required", "use WebSocket to connect to a room");
+  };
+
   const events = (req: Request, url: URL, id: string, viewer: Viewer): Response => {
     const level = requireLevel(db, viewer, id, "view");
     const version = getVersion(db, id, integerParam(url.searchParams.get("v"), "v"));
@@ -1088,6 +1124,8 @@ export function appHandler(
         return byMethod(req, { POST: () => viewToken(url, id, viewer) });
       case "events":
         return byMethod(req, { GET: () => events(req, url, id, viewer) });
+      case "room":
+        return byMethod(req, { GET: () => roomRoute(req, url, id, viewer, server) });
       default:
         throw notFound();
     }
