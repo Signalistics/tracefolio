@@ -41,15 +41,18 @@ describe("parseCapabilities", () => {
     throw new Error(`accepted ${JSON.stringify(raw)}`);
   };
 
-  test("accepts each phase-2 shape", () => {
-    const caps = { artifact: { publish: false }, assets: { upload: "interact" }, downloads: true, user: { scopes: ["profile", "email"] }, db: { rules: [] } };
+  test("accepts each served shape", () => {
+    const caps = {
+      artifact: { publish: false }, assets: { upload: "interact" }, downloads: true,
+      room: { topics: { chat: "interact", clear: "admin" } }, user: { scopes: ["profile", "email"] }, db: { rules: [] },
+    };
     expect(parseCapabilities(caps)).toEqual(caps);
-    expect(parseCapabilities({ self: {}, downloads: {}, assets: {}, user: {}, db: {} })).toEqual({ self: {}, downloads: {}, assets: {}, user: {}, db: {} });
+    expect(parseCapabilities({ self: {}, downloads: {}, room: true, assets: {}, user: {}, db: {} })).toEqual({ self: {}, downloads: {}, room: true, assets: {}, user: {}, db: {} });
     expect(parseCapabilities({})).toEqual({});
   });
 
   test("later-phase names are accepted and kept", () => {
-    const caps = { sample: {}, comments: {}, dictation: {}, files: { project: "chan_1" }, mcp: {}, room: {}, tts: {} };
+    const caps = { sample: {}, comments: {}, dictation: {}, files: { project: "chan_1" }, mcp: {}, tts: {} };
     expect(parseCapabilities(caps)).toEqual(caps);
   });
 
@@ -77,6 +80,10 @@ describe("parseCapabilities", () => {
     refused({ user: { scopes: ["phone"] } });
     refused({ user: { scopes: "profile" } });
     refused({ db: { rules: {} } });
+    refused({ room: false });
+    refused({ room: { extra: 1 } });
+    refused({ room: { topics: { "bad:name": "interact" } } });
+    refused({ room: { topics: { chat: "view" } } });
   });
 
   test("self and artifact together refused", () => {

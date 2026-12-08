@@ -36,6 +36,7 @@ const SERVED: [name: string, when: (caps: Capabilities | null, level: Level | nu
   ["db", (caps) => declares(caps, "db")],
   ["assets", assetsServed], // declared, and the viewer may upload (an editor, or a Contributor where the current version declares upload: "interact")
   ["downloads", (caps) => declares(caps, "downloads")],
+  ["room", (caps, _level, current) => declares(caps, "room") && declares(current, "room")],
 ];
 
 export function serveList(db: Database, viewer: Viewer, artifactId: string, v: number): string[] {
@@ -52,10 +53,12 @@ function pagePublishes(db: Database, artifactId: string, v: number): boolean {
 }
 
 // What the viewer shell (or an export's binding) tells a page about its view: the runtime's Init. An
-// exported copy cannot publish itself, whatever the version declares.
+// exported copy cannot publish itself or connect to a live room, whatever the version declares.
 export function initFor(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported: boolean }) {
   if (levelFor(db, viewer, artifactId) === null) throw new CallError("revoked", "this view's access was withdrawn");
-  return { artifactId, version: v, serve: serveList(db, viewer, artifactId, v), publish: !opts.exported && pagePublishes(db, artifactId, v) };
+  const list = serveList(db, viewer, artifactId, v);
+  const serve = opts.exported ? list.filter((name) => name !== "room") : list;
+  return { artifactId, version: v, serve, publish: !opts.exported && pagePublishes(db, artifactId, v) };
 }
 
 // A call as the page sent it, checked for shape only; each capability checks its own arguments.
