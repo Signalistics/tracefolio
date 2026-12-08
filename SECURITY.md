@@ -53,6 +53,13 @@ version.
   never while a comment box is being typed in. No message from a page changes anything on the
   server. Someone with `view` access gets no comments, no count and no pins: to them the comments
   answer as for an artifact that does not exist.
+- **Room WebSockets are same-origin, server-stamped and live-revoked.** The `room` WebSocket route
+  (`GET /api/artifacts/:id/room`) refuses cross-site upgrades (`Origin` must match the app origin),
+  agent tokens and undeclared artifacts. Every peer id, `by` id (only present when the artifact also
+  declares `user`), `isMe` and `sameTab` flag is stamped by the server, topic permissions follow the
+  current version, and the reconnect token stays in the viewer shell (never sent to the sandboxed
+  frame). Removing a share, removing a group, disabling an account, ending a session or republishing
+  without `room` closes active room sockets immediately with `revoked`.
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.

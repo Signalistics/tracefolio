@@ -106,6 +106,15 @@ function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+// Canonical JSON string with sorted object keys so presence key-order differences never break `===`.
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
+}
+
 function toRoomError(err: unknown): RoomError {
   if (err && typeof err === "object" && typeof (err as CallError).code === "string") {
     const e = err as CallError;
@@ -138,7 +147,7 @@ function scheduleImmediateError(onError: FolioRoomErrorCallback | undefined, err
 
 function makePeer(wire: Omit<PeerWire, "presence">, presence: Record<string, unknown>, updatedAt: number): { peer: FolioRoomPeer; json: string } {
   const cloned = cloneJson(presence);
-  const json = JSON.stringify(cloned);
+  const json = canonicalJson(cloned);
   const peer: FolioRoomPeer = Object.freeze({
     peer: wire.peer,
     by: wire.by ?? null,
@@ -209,7 +218,7 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
 
   function upsertPeer(scope: Scope, wire: PeerWire, overridePresence?: Record<string, unknown>): boolean {
     const presence = overridePresence ?? wire.presence;
-    const json = JSON.stringify(presence);
+    const json = canonicalJson(presence);
     const existing = scope.peersById.get(wire.peer);
     if (existing && existing.json === json && sameMeta(existing.peer, wire)) {
       return false;
@@ -226,7 +235,7 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
     for (const wire of wires) {
       const isSelf = wire.sameTab || (selfMeta !== null && wire.peer === selfMeta.peer);
       const presence = isSelf && hasLocal ? scope.localPresence : wire.presence;
-      const json = JSON.stringify(presence);
+      const json = canonicalJson(presence);
       const existing = scope.peersById.get(wire.peer);
       if (existing && existing.json === json && sameMeta(existing.peer, wire)) {
         next.set(wire.peer, existing);
@@ -268,9 +277,9 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
     scope.flushScheduled = false;
     scope.flushCancel = null;
     if (scope.left || scope.error !== null || terminalError !== null) return;
-    const peers = scope.snapshot;
     for (const listener of [...scope.peerListeners]) {
-      if (listener.dead) continue;
+      if (listener.dead || scope.left || scope.error !== null || terminalError !== null) continue;
+      const peers = scope.snapshot; // re-read per listener so reentrant presence() keeps change.peers === room.peers()
       const joined: FolioRoomPeer[] = [];
       const updated: FolioRoomPeer[] = [];
       const currentIds = new Set<string>();
@@ -432,8 +441,8 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
         if (err.code === "revoked") {
           revokeAll(err.message);
           for (const r of resolvers) r.reject(err);
-        } else if (err.code === "upstream_error" && !isScopeConnected(scope)) {
-          // Transient drop: localPresence will re-assert on reconnect.
+        } else if (err.code === "upstream_error") {
+          // Transient transport drop: localPresence will re-assert on reconnect.
           for (const r of resolvers) r.resolve();
         } else {
           for (const r of resolvers) r.reject(err);
@@ -500,7 +509,7 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
           revokeAll(err.message);
           throw err;
         }
-        if (err.code === "upstream_error" && !isScopeConnected(scope)) return;
+        if (err.code === "upstream_error") return;
         throw err;
       }
     };
@@ -593,6 +602,7 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
       scope.connListeners.add(listener);
       queueMicrotask(() => {
         if (listener.dead || scope.left || scope.error !== null || terminalError !== null) return;
+        if (listener.lastDelivered !== null) return;
         const current = isScopeConnected(scope);
         listener.lastDelivered = current;
         try {
@@ -724,12 +734,7 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
           if (scope.left || scope.error !== null) continue;
           call("room", "join", [scope.name]).then(
             (res) => {
-              if (terminalError !== null) return;
-              if (scope.left) {
-                void call("room", "leave", [scope.name]).catch(() => {});
-                return;
-              }
-              if (scope.error !== null) return;
+              if (terminalError !== null || scope.left || scope.error !== null) return;
               const joined = res as { peers?: PeerWire[] };
               scope.joinedOnServer = true;
               applySnapshot(scope, Array.isArray(joined?.peers) ? joined.peers : []);
@@ -740,7 +745,7 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
               if (scope.left || terminalError !== null) return;
               const err = toRoomError(rawErr);
               if (err.code === "revoked") revokeAll(err.message);
-              else if (err.code === "upstream_error" && !wsConnected) return; // dropped again, next welcome retries
+              else if (err.code === "upstream_error") return; // transient drop: next welcome retries
               else {
                 namedScopes.delete(scope.name!);
                 terminateScope(scope, err);
@@ -756,6 +761,9 @@ export function room({ call, onPush, onRevoked }: Bridge): FolioRoom {
         const scope = scopeByName(msg.room);
         if (!scope || scope.left || scope.error !== null || !msg.peer) return;
         const isSelf = msg.peer.sameTab || (selfMeta !== null && msg.peer.peer === selfMeta.peer);
+        if (isSelf) {
+          selfMeta = { peer: msg.peer.peer, by: msg.peer.by, isMe: true, sameTab: true, kind: msg.peer.kind, guest: msg.peer.guest };
+        }
         const keepLocal = isSelf && (scope.pendingPatch !== null || scope.inFlightPresence > 0);
         if (upsertPeer(scope, msg.peer, keepLocal ? scope.localPresence : undefined)) {
           rebuildSnapshot(scope);

@@ -54,6 +54,11 @@ type PeerConn = {
   rooms: Map<string, Record<string, unknown>>; // joined named room -> that room's presence
   tokens: number;
   lastRefill: number;
+  presenceTokens: number;
+  presenceLastRefill: number;
+  dirtyPresence: Set<string | null>;
+  presenceTimer: ReturnType<typeof setTimeout> | undefined;
+  welcomed: boolean;
   closed: boolean;
 };
 
@@ -61,6 +66,7 @@ type SavedToken = { peer: string; artifactId: string; person: string; expiresAt:
 
 const TOKEN_TTL_MS = 5 * 60_000;
 const MAX_SAVED_TOKENS = 4096;
+const PRESENCE_FLUSH_MS = 33;
 
 export type RoomHub = {
   open(socket: RoomSocket, meta: RoomPeerMeta): void;
@@ -72,9 +78,10 @@ export type RoomHub = {
 
 export function createRoomHub(db: Database, cfg: Config): RoomHub {
   const bySocket = new Map<RoomSocket, PeerConn>();
+  const activeTokens = new Map<string, PeerConn>(); // live reconnectToken -> active PeerConn (never pruned while open)
   const lobbies = new Map<string, Set<PeerConn>>(); // artifactId -> peers in lobby
   const namedRooms = new Map<string, Map<string, Set<PeerConn>>>(); // artifactId -> (roomName -> peers)
-  const savedTokens = new Map<string, SavedToken>();
+  const savedTokens = new Map<string, SavedToken>(); // disconnected tokens awaiting brief reconnect
   let stopped = false;
 
   const safeSend = (conn: PeerConn, msg: unknown) => {
@@ -141,6 +148,39 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
     return true;
   }
 
+  function consumePresenceRate(conn: PeerConn): boolean {
+    const now = Date.now();
+    const elapsed = Math.max(0, (now - conn.presenceLastRefill) / 1000);
+    conn.presenceLastRefill = now;
+    conn.presenceTokens = Math.min(ROOM_LIMITS.rateBurst, conn.presenceTokens + elapsed * ROOM_LIMITS.ratePerSec);
+    if (conn.presenceTokens < 1) return false;
+    conn.presenceTokens -= 1;
+    return true;
+  }
+
+  function broadcastPresence(conn: PeerConn, room: string | null) {
+    if (conn.closed) return;
+    if (room !== null && !conn.rooms.has(room)) return;
+    const presence = room === null ? conn.lobbyPresence : conn.rooms.get(room)!;
+    const members = roomMembers(conn.artifactId, room);
+    if (!members) return;
+    for (const recipient of [...members]) {
+      safeSend(recipient, { type: "peer_updated", room, peer: peerWire(conn, recipient, presence) });
+    }
+  }
+
+  function schedulePresenceFlush(conn: PeerConn, room: string | null) {
+    conn.dirtyPresence.add(room);
+    if (conn.presenceTimer !== undefined) return;
+    conn.presenceTimer = setTimeout(() => {
+      conn.presenceTimer = undefined;
+      if (conn.closed || stopped) return;
+      const roomsToFlush = [...conn.dirtyPresence];
+      conn.dirtyPresence.clear();
+      for (const r of roomsToFlush) broadcastPresence(conn, r);
+    }, PRESENCE_FLUSH_MS);
+  }
+
   function roomMembers(artifactId: string, room: string | null): Set<PeerConn> | undefined {
     if (room === null) return lobbies.get(artifactId);
     return namedRooms.get(artifactId)?.get(room);
@@ -149,38 +189,57 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
   function leaveNamed(conn: PeerConn, name: string) {
     if (!conn.rooms.has(name)) return;
     conn.rooms.delete(name);
+    conn.dirtyPresence.delete(name);
     const byName = namedRooms.get(conn.artifactId);
     const set = byName?.get(name);
     if (!set) return;
     set.delete(conn);
-    for (const other of set) safeSend(other, { type: "peer_left", room: name, peer: conn.peer });
+    for (const other of [...set]) {
+      if (other.rooms.has(name)) safeSend(other, { type: "peer_left", room: name, peer: conn.peer });
+    }
     if (set.size === 0) byName!.delete(name);
     if (byName!.size === 0) namedRooms.delete(conn.artifactId);
   }
 
-  function removeConn(conn: PeerConn) {
+  function removeConn(conn: PeerConn, keepToken = true) {
     if (conn.closed) return;
     conn.closed = true;
+    clearTimeout(conn.presenceTimer);
+    conn.presenceTimer = undefined;
+    conn.dirtyPresence.clear();
     bySocket.delete(conn.socket);
+    if (activeTokens.get(conn.reconnectToken) === conn) activeTokens.delete(conn.reconnectToken);
     // Leave every named room first.
     for (const name of [...conn.rooms.keys()]) leaveNamed(conn, name);
     // Leave lobby.
     const lobby = lobbies.get(conn.artifactId);
     if (lobby) {
       lobby.delete(conn);
-      for (const other of lobby) safeSend(other, { type: "peer_left", room: null, peer: conn.peer });
+      for (const other of [...lobby]) {
+        if (other.welcomed) safeSend(other, { type: "peer_left", room: null, peer: conn.peer });
+      }
       if (lobby.size === 0) lobbies.delete(conn.artifactId);
     }
-    // Refresh token TTL so a brief transient disconnect can reclaim the same peer id.
-    const existing = savedTokens.get(conn.reconnectToken);
-    if (existing) existing.expiresAt = Date.now() + TOKEN_TTL_MS;
+    // Preserve token for a brief transient disconnect so peer ID stays stable even after >5 min uptime.
+    if (keepToken) {
+      const now = Date.now();
+      savedTokens.set(conn.reconnectToken, {
+        peer: conn.peer,
+        artifactId: conn.artifactId,
+        person: conn.person,
+        expiresAt: now + TOKEN_TTL_MS,
+      });
+      pruneTokens(now);
+    } else {
+      savedTokens.delete(conn.reconnectToken);
+    }
   }
 
   function revokeConn(conn: PeerConn, message = "access to this room was withdrawn") {
     if (conn.closed) return;
     savedTokens.delete(conn.reconnectToken);
     safeSend(conn, { type: "revoked", code: "revoked", message });
-    removeConn(conn);
+    removeConn(conn, false);
     try {
       conn.socket.close(4003, "revoked");
     } catch {
@@ -198,7 +257,13 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
       return;
     }
     conn.level = level;
-    conn.userId = userIdForConn(conn.artifactId, conn.viewer);
+    const prevUserId = conn.userId;
+    const nextUserId = userIdForConn(conn.artifactId, conn.viewer);
+    conn.userId = nextUserId;
+    if (prevUserId !== nextUserId) {
+      broadcastPresence(conn, null);
+      for (const name of [...conn.rooms.keys()]) broadcastPresence(conn, name);
+    }
   }
 
   const unsubChange = onChange((artifactId: string, e: ChangeEvent) => {
@@ -258,7 +323,7 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
     const members = roomMembers(conn.artifactId, room);
     if (members) {
       const hasData = Object.hasOwn(msg, "data") && msg.data !== undefined;
-      for (const recipient of members) {
+      for (const recipient of [...members]) {
         safeSend(recipient, {
           type: "event",
           room,
@@ -285,13 +350,11 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
     if (room === null) conn.lobbyPresence = merged.next;
     else conn.rooms.set(room, merged.next);
 
-    if (consumeRate(conn)) {
-      const members = roomMembers(conn.artifactId, room);
-      if (members) {
-        for (const recipient of members) {
-          safeSend(recipient, { type: "peer_updated", room, peer: peerWire(conn, recipient, merged.next) });
-        }
-      }
+    if (consumePresenceRate(conn)) {
+      conn.dirtyPresence.delete(room);
+      broadcastPresence(conn, room);
+    } else {
+      schedulePresenceFlush(conn, room);
     }
     sendAck(conn, reqId);
   }
@@ -313,11 +376,14 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
       return;
     }
 
+    if (!consumeRate(conn)) {
+      return sendError(conn, reqId, "rate_limited", "rate limit exceeded");
+    }
+
     if (conn.rooms.size >= ROOM_LIMITS.maxRoomsPerPeer) {
       return sendError(conn, reqId, "limit_reached", `a view may join at most ${ROOM_LIMITS.maxRoomsPerPeer} named rooms at once`);
     }
 
-    conn.rooms.set(name, {});
     let byName = namedRooms.get(conn.artifactId);
     if (!byName) {
       byName = new Map();
@@ -328,10 +394,15 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
       set = new Set();
       byName.set(name, set);
     }
-    for (const existing of set) {
-      safeSend(existing, { type: "peer_joined", room: name, peer: peerWire(conn, existing, {}) });
-    }
+    // Add conn to set before notifying existing peers so a throwing socket cannot orphan this Set,
+    // and record conn.rooms after the notify loop so conn never gets a peer_left before `joined`.
     set.add(conn);
+    for (const existing of [...set]) {
+      if (existing !== conn) {
+        safeSend(existing, { type: "peer_joined", room: name, peer: peerWire(conn, existing, {}) });
+      }
+    }
+    conn.rooms.set(name, {});
     safeSend(conn, {
       type: "joined",
       ...(typeof reqId === "string" ? { reqId } : {}),
@@ -345,6 +416,9 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
     const nameErr = roomNameProblem(msg.name);
     if (nameErr !== null) return sendError(conn, reqId, "invalid_argument", nameErr);
     const name = msg.name as string;
+    if (conn.rooms.has(name) && !consumeRate(conn)) {
+      return sendError(conn, reqId, "rate_limited", "rate limit exceeded");
+    }
     leaveNamed(conn, name);
     safeSend(conn, { type: "left", ...(typeof reqId === "string" ? { reqId } : {}), name });
   }
@@ -361,17 +435,22 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
       let peer: string | null = null;
       let reconnectToken: string | null = null;
       if (typeof meta.reconnectToken === "string" && meta.reconnectToken !== "") {
-        const saved = savedTokens.get(meta.reconnectToken);
-        if (saved && saved.artifactId === meta.artifactId && saved.person === meta.viewer.name && saved.expiresAt > now) {
-          peer = saved.peer;
+        const active = activeTokens.get(meta.reconnectToken);
+        if (active && active.artifactId === meta.artifactId && active.person === meta.viewer.name) {
+          peer = active.peer;
           reconnectToken = meta.reconnectToken;
-          saved.expiresAt = now + TOKEN_TTL_MS;
+        } else {
+          const saved = savedTokens.get(meta.reconnectToken);
+          if (saved && saved.artifactId === meta.artifactId && saved.person === meta.viewer.name && saved.expiresAt > now) {
+            peer = saved.peer;
+            reconnectToken = meta.reconnectToken;
+            savedTokens.delete(meta.reconnectToken);
+          }
         }
       }
       if (peer === null || reconnectToken === null) {
         peer = randomBase62(16);
         reconnectToken = randomBase62(32);
-        savedTokens.set(reconnectToken, { peer, artifactId: meta.artifactId, person: meta.viewer.name, expiresAt: now + TOKEN_TTL_MS });
       }
 
       // If an older connection for the exact same peer is still hanging open, evict it first.
@@ -379,7 +458,7 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
       if (lobbyExisting) {
         for (const old of [...lobbyExisting]) {
           if (old.peer === peer) {
-            removeConn(old);
+            removeConn(old, false);
             try { old.socket.close(1000, "replaced"); } catch {}
           }
         }
@@ -400,19 +479,29 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
         rooms: new Map(),
         tokens: ROOM_LIMITS.rateBurst,
         lastRefill: now,
+        presenceTokens: ROOM_LIMITS.rateBurst,
+        presenceLastRefill: now,
+        dirtyPresence: new Set(),
+        presenceTimer: undefined,
+        welcomed: false,
         closed: false,
       };
       bySocket.set(socket, conn);
+      activeTokens.set(reconnectToken, conn);
 
       let lobby = lobbies.get(meta.artifactId);
       if (!lobby) {
         lobby = new Set();
         lobbies.set(meta.artifactId, lobby);
       }
-      for (const existing of lobby) {
-        safeSend(existing, { type: "peer_joined", room: null, peer: peerWire(conn, existing, conn.lobbyPresence) });
-      }
+      // Add conn before notifying existing peers so a throwing socket cannot orphan this Set.
       lobby.add(conn);
+      for (const existing of [...lobby]) {
+        if (existing !== conn) {
+          safeSend(existing, { type: "peer_joined", room: null, peer: peerWire(conn, existing, conn.lobbyPresence) });
+        }
+      }
+      conn.welcomed = true;
       safeSend(conn, {
         type: "welcome",
         peer: conn.peer,
@@ -472,9 +561,12 @@ export function createRoomHub(db: Database, cfg: Config): RoomHub {
       unsubPerson();
       for (const conn of [...bySocket.values()]) {
         conn.closed = true;
+        clearTimeout(conn.presenceTimer);
+        conn.presenceTimer = undefined;
         try { conn.socket.close(1001, "server stopping"); } catch {}
       }
       bySocket.clear();
+      activeTokens.clear();
       lobbies.clear();
       namedRooms.clear();
       savedTokens.clear();

@@ -273,19 +273,48 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     resolve(result);
   }
 
+  function revokeRoom(mine, message = "access to this room was withdrawn") {
+    if (mine.roomRevoked) return;
+    mine.roomRevoked = true;
+    closeRoom(mine, true);
+    if (session === mine && !mine.revoked) {
+      mine.port.postMessage({ push: "room", data: { type: "revoked", message } });
+    }
+  }
+
+  function markRoomDisconnected(mine, state) {
+    if (!state.connected) return;
+    state.connected = false;
+    if (!state.closed && session === mine && !mine.revoked && !mine.roomRevoked) {
+      mine.port.postMessage({ push: "room", data: { type: "connection", connected: false } });
+    }
+  }
+
+  function scheduleRoomRetry(mine, state) {
+    if (state.closed || session !== mine || mine.revoked || mine.roomRevoked || state.retryTimer !== null) return;
+    const delay = state.retryMs;
+    state.retryMs = Math.min(ROOM_RETRY_MAX_MS, state.retryMs * 2);
+    state.retryTimer = setTimeout(() => {
+      state.retryTimer = null;
+      openRoomSocket(mine, state);
+    }, delay);
+  }
+
   function openRoomSocket(mine, state) {
-    if (state.closed || session !== mine || mine.revoked) return;
+    if (state.closed || session !== mine || mine.revoked || mine.roomRevoked) return;
     const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
     const qs = new URLSearchParams({ v: String(mine.version) });
     if (state.reconnectToken) qs.set("token", state.reconnectToken);
     const ws = new WebSocket(`${wsProto}//${location.host}${base}/room?${qs.toString()}`);
     state.ws = ws;
+    let opened = false;
 
     ws.addEventListener("open", () => {
       if (state.ws !== ws || state.closed || session !== mine) {
         try { ws.close(1000, "stale"); } catch {}
         return;
       }
+      opened = true;
       state.retryMs = ROOM_RETRY_MIN_MS;
       state.pingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -322,11 +351,11 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
           const code = typeof msg.code === "string" ? msg.code : "upstream_error";
           const message = typeof msg.message === "string" ? msg.message : "room error";
           resolveRoomPending(state, msg.reqId, { ok: false, error: { code, message } });
-          if (code === "revoked") revoke(mine);
+          if (code === "revoked") revokeRoom(mine, message);
           return;
         }
         case "revoked":
-          revoke(mine);
+          revokeRoom(mine, typeof msg.message === "string" ? msg.message : undefined);
           return;
         case "event":
         case "peer_joined":
@@ -344,31 +373,43 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
       clearInterval(state.pingTimer);
       state.pingTimer = null;
       state.ws = null;
-      const wasConnected = state.connected;
-      state.connected = false;
       if (ev.code === 4003) {
-        revoke(mine);
+        revokeRoom(mine);
         return;
       }
+      markRoomDisconnected(mine, state);
       const err = { code: "upstream_error", message: "room connection closed" };
       for (const resolve of state.pending.values()) resolve({ ok: false, error: err });
       state.pending.clear();
-      if (state.closed || session !== mine || mine.revoked) return;
-      if (wasConnected) {
-        mine.port.postMessage({ push: "room", data: { type: "connection", connected: false } });
+      if (state.closed || session !== mine || mine.revoked || mine.roomRevoked) return;
+      if (!opened) {
+        // The upgrade never succeeded: probe runtime init so permanent 404/403/401 stops retrying.
+        api(`${base}/runtime?v=${mine.version}`).then((init) => {
+          if (state.closed || session !== mine || mine.revoked || mine.roomRevoked) return;
+          if (!Array.isArray(init?.serve) || !init.serve.includes("room")) {
+            revokeRoom(mine, "room is no longer declared on this artifact");
+          } else {
+            scheduleRoomRetry(mine, state);
+          }
+        }, (probeErr) => {
+          if (state.closed || session !== mine || mine.revoked || mine.roomRevoked) return;
+          if (probeErr instanceof ApiError && probeErr.status === 404) {
+            revoke(mine);
+          } else if (probeErr instanceof ApiError && probeErr.status === 401) {
+            revokeRoom(mine, "your sign-in session ended");
+          } else {
+            scheduleRoomRetry(mine, state);
+          }
+        });
+        return;
       }
-      const delay = state.retryMs;
-      state.retryMs = Math.min(ROOM_RETRY_MAX_MS, state.retryMs * 2);
-      state.retryTimer = setTimeout(() => {
-        state.retryTimer = null;
-        openRoomSocket(mine, state);
-      }, delay);
+      scheduleRoomRetry(mine, state);
     });
   }
 
   function roomCall(mine, method, args) {
     if (!mine.init.serve.includes("room")) return { ok: false, error: capabilityNotGranted("room") };
-    if (mine.revoked) return { ok: false, error: { code: "revoked", message: "this view's access was withdrawn" } };
+    if (mine.revoked || mine.roomRevoked) return { ok: false, error: { code: "revoked", message: "this view's access was withdrawn" } };
     if (!mine.room) {
       mine.room = {
         ws: null, connected: false, reconnectToken: null,
@@ -380,6 +421,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     const state = mine.room;
     if (method === "connect") return { ok: true, value: null };
     if (!state.connected || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      markRoomDisconnected(mine, state);
       return { ok: false, error: { code: "upstream_error", message: "room is not connected" } };
     }
     const reqId = `r${++state.reqSeq}`;
@@ -401,6 +443,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
         state.ws.send(JSON.stringify(frame));
       } catch {
         state.pending.delete(reqId);
+        markRoomDisconnected(mine, state);
         resolve({ ok: false, error: { code: "upstream_error", message: "room send failed" } });
       }
     });
@@ -559,7 +602,8 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     }
     if (session !== mine) return;
     // The stream's own revoke may never have come (a dropped connection): the page hears it now, once.
-    if (reply.error?.code === "revoked") revoke(mine);
+    // A room-only revoke stays scoped to room (republishing without room keeps db/user/storage working).
+    if (reply.error?.code === "revoked" && msg.cap !== "room") revoke(mine);
     mine.port.postMessage(reply);
   }
 
@@ -580,7 +624,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     const link = linkInFrame();
     if (link === null || !underLink(hello.href, link.src)) return;
     const channel = new MessageChannel();
-    const mine = { port: channel.port1, version: link.version, ready: false, init: null, base: link.version, publishes: Promise.resolve(), revoked: false, room: null };
+    const mine = { port: channel.port1, version: link.version, ready: false, init: null, base: link.version, publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null };
     session = mine;
     const target = event.source;
     api(`${base}/runtime?v=${link.version}`).then((init) => {

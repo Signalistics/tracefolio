@@ -234,4 +234,62 @@ describe("RoomHub", () => {
     expect(sBob2.closed).toBe(true);
     expect(sBob2.sent.at(-1)).toMatchObject({ type: "revoked", code: "revoked" });
   });
+
+  test("throwing peer socket during open or join never orphans the room set or bypasses revocation", async () => {
+    const id = await makeArtifact();
+    let throwNow = false;
+    const flaky: RoomSocket = {
+      send() {
+        if (throwNow) throw new Error("broken pipe");
+      },
+      close() {},
+    };
+    hub.open(flaky, { artifactId: id, version: 1, viewer: bob, level: "owner" });
+    throwNow = true;
+
+    // Joining peer triggers send() on the sole existing flaky peer, which throws and removes flaky.
+    const sAlice = makeSock();
+    hub.open(sAlice, { artifactId: id, version: 1, viewer: alice, level: "interact" });
+    expect(hub.peerCount(id)).toBe(1);
+    expect(sAlice.sent[0].peers).toHaveLength(1);
+
+    // Revoking alice's grant must still find and close sAlice (lobby Set was not orphaned).
+    setGrants(db, id, [], () => true);
+    expect(sAlice.closed).toBe(true);
+    expect(sAlice.sent.at(-1)).toMatchObject({ type: "revoked", code: "revoked" });
+  });
+
+  test("republishing with user capability updates peer.by live via peer_updated", async () => {
+    const id = await makeArtifact({ room: true }); // no `user` initially
+    const sBob = makeSock();
+    hub.open(sBob, { artifactId: id, version: 1, viewer: bob, level: "owner" });
+    expect(sBob.sent[0].peers[0].by).toBeNull();
+
+    await publishVersion(db, cfg, id, {
+      author: "bob",
+      baseVersion: 1,
+      page: new TextEncoder().encode("<p>with user</p>"),
+      files: [],
+      capabilities: { room: true, user: {} },
+    });
+    const updated = sBob.sent.find((m) => m.type === "peer_updated");
+    expect(updated).toBeDefined();
+    expect(typeof updated.peer.by).toBe("string");
+  });
+
+  test("rate-limited presence flushes the final presence state without permanent drift", async () => {
+    const id = await makeArtifact();
+    const sBob = makeSock();
+    const sAlice = makeSock();
+    hub.open(sBob, { artifactId: id, version: 1, viewer: bob, level: "owner" });
+    hub.open(sAlice, { artifactId: id, version: 1, viewer: alice, level: "interact" });
+
+    // Exhaust the 80-burst presence bucket and send a final position 100.
+    for (let i = 1; i <= 100; i++) {
+      hub.message(sBob, JSON.stringify({ type: "presence", reqId: `p${i}`, room: null, patch: { x: i } }));
+    }
+    await Bun.sleep(60);
+    const lastUpdate = [...sAlice.sent].reverse().find((m) => m.type === "peer_updated");
+    expect(lastUpdate?.peer?.presence).toEqual({ x: 100 });
+  });
 });

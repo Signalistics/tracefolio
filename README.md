@@ -79,10 +79,11 @@ Every call is described in [The page API](docs/page-api.md).
 | `artifact` (also `self`) | the page's own title and id, other pages' titles, and saving itself as a new version |
 | `assets` | upload, list and delete the page's own files |
 | `downloads` | offer the viewer a file to save |
+| `room` | ephemeral live presence, broadcasts and named sub-rooms between open views |
 | `permissions` | which of these the view serves |
 | `localStorage`, `sessionStorage` | the browser's storage, kept on the server per person |
 
-`comments`, `room`, `sample`, `tts`, `dictation`, `files` and `mcp` are not available on TraceFolio:
+`comments`, `sample`, `tts`, `dictation`, `files` and `mcp` are not available on TraceFolio:
 they always give `null`. The viewer itself has comments; a page cannot read or post them.
 
 ## Support
