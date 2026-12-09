@@ -107,7 +107,8 @@ settings file (see [Running as a service](#running-as-a-service)), which the ser
 | `FOLIO_LIMIT_ASSET_FILES` | `1000` | Uploaded files per artifact. |
 | `FOLIO_LIMIT_ASSET_BYTES` | `21474836480` (20 GiB) | Uploaded bytes per artifact. |
 | `FOLIO_UPDATE_URL` | `https://api.github.com/repos/Signalistics/tracefolio/releases/latest` | Where the weekly update check asks for the latest release (a GitHub-shaped "latest release" address). See [Updating](#updating). |
-| `FOLIO_ADMINS` | none | Gateway mode only: the names that are admins (they see and manage updates), comma-separated with no spaces. With built-in sign-in, admins are the accounts with the admin role. See [Updating](#updating). |
+| `FOLIO_ADMINS` | none | Gateway mode only: the names that are admins (they see and manage updates, models and webhooks), comma-separated with no spaces. With built-in sign-in, admins are the accounts with the admin role. See [Updating](#updating). |
+| `FOLIO_WEBHOOK_ALLOW_LOCAL` | `0` | Set to `1` to allow outbound webhooks to deliver to loopback and private-network addresses (such as a local webhook router). Off by default so webhooks cannot probe internal services. See [Webhooks](webhooks.md). |
 
 Settings are checked at start. A number, mode, address or secret that is not valid stops the server
 with a one-line message that names the setting (`folio: FOLIO_AUTH must be "builtin" or "gateway", got "ldap"`).

@@ -85,7 +85,7 @@ to the artifact, not to one version, and they appear in every open view as they 
   **Delete** by the person who wrote it (or whose agent or model wrote it), an Editor or the owner.
   The first comment goes only with its thread.
 - **The gallery.** A card says how many open threads its artifact has. There are no other
-  notifications.
+  notifications (admins can configure [outbound webhooks](webhooks.md) to push events to external tools).
 
 Comment text shows a few marks: `` `code` ``, `**bold**`, `_italic_`, `~~struck~~`, lines that
 start with `- ` or `1. ` as lists, lines that start with `> ` as quotes, and lines of three

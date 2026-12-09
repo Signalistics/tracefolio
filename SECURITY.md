@@ -207,6 +207,22 @@ asks a model when someone presses **Send to Model**, **Edit page** or **Ask agai
   files. There is no signature or checksum check beyond git's own: an install trusts whatever
   `origin` serves for that tag, so point `origin` at a source you trust, over HTTPS or SSH.
 
+## Outbound webhooks
+
+- **Admin-only configuration.** Only a signed-in admin person can list, create, update, rotate, test
+  or delete webhooks (`/api/webhooks`). Agent tokens cannot manage webhooks.
+- **Signing and secrets at rest.** Each webhook gets a random 32-byte `whsec_` signing secret sealed
+  with `FOLIO_MODEL_SECRET` (AES-256-GCM with the webhook ID as AAD). Only the last four characters
+  are stored in clear. Every request is signed with Standard Webhooks HMAC-SHA256 (`webhook-id`,
+  `webhook-timestamp`, `webhook-signature: v1,…`).
+- **SSRF and redirect protection.** Webhook URLs must be `http://` or `https://` with no embedded
+  credentials. By default, loopback, private IPv4/IPv6, link-local, CGNAT, unspecified and local
+  suffix hosts are refused both at save time and after DNS resolution prior to delivery. Setting
+  `FOLIO_WEBHOOK_ALLOW_LOCAL=1` opts in to local-network destinations (such as a loopback webhook
+  router). Redirects (`3xx`) are never followed automatically.
+- **Minimal payloads.** Webhook bodies carry event metadata and links rather than artifact HTML
+  blobs; consumers that need artifact contents authenticate with their own least-privilege token.
+
 ## What has been tested
 
 Most of the measures above are tested; see `tests/`, in particular `tests/e2e/shell.test.ts` (the
@@ -214,6 +230,7 @@ sandbox, WebRTC, calls out), `tests/e2e/viewer-flows.test.ts` (links out of a pa
 `tests/api.test.ts` (cross-site requests), `tests/content.test.ts` (page links and headers),
 `tests/signin.test.ts` (sign-in limits), `tests/models-*.test.ts` (key storage, redaction and who
 may use a provider), `tests/comments*.test.ts` (who may read and write comments, and the limits),
-`tests/richtext.test.ts` (comment text shown as typed) and `tests/e2e/comments.test.ts` (no comment
+`tests/richtext.test.ts` (comment text shown as typed), `tests/webhooks.test.ts` (Standard Webhooks
+signing, SSRF/DNS-rebinding refusal, retries and admin-only routes) and `tests/e2e/comments.test.ts` (no comment
 text ever reaches the page). The tests run in headless Google Chrome 157 on Linux. Other
 browsers have not been tested.

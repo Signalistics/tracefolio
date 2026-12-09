@@ -12,6 +12,7 @@ import { createRoomHub } from "./domain/room/hub";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
 import { checkIfDue, clearInstalledVersion, currentVersion } from "./domain/updates";
+import { startWebhooks, type WebhookWorker } from "./domain/webhooks/worker";
 import { appHandler } from "./http/app";
 import { roomWebSocket } from "./http/room";
 import { closeRenderer } from "./export/render";
@@ -38,6 +39,7 @@ export type RunningServer = {
   // link voids the older ones). Null otherwise. The caller shows it; this module never logs it.
   setupLink: string | null;
   thumbnails: ThumbnailMaker;
+  webhooks: WebhookWorker;
   stop: () => Promise<void>;
 };
 
@@ -140,6 +142,7 @@ export function startServer(cfg: Config): RunningServer {
   timer.unref();
 
   const thumbnails = startThumbnails(db, cfg);
+  const webhooks = startWebhooks(db, cfg);
   const rooms = createRoomHub(db, cfg);
 
   const app = Bun.serve({
@@ -168,6 +171,7 @@ export function startServer(cfg: Config): RunningServer {
     content,
     setupLink,
     thumbnails,
+    webhooks,
     // Stops taking requests at once, then ends the update check, ends every model answer still running
     // (each saved as failed, with what had arrived), and closes Chrome as the thumbnail maker stops, so a
     // render in progress ends at once (and records nothing); then the database. Safe to call twice.
@@ -178,7 +182,7 @@ export function startServer(cfg: Config): RunningServer {
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = Promise.all([checksStopped, stopAnswers(db), thumbnails.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
+        stopping = Promise.all([checksStopped, stopAnswers(db), thumbnails.stop(), webhooks.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
       }
       return stopping;
     },

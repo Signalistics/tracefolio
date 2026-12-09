@@ -38,6 +38,7 @@ export type Config = {
   cdnAllowlist: string[];
   updateUrl: string; // where the update check asks for the latest release
   gatewayAdmins: string[]; // gateway mode's admins (FOLIO_ADMINS); built-in mode reads the accounts' roles
+  webhookAllowLocal: boolean; // FOLIO_WEBHOOK_ALLOW_LOCAL=1 lets webhooks target loopback and private-network hosts
 };
 
 export type Env = Record<string, string | undefined>;
@@ -192,6 +193,15 @@ function updateUrl(env: Env): string {
   return value;
 }
 
+// FOLIO_WEBHOOK_ALLOW_LOCAL is "1", "0", or unset (false). Leaving it off keeps webhooks from
+// reaching loopback or private-network addresses by default.
+function webhookAllowLocal(env: Env): boolean {
+  const raw = text(env, "FOLIO_WEBHOOK_ALLOW_LOCAL", "");
+  if (raw === "" || raw === "0") return false;
+  if (raw === "1") return true;
+  throw new SettingError(`FOLIO_WEBHOOK_ALLOW_LOCAL must be "1" or "0", got "${raw}"`);
+}
+
 // FOLIO_ADMINS: the names that are admins behind a gateway, comma-separated, each a name exactly as the
 // gateway sends it. Nothing is trimmed or folded: an entry that is not a valid name is refused, so a
 // typo never leaves someone quietly without the role (or gives it to the wrong name).
@@ -288,5 +298,6 @@ export function loadConfig(env: Env, opts: { which?: (cmd: string) => string | n
     cdnAllowlist: [...CDN_ALLOWLIST],
     updateUrl: updateUrl(env),
     gatewayAdmins: gatewayAdmins(env),
+    webhookAllowLocal: webhookAllowLocal(env),
   };
 }

@@ -13,6 +13,7 @@ import { newId } from "./ids";
 import { baseType, inferredType, isBareType, isContentType, isTextType, mediaType } from "./mediatype";
 import { BadPathError, INDEX_FILE, safePath } from "./paths";
 import { isWholeDocument, pageTitle, wrapPage } from "./skeleton";
+import { enqueueWebhookEventInTx, notifyWebhooks } from "./webhooks";
 
 export { BadPathError };
 
@@ -455,13 +456,25 @@ export async function createArtifact(
     const id = newId();
     const now = new Date().toISOString();
     const title = resolveTitle(input.page, input.title, "Untitled");
+    let queued = 0;
     db.transaction(() => {
       db.query(
         "INSERT INTO artifacts (id, owner, title, description, icon, type, current_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
       ).run(id, input.owner, title, input.description ?? null, input.icon ?? null, input.type ?? null, now, now);
       insertVersion(db, id, 1, input.author, input.label, now, manifest, capabilities);
+      queued = enqueueWebhookEventInTx(db, cfg.publicAppOrigin, "artifact.created", {
+        artifactId: id,
+        title,
+        type: input.type ?? null,
+        owner: input.owner,
+        author: input.author,
+        version: 1,
+        label: input.label ?? null,
+        url: `${cfg.publicAppOrigin}/a/${id}`,
+      }, now);
     })();
     emitChange(id, { type: "version", n: 1, author: input.author });
+    if (queued > 0) notifyWebhooks();
     return { id, version: 1 };
   } finally {
     releaseBlobs(held);
@@ -547,6 +560,7 @@ export async function publishVersion(
   const held: string[] = [];
   try {
     const added = await storeFiles(cfg, incoming, held);
+    let queued = 0;
     const result = db.transaction((): PublishResult => {
       const { live, base } = preconditions(db, id, input, perFile);
       const manifest = nextManifest(base.manifest, remove, added);
@@ -559,12 +573,23 @@ export async function publishVersion(
       db.query(
         "UPDATE artifacts SET current_version = ?, updated_at = ?, title = ?, description = ?, icon = ? WHERE id = ?",
       ).run(n, now, title, input.description ?? live.description, input.icon ?? live.icon, id);
+      queued = enqueueWebhookEventInTx(db, cfg.publicAppOrigin, "artifact.version_created", {
+        artifactId: id,
+        title,
+        type: live.type,
+        owner: live.owner,
+        author: input.author,
+        version: n,
+        label: input.label ?? null,
+        url: `${cfg.publicAppOrigin}/a/${id}`,
+      }, now);
       if (!ifMatch) return { version: n };
       const shas = Object.fromEntries(Object.entries(added).map(([path, entry]) => [path, entry.sha]));
       const changed = perFile ? changedSince(db, id, input.baseVersion, base.manifest) : null;
       return { version: n, shas, ...(changed ? { changed } : {}) };
     }).immediate(); // the write lock is taken before the preconditions are read, so another process cannot land between them
     emitChange(id, { type: "version", n: result.version, author: input.author });
+    if (queued > 0) notifyWebhooks();
     return result;
   } finally {
     releaseBlobs(held);
@@ -577,16 +602,46 @@ function conflict(db: Database, id: string, live: number): ConflictError {
 
 // ---- trash ----
 
-export function trashArtifact(db: Database, id: string): void {
-  const result = db.query("UPDATE artifacts SET deleted_at = COALESCE(deleted_at, ?), access_epoch = access_epoch + 1 WHERE id = ?").run(new Date().toISOString(), id);
-  if (result.changes === 0) throw new NotFoundError(id);
+export type ArtifactEventContext = { publicAppOrigin: string; by: string };
+
+export function trashArtifact(db: Database, id: string, event?: ArtifactEventContext): void {
+  const now = new Date().toISOString();
+  let queued = 0;
+  db.transaction(() => {
+    const before = db.query("SELECT title, deleted_at FROM artifacts WHERE id = ?").get(id) as { title: string; deleted_at: string | null } | null;
+    if (before === null) throw new NotFoundError(id);
+    db.query("UPDATE artifacts SET deleted_at = COALESCE(deleted_at, ?), access_epoch = access_epoch + 1 WHERE id = ?").run(now, id);
+    if (event !== undefined && before.deleted_at === null) {
+      queued = enqueueWebhookEventInTx(db, event.publicAppOrigin, "artifact.trashed", {
+        artifactId: id,
+        title: before.title,
+        by: event.by,
+        url: `${event.publicAppOrigin}/a/${id}`,
+      }, now);
+    }
+  }).immediate();
   emitChange(id, { type: "access" });
+  if (queued > 0) notifyWebhooks();
 }
 
-export function restoreArtifact(db: Database, id: string): void {
-  const result = db.query("UPDATE artifacts SET deleted_at = NULL, access_epoch = access_epoch + 1 WHERE id = ?").run(id);
-  if (result.changes === 0) throw new NotFoundError(id);
+export function restoreArtifact(db: Database, id: string, event?: ArtifactEventContext): void {
+  const now = new Date().toISOString();
+  let queued = 0;
+  db.transaction(() => {
+    const before = db.query("SELECT title, deleted_at FROM artifacts WHERE id = ?").get(id) as { title: string; deleted_at: string | null } | null;
+    if (before === null) throw new NotFoundError(id);
+    db.query("UPDATE artifacts SET deleted_at = NULL, access_epoch = access_epoch + 1 WHERE id = ?").run(id);
+    if (event !== undefined && before.deleted_at !== null) {
+      queued = enqueueWebhookEventInTx(db, event.publicAppOrigin, "artifact.restored", {
+        artifactId: id,
+        title: before.title,
+        by: event.by,
+        url: `${event.publicAppOrigin}/a/${id}`,
+      }, now);
+    }
+  }).immediate();
   emitChange(id, { type: "access" });
+  if (queued > 0) notifyWebhooks();
 }
 
 // Deletes artifacts trashed more than 30 days before `now`, then every blob nothing refers to.
