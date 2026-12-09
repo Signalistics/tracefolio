@@ -152,8 +152,9 @@ async function mint() {
     mintsInFlight--;
   }
   if (ticket !== mintCount) return null;
-  // The page asks the server for its storage by the tab id in its address.
-  data.src = `${data.src}?tab=${encodeURIComponent(tabId)}`;
+  // The page asks the server for its storage by the tab id in its address, and receives the viewer's theme.
+  const theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  data.src = `${data.src}?tab=${encodeURIComponent(tabId)}&theme=${theme}`;
   view = data;
   wanted = data.version; // "current" becomes a fixed version, so a renewal never jumps to a newer one
   const serverNow = Date.parse(res.headers.get("date") ?? "") || Date.now();
@@ -250,6 +251,11 @@ async function checkAccess() {
 }
 
 document.addEventListener("visibilitychange", checkAccess);
+window.addEventListener("storage", (event) => {
+  if (event.key !== "folio-theme") return;
+  const theme = event.newValue === "light" ? "light" : "dark";
+  bridge.pushToPage("theme", { theme });
+});
 
 // ---- export (plain download links for the version on screen; the server does the work) ----
 

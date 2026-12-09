@@ -59,6 +59,7 @@
     --ok: #34d399;
     --pin: #f97316;
     --pin-text: #ffffff;
+    --frame-bg: #0c0e12;
     --header-bg: rgb(15 18 24 / 0.92);
     --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 8px 24px rgb(0 0 0 / 0.32);
     --shadow-pop: 0 14px 36px rgb(0 0 0 / 0.58);
@@ -87,6 +88,7 @@
   --ok: #34d399;
   --pin: #f97316;
   --pin-text: #ffffff;
+  --frame-bg: #0c0e12;
   --header-bg: rgb(15 18 24 / 0.92);
   --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 8px 24px rgb(0 0 0 / 0.32);
   --shadow-pop: 0 14px 36px rgb(0 0 0 / 0.58);

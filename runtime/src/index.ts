@@ -3,9 +3,11 @@
 // scripts. `window.claude.use()` and its bridge to the viewer shell come from ./use.
 import { installComments } from "./comments";
 import { installStorage } from "./storage";
+import { installTheme } from "./theme";
 import "./use";
 
 installStorage(); // before anything of the page runs: its scripts expect a working localStorage
+installTheme();
 // Comment mode's listeners go first of all, so while it is on the page's own never hear a pick.
 installComments();
 

@@ -22,6 +22,8 @@ const RUNTIME_VERSION = "0.2.99";
 const RUNTIME_ROUTE = `/_runtime/${RUNTIME_VERSION}.js`;
 const RUNTIME_ENTRY = join(import.meta.dir, "..", "..", "runtime", "src", "index.ts");
 const RUNTIME_TAG = `<script src="${RUNTIME_ROUTE}"></script>`;
+const THEME_ROUTE = "/_theme/obsidian.css";
+const ARTICLE_CSS_PATH = join(import.meta.dir, "..", "ui", "article.css");
 
 // The page runtime is TypeScript under runtime/src, bundled once per process into the one script pages load.
 // An IIFE, so its helpers never leak onto a page's global scope. A failed build is not cached: the next
@@ -114,6 +116,9 @@ export function contentHandler(db: Database, cfg: Config, opts: { anonymous?: bo
         } else if (path === RUNTIME_ROUTE) {
           route = { cache: "no-cache", cors: false };
           res = new Response(await buildRuntime(), { headers: { "Content-Type": textType("application/javascript") } });
+        } else if (path === THEME_ROUTE) {
+          route = { cache: "no-cache", cors: true };
+          res = new Response(Bun.file(ARTICLE_CSS_PATH), { headers: { "Content-Type": textType("text/css") } });
         } else {
           res = notFound();
         }
