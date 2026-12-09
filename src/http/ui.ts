@@ -42,6 +42,7 @@ export type UiPages = {
   account: () => Response;
   models: () => Response;
   people: () => Response;
+  webhooks: () => Response;
   unauthorized: () => Response;
   file: (name: string) => Promise<Response | null>;
 };
@@ -60,6 +61,7 @@ export function uiPages(cfg: Config): UiPages {
   const account = readFileSync(join(UI_DIR, "account.html"), "utf8");
   const models = readFileSync(join(UI_DIR, "models.html"), "utf8");
   const people = readFileSync(join(UI_DIR, "people.html"), "utf8");
+  const webhooks = readFileSync(join(UI_DIR, "webhooks.html"), "utf8");
   const html = (body: string, status = 200) => new Response(body, { status, headers: { ...headers, "Content-Type": HTML } });
 
   return {
@@ -70,6 +72,7 @@ export function uiPages(cfg: Config): UiPages {
     account: () => html(account),
     models: () => html(models),
     people: () => html(people),
+    webhooks: () => html(webhooks),
     unauthorized: () =>
       html("<!doctype html><meta charset=utf-8><title>Sign in</title><p>Sign in to TraceFolio to see this page.</p>", 401),
     file: async (name) => {

@@ -43,6 +43,9 @@ import {
 import { LEVELS as MODEL_LEVELS, setChoice, setDefaultChoice, type ModelChoice, type RoleName, type Slot } from "../domain/models/roles";
 import { defaultsShown, modelsView, rolesShown } from "../domain/models/view";
 import { checkNow, dismiss, installDir, setChecksEnabled, updateStatus } from "../domain/updates";
+import {
+  createWebhook, deleteWebhook, listDeliveries, listWebhooks, rotateWebhookSecret, sendTestWebhook, updateWebhook,
+} from "../domain/webhooks";
 import { isObject } from "../domain/values";
 import { issueViewToken } from "../domain/viewtoken";
 import { FORMATS, PAPERS, exportArtifact, type Format, type Paper } from "../export";
@@ -635,6 +638,49 @@ export function appHandler(
     throw notFound();
   };
 
+  // ---- webhooks: admin-only Standard Webhooks configuration and delivery log ----
+
+  const webhooks = (req: Request, url: URL, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    requirePerson(viewer);
+    if (!isAdmin(db, viewer, cfg)) {
+      throw new HttpError(403, "not_admin", "only an admin can manage webhooks");
+    }
+    const name = actingUser(viewer);
+    if (rest === "") {
+      return byMethod(req, {
+        GET: () => json(listWebhooks(db, cfg)),
+        POST: async () => {
+          const usage = 'send {"name": "...", "url": "https://...", "events": ["..."], "enabled"?: true}';
+          const { name: hookName, url: hookUrl, events, enabled } = await readFields(req, ["name", "url", "events", "enabled"], usage);
+          return json(createWebhook(db, cfg, { name: hookName, url: hookUrl, events, enabled }, name), 201);
+        },
+      });
+    }
+    const [, id, action] = /^\/([^/]+)(?:\/([a-z]+))?$/.exec(rest) ?? [];
+    if (id === undefined) throw notFound();
+    if (action === undefined) {
+      return byMethod(req, {
+        PATCH: async () => {
+          const usage = 'send any of {"name", "url", "events", "enabled"}';
+          const fields = await readFields(req, ["name", "url", "events", "enabled"], usage);
+          return json({ webhook: updateWebhook(db, cfg, id, fields) });
+        },
+        DELETE: () => {
+          deleteWebhook(db, id);
+          return json({ deleted: true });
+        },
+      });
+    }
+    if (action === "rotate") return byMethod(req, { POST: () => json(rotateWebhookSecret(db, cfg, id)) });
+    if (action === "test") return byMethod(req, { POST: () => json({ delivery: sendTestWebhook(db, cfg, id, name) }, 202) });
+    if (action === "deliveries") {
+      return byMethod(req, {
+        GET: () => json({ deliveries: listDeliveries(db, id, integerParam(url.searchParams.get("limit"), "limit") ?? 50) }),
+      });
+    }
+    throw notFound();
+  };
+
   // ---- comments: an artifact's threads (`ref` is a thread's id or number), and those waiting for an agent ----
 
   // The domain finds the viewer's level on every call and answers not_found below comment, so no
@@ -653,7 +699,7 @@ export function appHandler(
           const { text, anchor, version, then } = await readFields(req, ["text", "anchor", "version", "then"], usage);
           const thread = then === "model" || then === "edit"
             ? sendToModel(db, cfg, viewer, id, { text, anchor, version, mode: then === "edit" ? "edit" : "answer" }, modelHooks)
-            : startThread(db, viewer, id, { text, anchor, version, then });
+            : startThread(db, viewer, id, { text, anchor, version, then }, cfg.publicAppOrigin);
           return json({ thread }, 201);
         },
       });
@@ -676,7 +722,7 @@ export function appHandler(
         GET: () => json({ thread: readThread(db, viewer, id, ref) }),
         PATCH: async () => {
           const { resolved, waiting } = await readFields(req, ["resolved", "waiting"], 'send {"resolved"?: true | false, "waiting"?: true | false}');
-          return json({ thread: changeThread(db, viewer, id, ref, { resolved, waiting }) });
+          return json({ thread: changeThread(db, viewer, id, ref, { resolved, waiting }, cfg.publicAppOrigin) });
         },
         DELETE: () => {
           removeThread(db, viewer, id, ref);
@@ -693,7 +739,7 @@ export function appHandler(
           if (!toModel && version !== undefined) throw badRequest(`version goes only with "then": "model" or "edit"; ${usage}`);
           const thread = toModel
             ? sendToModel(db, cfg, viewer, id, { thread: ref, text, version, mode: then === "edit" ? "edit" : "answer" }, modelHooks)
-            : reply(db, viewer, id, ref, { text, then });
+            : reply(db, viewer, id, ref, { text, then }, cfg.publicAppOrigin);
           return json({ thread }, 201);
         },
       });
@@ -790,7 +836,7 @@ export function appHandler(
       // Someone who can see it is told why; anyone else must not learn it exists.
       requireLevel(db, viewer, id, "owner");
     }
-    restoreArtifact(db, id);
+    restoreArtifact(db, id, { publicAppOrigin: cfg.publicAppOrigin, by: actor(viewer) });
     return json({ restored: true });
   };
 
@@ -1018,6 +1064,7 @@ export function appHandler(
       : path === "/account" ? ui.account
       : path === "/models" ? ui.models
       : path === "/people" ? ui.people
+      : path === "/webhooks" ? ui.webhooks
       : null;
     if (page) {
       return byMethod(req, {
@@ -1054,6 +1101,7 @@ export function appHandler(
     if (path === "/api/people" || path.startsWith("/api/people/")) return people(req, path.slice("/api/people".length), viewer);
     if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, server, path.slice("/api/updates".length), viewer);
     if (path === "/api/models" || path.startsWith("/api/models/")) return models(req, path.slice("/api/models".length), viewer);
+    if (path === "/api/webhooks" || path.startsWith("/api/webhooks/")) return webhooks(req, url, path.slice("/api/webhooks".length), viewer);
     if (path === "/api/comments/waiting") return byMethod(req, { GET: () => waiting(viewer) });
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
@@ -1069,7 +1117,7 @@ export function appHandler(
         GET: () => show(url, id, viewer),
         DELETE: () => {
           requireLevel(db, viewer, id, "owner");
-          trashArtifact(db, id);
+          trashArtifact(db, id, { publicAppOrigin: cfg.publicAppOrigin, by: actor(viewer) });
           return json({ trashed: true });
         },
       });

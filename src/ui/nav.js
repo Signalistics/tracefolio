@@ -28,6 +28,7 @@ export function mountNav({ onAccount = null, onAccountError = null, onSignOutErr
   const adminSep = document.getElementById("folio-nav-admin-sep");
   const systemLink = document.getElementById("folio-nav-system");
   const modelsLink = document.getElementById("folio-nav-models");
+  const webhooksLink = document.getElementById("folio-nav-webhooks");
   const peopleLink = document.getElementById("folio-nav-people");
   const signout = document.getElementById("folio-signout");
   const signoutSep = document.getElementById("folio-nav-signout-sep");
@@ -50,6 +51,7 @@ export function mountNav({ onAccount = null, onAccountError = null, onSignOutErr
     if (adminSep) adminSep.hidden = !showAdmin;
     if (systemLink) systemLink.hidden = !me.isAdmin;
     if (modelsLink) modelsLink.hidden = !me.isAdmin;
+    if (webhooksLink) webhooksLink.hidden = !me.isAdmin;
     if (peopleLink) peopleLink.hidden = !me.canManagePeople;
     const builtin = me.mode === "builtin";
     if (signout) signout.hidden = !builtin;

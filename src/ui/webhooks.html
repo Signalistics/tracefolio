@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webhooks · TraceFolio</title>
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script type="module" src="/ui/webhooks.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+          <path d="M2.5 3.5h11M8 3.5v9M11.5 8.5h-3.5"/>
+        </svg>
+      </span>
+      <span class="wordmark">TraceFolio</span>
+    </a>
+    <div class="topbar-right">
+      <details id="folio-settings-menu" class="menu settings-menu">
+        <summary id="folio-settings-toggle" class="button plain icon-only" title="Settings" aria-label="Settings">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </summary>
+        <nav class="menu-list" aria-label="Settings">
+          <a id="folio-nav-account" href="/account">Account</a>
+          <a id="folio-nav-theme" href="/account#theme">Theme</a>
+          <div id="folio-nav-admin-sep" class="menu-sep" hidden></div>
+          <a id="folio-nav-system" href="/account#system" hidden>System</a>
+          <a id="folio-nav-models" href="/models" hidden>Models</a>
+          <a id="folio-nav-webhooks" href="/webhooks" aria-current="page" hidden>Webhooks</a>
+          <a id="folio-nav-people" href="/people" hidden>People</a>
+          <div id="folio-nav-signout-sep" class="menu-sep" hidden></div>
+          <button id="folio-signout" class="menu-item danger" type="button" hidden>Sign out</button>
+        </nav>
+      </details>
+    </div>
+  </div>
+</header>
+<main class="panes">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Settings</h1>
+      <p class="page-sub">Send signed Standard Webhooks when artifacts are published or comments change.</p>
+    </div>
+  </div>
+  <nav class="settings-nav" aria-label="Settings sections">
+    <a class="settings-tab" href="/account">Account</a>
+    <a class="settings-tab" href="/account#theme">Theme</a>
+    <span class="settings-nav-sep" data-settings-admin hidden aria-hidden="true"></span>
+    <a class="settings-tab" href="/account#system" data-settings-admin hidden>System</a>
+    <a class="settings-tab" href="/models" data-settings-admin hidden>Models</a>
+    <a class="settings-tab" href="/webhooks" aria-current="page" data-settings-admin hidden>Webhooks</a>
+    <a class="settings-tab" href="/people" data-settings-people hidden>People</a>
+  </nav>
+  <p id="folio-webhooks-status" class="muted" role="status">Loading…</p>
+
+  <div id="folio-webhook-secret" class="pane handout" role="status" hidden>
+    <p id="folio-webhook-secret-note"></p>
+    <div class="handout-row">
+      <input id="folio-webhook-secret-value" class="field" readonly aria-label="Webhook signing secret">
+      <button id="folio-webhook-secret-copy" class="button small primary" type="button">Copy</button>
+      <button id="folio-webhook-secret-hide" class="button small plain" type="button">Dismiss</button>
+    </div>
+  </div>
+
+  <section id="folio-webhooks-section" class="pane" aria-labelledby="folio-webhooks-heading" hidden>
+    <div class="pane-head">
+      <div class="pane-head-text">
+        <h2 id="folio-webhooks-heading" class="pane-title">Outbound webhooks</h2>
+        <p id="folio-webhooks-policy" class="pane-sub">Every request is signed with HMAC-SHA256 (<code>webhook-signature: v1,…</code>).</p>
+      </div>
+      <button id="folio-webhook-toggle" class="button small primary" type="button">+ Add webhook</button>
+    </div>
+    <ul id="folio-webhooks-list" class="rows"></ul>
+    <p id="folio-webhook-note" class="pane-note muted" role="status" hidden></p>
+    <div id="folio-webhook-drawer" class="pane-drawer" hidden>
+      <form id="folio-webhook-form" class="stack model-form" method="post" action="/api/webhooks">
+        <h3 id="folio-webhook-form-title" class="form-title">Add webhook</h3>
+        <label class="signin-label" for="folio-webhook-name">Name</label>
+        <input id="folio-webhook-name" class="field" placeholder="e.g. event-router, notifications" autocomplete="off" spellcheck="false" required>
+        <label class="signin-label" for="folio-webhook-url">Destination URL</label>
+        <input id="folio-webhook-url" class="field" type="url" placeholder="https://hooks.example.com/tracefolio" autocomplete="off" spellcheck="false" required>
+        <fieldset class="webhook-events-group">
+          <legend class="signin-label">Events</legend>
+          <div id="folio-webhook-events" class="webhook-events-grid"></div>
+        </fieldset>
+        <label class="checkbox-row">
+          <input id="folio-webhook-enabled" type="checkbox" checked>
+          <span>Enabled</span>
+        </label>
+        <p id="folio-webhook-error" class="error" role="alert" hidden></p>
+        <div class="inline-form">
+          <button class="button small primary" type="submit">Save</button>
+          <button id="folio-webhook-cancel" class="button small plain" type="button">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <section id="folio-deliveries-section" class="pane" aria-labelledby="folio-deliveries-heading" hidden>
+    <div class="pane-head">
+      <div class="pane-head-text">
+        <h2 id="folio-deliveries-heading" class="pane-title">Recent deliveries</h2>
+        <p id="folio-deliveries-sub" class="pane-sub"></p>
+      </div>
+      <div class="inline-form">
+        <button id="folio-deliveries-refresh" class="button small plain" type="button">Refresh</button>
+        <button id="folio-deliveries-close" class="button small plain" type="button">Close</button>
+      </div>
+    </div>
+    <ul id="folio-deliveries-list" class="rows"></ul>
+  </section>
+</main>
+</body>
+</html>

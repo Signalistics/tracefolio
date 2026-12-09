@@ -11,6 +11,7 @@ import { emitChange } from "../changes";
 import { actor, type Viewer } from "../identity";
 import { newId } from "../ids";
 import { getPerson } from "../people";
+import { enqueueWebhookEventInTx, notifyWebhooks } from "../webhooks";
 import { bytes, checkedAnchor, holdsControl, invalid, type Anchor } from "./anchor";
 import { CommentError } from "./errors";
 import {
@@ -307,23 +308,79 @@ export function addReply(db: Database, ctx: Ctx, artifactId: string, ref: string
   return t;
 }
 
+// Builds the comment webhook payload for a newly added comment inside the current transaction.
+export function enqueueCommentCreatedInTx(
+  db: Database,
+  publicAppOrigin: string | undefined,
+  artifactId: string,
+  thread: ThreadRow,
+  comment: CommentRow,
+  waiting: boolean,
+  emitWaiting: boolean,
+  now: string,
+): number {
+  if (publicAppOrigin === undefined) return 0;
+  const art = getArtifact(db, artifactId);
+  const data: Record<string, unknown> = {
+    artifactId,
+    artifactTitle: art?.title ?? "",
+    threadId: thread.id,
+    threadNumber: thread.n,
+    commentId: comment.id,
+    version: thread.version,
+    author: authorOf(db, comment),
+    text: comment.text,
+    waiting,
+    anchor: storedAnchor(thread),
+    url: `${publicAppOrigin}/a/${artifactId}#comment-${thread.n}`,
+  };
+  let queued = enqueueWebhookEventInTx(db, publicAppOrigin, "comment.created", data, now);
+  if (emitWaiting) queued += enqueueWebhookEventInTx(db, publicAppOrigin, "comment.waiting", data, now);
+  return queued;
+}
+
 export function startThread(
   db: Database, viewer: Viewer, artifactId: string, input: { text: unknown; anchor?: unknown; version: unknown; then?: unknown },
+  publicAppOrigin?: string,
 ): ThreadView {
   const ctx = contextFor(db, viewer, artifactId, "comments.write");
   const t = checkedNewThread(db, artifactId, input);
   const waiting = leavesForAgent(input.then);
-  const id = db.transaction(() => addThread(db, ctx, artifactId, t, waiting, nowIso())).immediate();
+  let queued = 0;
+  const id = db.transaction(() => {
+    const now = nowIso();
+    const tid = addThread(db, ctx, artifactId, t, waiting, now);
+    const thread = threadById(db, artifactId, tid)!;
+    const comment = threadComments(db, tid)[0]!;
+    queued = enqueueCommentCreatedInTx(db, publicAppOrigin, artifactId, thread, comment, waiting, waiting, now);
+    return tid;
+  }).immediate();
   announce(artifactId, id);
+  if (queued > 0) notifyWebhooks();
   return fullView(db, ctx, threadById(db, artifactId, id)!);
 }
 
-export function reply(db: Database, viewer: Viewer, artifactId: string, ref: string, input: { text: unknown; then?: unknown }): ThreadView {
+export function reply(
+  db: Database, viewer: Viewer, artifactId: string, ref: string, input: { text: unknown; then?: unknown },
+  publicAppOrigin?: string,
+): ThreadView {
   const ctx = contextFor(db, viewer, artifactId, "comments.write");
   const text = checkedText(input.text);
   const forAgent = leavesForAgent(input.then);
-  const row = db.transaction(() => addReply(db, ctx, artifactId, ref, text, forAgent, nowIso())).immediate();
+  let queued = 0;
+  const row = db.transaction(() => {
+    const now = nowIso();
+    const before = addReply(db, ctx, artifactId, ref, text, forAgent, now);
+    const after = threadById(db, artifactId, before.id)!;
+    const comments = threadComments(db, before.id);
+    const latest = comments[comments.length - 1]!;
+    const nowWaiting = after.waiting === 1;
+    const emitWaiting = forAgent || (before.waiting === 0 && nowWaiting);
+    queued = enqueueCommentCreatedInTx(db, publicAppOrigin, artifactId, after, latest, nowWaiting, emitWaiting, now);
+    return before;
+  }).immediate();
   announce(artifactId, row.id);
+  if (queued > 0) notifyWebhooks();
   return fullView(db, ctx, threadById(db, artifactId, row.id)!);
 }
 
@@ -332,14 +389,18 @@ export function reply(db: Database, viewer: Viewer, artifactId: string, ref: str
 // thread that is (or is being) resolved to wait is refused, so the request never silently does nothing.
 export function changeThread(
   db: Database, viewer: Viewer, artifactId: string, ref: string, change: { resolved?: unknown; waiting?: unknown },
+  publicAppOrigin?: string,
 ): ThreadView {
   const ctx = contextFor(db, viewer, artifactId, "comments.write");
   const resolved = optionalFlag(change.resolved, "resolved");
   const waiting = optionalFlag(change.waiting, "waiting");
   if (resolved === undefined && waiting === undefined) invalid("say what to change: resolved, waiting or both");
   const now = nowIso();
+  let queued = 0;
   const row = db.transaction(() => {
     const t = foundThread(db, artifactId, ref);
+    const wasResolved = t.resolved_at !== null;
+    const wasWaiting = t.waiting === 1;
     const next: ThreadState = { ...stateOf(t), updatedAt: now };
     if (waiting !== undefined) next.waiting = waiting;
     if (resolved !== undefined) {
@@ -351,9 +412,39 @@ export function changeThread(
       next.waiting = false;
     }
     saveThreadState(db, t.id, next);
+    if (publicAppOrigin !== undefined) {
+      const art = getArtifact(db, artifactId);
+      const base = {
+        artifactId,
+        artifactTitle: art?.title ?? "",
+        threadId: t.id,
+        threadNumber: t.n,
+        by: actor(viewer),
+        url: `${publicAppOrigin}/a/${artifactId}#comment-${t.n}`,
+      };
+      if (!wasResolved && next.resolvedAt !== null) {
+        queued += enqueueWebhookEventInTx(db, publicAppOrigin, "comment.resolved", base, now);
+      } else if (wasResolved && next.resolvedAt === null) {
+        queued += enqueueWebhookEventInTx(db, publicAppOrigin, "comment.reopened", base, now);
+      }
+      if (!wasWaiting && next.waiting) {
+        const comments = threadComments(db, t.id);
+        const latest = comments[comments.length - 1];
+        queued += enqueueWebhookEventInTx(db, publicAppOrigin, "comment.waiting", {
+          ...base,
+          commentId: latest?.id ?? null,
+          version: t.version,
+          author: latest ? authorOf(db, latest) : null,
+          text: latest?.text ?? "",
+          waiting: true,
+          anchor: storedAnchor(t),
+        }, now);
+      }
+    }
     return t;
   }).immediate();
   announce(artifactId, row.id);
+  if (queued > 0) notifyWebhooks();
   return fullView(db, ctx, threadById(db, artifactId, row.id)!);
 }
 

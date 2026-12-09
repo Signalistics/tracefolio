@@ -77,6 +77,18 @@ const MIGRATIONS: string[] = [
   ALTER TABLE comments ADD COLUMN edit_from_version INTEGER;
   ALTER TABLE comments ADD COLUMN edit_to_version INTEGER;
   ALTER TABLE comments ADD COLUMN reverted_to_version INTEGER;`,
+  // 15: outbound Standard Webhooks and their durable delivery outbox. Signing secrets are sealed with modelSecret (secret_enc); only the last four characters (secret_hint) are clear.
+  `CREATE TABLE webhooks (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, url TEXT NOT NULL,
+    events TEXT NOT NULL, secret_enc TEXT NOT NULL, secret_hint TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE webhook_deliveries (id TEXT PRIMARY KEY, webhook_id TEXT NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
+    event_id TEXT NOT NULL, event_type TEXT NOT NULL, payload TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','delivered','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL,
+    last_status INTEGER, last_error TEXT, last_latency_ms INTEGER,
+    created_at TEXT NOT NULL, delivered_at TEXT);
+  CREATE INDEX webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
+  CREATE INDEX webhook_deliveries_hook ON webhook_deliveries (webhook_id, created_at DESC);`,
 ];
 
 const BUSY_MS = 5000;

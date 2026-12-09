@@ -2118,6 +2118,60 @@ a.wordmark {
   font-size: 12.5px;
 }
 
+/* ---- webhooks page ---- */
+
+.webhook-row,
+.webhook-delivery-row {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.webhook-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 20rem;
+}
+
+.webhook-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.webhook-events-group {
+  border: 0;
+  padding: 0;
+  margin: 4px 0 0;
+}
+
+.webhook-events-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 6px 12px;
+  margin-top: 6px;
+}
+
+.checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.small {
+  font-size: 12.5px;
+}
+
 @media (max-width: 600px) {
   :root {
     --gutter: 12px;

@@ -25,12 +25,13 @@ import { formatChoice, resolve, type ModelChoice } from "../models/roles";
 import { blobPath } from "../../store/blobs";
 import { isPageType } from "../mediatype";
 import { INDEX_FILE } from "../paths";
+import { notifyWebhooks } from "../webhooks";
 import { bytes, firstChars, invalid, stripControls, type Anchor } from "./anchor";
 import { applyEdits, createEditStreamFilter } from "./edits";
 import { CommentError } from "./errors";
 import {
   NO_SUCH_COMMENT, addReply, addThread, announce, askableAgain, authorOf, checkedNewThread, checkedText, checkedVersion, contextFor,
-  displayName, foundThread, fullView, mayAskAgain, mayStop, nowIso, storedAnchor, type ThreadView,
+  displayName, enqueueCommentCreatedInTx, foundThread, fullView, mayAskAgain, mayStop, nowIso, storedAnchor, type ThreadView,
 } from "./index";
 import { answerMessages, EDIT_PAGE_BYTES, EDIT_PAGE_CHARS, editMessages, PAGE_BYTES, repairEditMessage } from "./prompt";
 import {
@@ -519,6 +520,7 @@ export function sendToModel(
   const anchor = fresh !== null ? fresh.anchor : storedAnchor(foundThread(db, artifactId, input.thread!));
   const editTarget = mode === "edit" ? prepareEditTarget(db, cfg, artifactId, version, anchor) : null;
   const commentId = newId();
+  let queued = 0;
   const { threadId, choice, author } = db.transaction(() => {
     if (mode === "edit") {
       const live = getArtifact(db, artifactId);
@@ -529,6 +531,10 @@ export function sendToModel(
     }
     const now = nowIso();
     const id = fresh !== null ? addThread(db, ctx, artifactId, fresh, false, now) : addReply(db, ctx, artifactId, input.thread!, text, false, now, 2).id;
+    const thread = threadById(db, artifactId, id)!;
+    const comments = threadComments(db, id);
+    const personComment = comments[comments.length - 1]!;
+    queued = enqueueCommentCreatedInTx(db, cfg.publicAppOrigin, artifactId, thread, personComment, thread.waiting === 1, false, now);
     const model = answerModel(db, artifactId, viewer.name, id, mode);
     insertAnswer(db, {
       id: commentId, thread_id: id, author: model.author, acting_for: viewer.name, created_at: now,
@@ -537,6 +543,7 @@ export function sendToModel(
     return { threadId: id, choice: model.choice, author: model.author };
   }).immediate();
   announce(artifactId, threadId);
+  if (queued > 0) notifyWebhooks();
   startJob(db, cfg, viewer, artifactId, threadId, commentId, version, choice, author, mode, editTarget, resolveHooks(fetchOrHooks));
   return fullView(db, ctx, threadById(db, artifactId, threadId)!);
 }

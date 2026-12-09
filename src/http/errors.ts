@@ -12,6 +12,7 @@ import { CommentError, type CommentErrorCode } from "../domain/comments/errors";
 import { ModelError, type ModelErrorCode } from "../domain/models/errors";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
 import { UpdateError } from "../domain/updates";
+import { WebhookError, type WebhookErrorCode } from "../domain/webhooks/errors";
 import { BadBundleError } from "../export/bundle";
 import { ExportBusyError } from "../export/queue";
 import { NoBrowserError, RenderFailedError } from "../export/render";
@@ -59,6 +60,10 @@ const COMMENT_STATUS: Record<CommentErrorCode, number> = {
   not_found: 404, forbidden: 403, needs_person: 403, invalid: 400, limit: 409, busy: 409, conflict: 409,
 };
 
+const WEBHOOK_STATUS: Record<WebhookErrorCode, number> = {
+  bad_request: 400, not_found: 404, conflict: 409, limit: 409, secret_unreadable: 409,
+};
+
 export function toResponse(e: unknown): Response {
   if (e instanceof HttpError) return errorResponse(e.status, e.code, e.message, e.headers);
   if (e instanceof CallError) return errorResponse(400, e.code, e.message, {}, e.extra); // the page reads the code, not the status
@@ -71,6 +76,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof AccountError) return errorResponse(ACCOUNT_STATUS[e.code] ?? 400, e.code, e.message);
   if (e instanceof ModelError) return errorResponse(MODEL_STATUS[e.code], e.code, e.message);
   if (e instanceof CommentError) return errorResponse(COMMENT_STATUS[e.code], e.code, e.code === "not_found" ? NOT_FOUND_MESSAGE : e.message);
+  if (e instanceof WebhookError) return errorResponse(WEBHOOK_STATUS[e.code], e.code, e.message);
   if (e instanceof DuplicateTokenError) return errorResponse(409, e.code, e.message);
   if (e instanceof UpdateError) return errorResponse(e.code === "update_running" ? 409 : 400, e.code, e.message);
   if (e instanceof InvalidNameError) return errorResponse(400, e.code, e.message);
