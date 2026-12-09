@@ -415,7 +415,33 @@ describe("gateway mode", () => {
     expect((await gw("DELETE", "/api/account/tokens/gw-cli")).status).toBe(204);
     const page = await gw("GET", "/account");
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain("<title>Account · TraceFolio</title>");
+    const html = await page.text();
+    expect(html).toContain("<title>Account · TraceFolio</title>");
+    expect(html).toContain('id="folio-settings-close"');
+    expect(html).toContain('href="/"');
+  });
+
+  test("all settings pages include the upper-right close X button back to the content index", async () => {
+    const asAdmin = await start({ FOLIO_AUTH: "builtin" });
+    try {
+      const base = `http://127.0.0.1:${asAdmin.srv.app.port}`;
+      createAccount(asAdmin.srv.db, { name: "alice", role: "admin" });
+      await setPassword(asAdmin.srv.db, "alice", PASSWORD);
+      const login = await fetch(`${base}/api/signin`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "alice", password: PASSWORD }),
+      });
+      const cookie = { Cookie: cookiePair(login) };
+      for (const path of ["/account", "/models", "/people"]) {
+        const res = await fetch(`${base}${path}`, { headers: cookie });
+        expect(res.status).toBe(200);
+        const body = await res.text();
+        expect(body).toContain('id="folio-settings-close"');
+        expect(body).toContain('href="/"');
+        expect(body).toContain('aria-label="Close settings"');
+      }
+    } finally {
+      await stop(asAdmin);
+    }
   });
 });
 

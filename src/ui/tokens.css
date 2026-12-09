@@ -1823,9 +1823,28 @@ a.wordmark {
 .page-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px 16px;
+  gap: 12px 16px;
+}
+
+.page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 2px 0 8px;
+  flex-shrink: 0;
+}
+
+.settings-close {
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+.settings-close:hover:not(:disabled) {
+  color: var(--text);
 }
 
 .page-title {
