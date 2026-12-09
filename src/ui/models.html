@@ -28,6 +28,8 @@
         <nav class="menu-list" aria-label="Settings">
           <a id="folio-nav-account" href="/account">Account</a>
           <a id="folio-nav-theme" href="/account#theme">Theme</a>
+          <div id="folio-nav-admin-sep" class="menu-sep" hidden></div>
+          <a id="folio-nav-system" href="/account#system" hidden>System</a>
           <a id="folio-nav-models" href="/models" aria-current="page" hidden>Models</a>
           <a id="folio-nav-people" href="/people" hidden>People</a>
           <div id="folio-nav-signout-sep" class="menu-sep" hidden></div>
@@ -47,6 +49,8 @@
   <nav class="settings-nav" aria-label="Settings sections">
     <a class="settings-tab" href="/account">Account</a>
     <a class="settings-tab" href="/account#theme">Theme</a>
+    <span class="settings-nav-sep" data-settings-admin hidden aria-hidden="true"></span>
+    <a class="settings-tab" href="/account#system" data-settings-admin hidden>System</a>
     <a class="settings-tab" href="/models" aria-current="page" data-settings-admin hidden>Models</a>
     <a class="settings-tab" href="/people" data-settings-people hidden>People</a>
   </nav>

@@ -1594,6 +1594,14 @@ a.wordmark {
   border-bottom: 1px solid var(--border);
 }
 
+.settings-nav-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--border);
+  flex: none;
+}
+
 .settings-stack {
   display: flex;
   flex-direction: column;

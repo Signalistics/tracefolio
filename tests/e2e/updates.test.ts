@@ -132,6 +132,10 @@ describe("the account page's Updates section", () => {
   test("shows the versions, the last check, the notes as text; Check now and the weekly switch work", async () => {
     const page = await signedInAt("alice", "/account");
     try {
+      await page.waitForSelector("#folio-tab-system:not([hidden])", { timeout: WAIT_MS });
+      expect(await isHidden(page, "#folio-system-panes")).toBe(true);
+      await page.click("#folio-tab-system");
+      await visible(page, "#folio-system-panes");
       await visible(page, "#folio-updates");
       const latest = updateStatus(r.srv.db, null).latest!.version;
       expect(await textOf(page, "#folio-updates-current")).toBe(CURRENT);
@@ -181,7 +185,8 @@ describe("the account page's Updates section", () => {
       void req.continue();
     });
     try {
-      await page.reload();
+      await page.goto(`${r.app}/account#system`);
+      await visible(page, "#folio-system-panes");
       await visible(page, "#folio-updates-apply");
       expect(await textOf(page, "#folio-updates-apply")).toContain(latest);
       await page.click("#folio-updates-apply");
@@ -225,6 +230,8 @@ describe("the account page's Updates section", () => {
     recordUpdate(r.srv.db, { from: CURRENT, to: latest, at: new Date(), error: null });
     const page = await signedInAt("alice", "/account");
     try {
+      await page.waitForSelector("#folio-tab-system:not([hidden])", { timeout: WAIT_MS });
+      await page.click("#folio-tab-system");
       await visible(page, "#folio-updates");
       expect(await textOf(page, "#folio-updates-state")).toBe(`TraceFolio ${latest} is installed. Restart TraceFolio to finish.`);
       expect(await isHidden(page, "#folio-updates-apply")).toBe(true);
@@ -243,6 +250,8 @@ describe("the account page's Updates section", () => {
     recordUpdate(r.srv.db, { from: installed, to: LATEST_YET, at: new Date(), error: "bun install --frozen-lockfile failed" });
     const page = await signedInAt("alice", "/account");
     try {
+      await page.waitForSelector("#folio-tab-system:not([hidden])", { timeout: WAIT_MS });
+      await page.click("#folio-tab-system");
       await visible(page, "#folio-updates");
       expect(await textOf(page, "#folio-updates-state")).toBe(
         `TraceFolio ${installed} is installed. Restart TraceFolio to finish. ` +
@@ -263,6 +272,8 @@ describe("the account page's Updates section", () => {
     recordUpdate(r.srv.db, { from: "0.0.1", to: CURRENT, at: new Date(), error: "bun install --frozen-lockfile failed" });
     const page = await signedInAt("alice", "/account");
     try {
+      await page.waitForSelector("#folio-tab-system:not([hidden])", { timeout: WAIT_MS });
+      await page.click("#folio-tab-system");
       await visible(page, "#folio-updates");
       expect(await textOf(page, "#folio-updates-state")).toBe("Up to date.");
       expect(await isHidden(page, "#folio-updates-apply")).toBe(true);

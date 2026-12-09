@@ -24,41 +24,52 @@ const tokenNew = document.getElementById("folio-token-new");
 const tokenValue = document.getElementById("folio-token-value");
 const accountPanes = document.getElementById("folio-account-panes");
 const themeSection = document.getElementById("folio-theme-section");
+const systemPanes = document.getElementById("folio-system-panes");
 const tabAccount = document.getElementById("folio-tab-account");
 const tabTheme = document.getElementById("folio-tab-theme");
+const tabSystem = document.getElementById("folio-tab-system");
 const navAccount = document.getElementById("folio-nav-account");
 const navTheme = document.getElementById("folio-nav-theme");
+const navSystem = document.getElementById("folio-nav-system");
+
+let viewerIsAdmin = null; // null until /api/account answers
+
+function markCurrent(el, on) {
+  if (!el) return;
+  if (on) el.setAttribute("aria-current", "page");
+  else el.removeAttribute("aria-current");
+}
 
 function syncSettingsSection() {
-  const isTheme = location.hash === "#theme";
-  themeSection.hidden = !isTheme;
-  accountPanes.hidden = isTheme;
-  if (!isTheme) tabAccount?.setAttribute("aria-current", "page");
-  else tabAccount?.removeAttribute("aria-current");
-  if (isTheme) tabTheme?.setAttribute("aria-current", "page");
-  else tabTheme?.removeAttribute("aria-current");
-  if (!isTheme) navAccount?.setAttribute("aria-current", "page");
-  else navAccount?.removeAttribute("aria-current");
-  if (isTheme) navTheme?.setAttribute("aria-current", "page");
-  else navTheme?.removeAttribute("aria-current");
+  const hash = location.hash;
+  const wantsSystem = hash === "#system" || hash === "#folio-updates";
+  const section = hash === "#theme"
+    ? "theme"
+    : wantsSystem && viewerIsAdmin !== false
+      ? "system"
+      : "account";
+  accountPanes.hidden = section !== "account";
+  themeSection.hidden = section !== "theme";
+  systemPanes.hidden = section !== "system";
+  markCurrent(tabAccount, section === "account");
+  markCurrent(tabTheme, section === "theme");
+  markCurrent(tabSystem, section === "system");
+  markCurrent(navAccount, section === "account");
+  markCurrent(navTheme, section === "theme");
+  markCurrent(navSystem, section === "system");
 }
 
 syncSettingsSection();
 window.addEventListener("hashchange", syncSettingsSection);
-tabAccount?.addEventListener("click", (event) => {
-  if (location.pathname === "/account" && location.hash === "#theme") {
-    event.preventDefault();
-    history.replaceState(null, "", "/account");
-    syncSettingsSection();
-  }
-});
-navAccount?.addEventListener("click", (event) => {
-  if (location.pathname === "/account" && location.hash === "#theme") {
-    event.preventDefault();
-    history.replaceState(null, "", "/account");
-    syncSettingsSection();
-  }
-});
+for (const link of [tabAccount, navAccount]) {
+  link?.addEventListener("click", (event) => {
+    if (location.pathname === "/account" && location.hash !== "") {
+      event.preventDefault();
+      history.replaceState(null, "", "/account");
+      syncSettingsSection();
+    }
+  });
+}
 
 wireCopy(document.getElementById("folio-token-copy"), tokenValue);
 
@@ -326,6 +337,8 @@ whenSignedOut(() => {
 mountNav({
   onAccount: async (me) => {
     try {
+      viewerIsAdmin = me.isAdmin;
+      syncSettingsSection();
       document.getElementById("folio-account-name").textContent = me.name;
       document.getElementById("folio-account-display").textContent = me.displayName;
       document.getElementById("folio-account-email").textContent = me.email ?? "—";

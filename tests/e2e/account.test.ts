@@ -76,12 +76,13 @@ describe("people page", () => {
     }
   });
 
-  test("the Settings gear shows an admin Account, Theme, Models, People and Sign out; a member has no Models or People", async () => {
+  test("the Settings gear shows an admin Account, Theme, System, Models, People and Sign out; a member has no System, Models or People", async () => {
     const page = await signedInAt("alice", "/");
     try {
       await visible(page, "#folio-nav-people");
       expect(await isHidden(page, "#folio-nav-account")).toBe(false);
       expect(await isHidden(page, "#folio-nav-theme")).toBe(false);
+      expect(await isHidden(page, "#folio-nav-system")).toBe(false);
       expect(await isHidden(page, "#folio-nav-models")).toBe(false);
       expect(await isHidden(page, "#folio-signout")).toBe(false);
       await page.click("#folio-settings-toggle");
@@ -95,6 +96,7 @@ describe("people page", () => {
       await visible(member, "#folio-signout");
       expect(await isHidden(member, "#folio-nav-account")).toBe(false);
       expect(await isHidden(member, "#folio-nav-theme")).toBe(false);
+      expect(await isHidden(member, "#folio-nav-system")).toBe(true);
       expect(await isHidden(member, "#folio-nav-models")).toBe(true);
       expect(await isHidden(member, "#folio-nav-people")).toBe(true);
     } finally {

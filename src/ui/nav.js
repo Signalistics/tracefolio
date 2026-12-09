@@ -25,6 +25,8 @@ function wireSettingsMenu() {
 export function mountNav({ onAccount = null, onAccountError = null, onSignOutError = null } = {}) {
   wireSettingsMenu();
 
+  const adminSep = document.getElementById("folio-nav-admin-sep");
+  const systemLink = document.getElementById("folio-nav-system");
   const modelsLink = document.getElementById("folio-nav-models");
   const peopleLink = document.getElementById("folio-nav-people");
   const signout = document.getElementById("folio-signout");
@@ -44,6 +46,9 @@ export function mountNav({ onAccount = null, onAccountError = null, onSignOutErr
   }
 
   api("/api/account").then((me) => {
+    const showAdmin = me.isAdmin || me.canManagePeople;
+    if (adminSep) adminSep.hidden = !showAdmin;
+    if (systemLink) systemLink.hidden = !me.isAdmin;
     if (modelsLink) modelsLink.hidden = !me.isAdmin;
     if (peopleLink) peopleLink.hidden = !me.canManagePeople;
     const builtin = me.mode === "builtin";
