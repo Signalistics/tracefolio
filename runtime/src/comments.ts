@@ -33,12 +33,12 @@ const PIN_SIZE = 24;
 // holds them equal). The page's Content-Security-Policy allows inline styles.
 const STYLE = `
 .pin { position: absolute; box-sizing: border-box; width: ${PIN_SIZE}px; height: ${PIN_SIZE}px; margin: 0; padding: 0;
-  display: grid; place-items: center; border: 2px solid #ffffff; border-radius: 50% 50% 50% 2px; background: #d97706;
+  display: grid; place-items: center; border: 2px solid #ffffff; border-radius: 50% 50% 50% 2px; background: #ea580c;
   color: #ffffff; font: 700 12px/1 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 2px 8px rgb(0 0 0 / 0.15); cursor: pointer; pointer-events: auto; }
-.pin[aria-current="true"] { outline: 3px solid #2d5bd0; }
-.pin:focus-visible { outline: 3px solid #2d5bd0; outline-offset: 1px; }
-.outline { position: absolute; box-sizing: border-box; border: 2px solid #2d5bd0; border-radius: 4px; background: rgb(45 91 208 / 0.08); pointer-events: none; }
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25), 0 2px 8px rgb(0 0 0 / 0.2); cursor: pointer; pointer-events: auto; }
+.pin[aria-current="true"] { outline: 3px solid #0284c7; }
+.pin:focus-visible { outline: 3px solid #0284c7; outline-offset: 1px; }
+.outline { position: absolute; box-sizing: border-box; border: 2px solid #0284c7; border-radius: 4px; background: rgb(2 132 199 / 0.10); pointer-events: none; }
 [hidden] { display: none !important; }
 `;
 

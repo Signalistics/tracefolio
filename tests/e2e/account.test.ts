@@ -51,6 +51,8 @@ describe("people page", () => {
     try {
       expect(await page.title()).toBe("People · TraceFolio");
       await page.waitForFunction(() => document.querySelector("#folio-people-list")?.textContent?.includes("alice"), { timeout: WAIT_MS });
+      await page.click("#folio-people-toggle");
+      await visible(page, "#folio-people-drawer");
       await page.type("#folio-people-name", "carol");
       await page.type("#folio-people-display", "Carol C.");
       await page.select("#folio-people-role", "member");
@@ -62,6 +64,8 @@ describe("people page", () => {
       await page.waitForFunction(() => document.querySelector("#folio-people-list")?.textContent?.includes("Carol C."), { timeout: WAIT_MS });
 
       // A name already taken shows the server's message.
+      await page.click("#folio-people-toggle");
+      await visible(page, "#folio-people-drawer");
       await page.$eval("#folio-people-name", (e) => ((e as HTMLInputElement).value = ""));
       await page.type("#folio-people-name", "carol");
       await page.click("#folio-people-add button[type=submit]");

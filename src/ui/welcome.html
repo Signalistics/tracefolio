@@ -6,11 +6,19 @@
 <title>Welcome · TraceFolio</title>
 <link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
 <script type="module" src="/ui/welcome.js"></script>
 </head>
-<body>
+<body class="signin-page">
 <main class="signin">
-  <h1 class="wordmark">TraceFolio</h1>
+  <div class="signin-brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+        <path d="M2.5 3.5h11M8 3.5v9M11.5 8.5h-3.5"/>
+      </svg>
+    </span>
+    <h1 class="wordmark">TraceFolio</h1>
+  </div>
   <!-- The link's token is in the address after the #, which the browser never sends; the script reads it. -->
   <p id="folio-welcome-lede" class="signin-lede" role="status">Checking your link…</p>
   <!-- method=post keeps a password out of the address bar should the script not run. -->

@@ -389,6 +389,16 @@ describe("comment mode", () => {
       await page.keyboard.press("Escape");
       await waitFor(page, "the mode to end", () => document.querySelector("#folio-comment")?.getAttribute("aria-pressed") === "false");
       expect(await shown(page, "#folio-comment-hint")).toBe(false);
+      await untilFrame(page, "the mode to leave the page", () => {
+        let heard = false;
+        const listen = () => {
+          heard = true;
+        };
+        addEventListener("mousemove", listen, true);
+        dispatchEvent(new MouseEvent("mousemove"));
+        removeEventListener("mousemove", listen, true);
+        return heard;
+      });
       await clickInFrame(page, "#second");
       await untilFrame(page, "the page to hear the click", () => (window as unknown as { heard: string[] }).heard.includes("click"));
 

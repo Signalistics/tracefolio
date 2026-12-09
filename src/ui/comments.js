@@ -123,8 +123,8 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
 
   function setMode(on) {
     mode = on;
-    render();
     pushToPage("comments.mode", { on });
+    render();
   }
 
   function changed() {
@@ -387,6 +387,13 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
     current = resolved === null ? null : { model: resolved.choice.model, remote: resolved.provider.remote };
     for (const box of boxes.values()) box.setModel(current);
   }
+
+  window.addEventListener("folio:model-changed", (event) => {
+    const resolved = currentResolved(event.detail.roles);
+    modelReads++;
+    current = resolved === null ? null : { model: resolved.choice.model, remote: resolved.provider.remote };
+    for (const box of boxes.values()) box.setModel(current);
+  });
 
   // ---- the panel ----
 

@@ -3,7 +3,9 @@
 // its routes return; the Updates section shows /api/updates's state as given.
 // The password-again field is checked here only so a typo never reaches the server.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
+import { wireCopy } from "./dom.js";
 import { fullTime, shortDate, timeAgo } from "./format.js";
+import { mountNav } from "./nav.js";
 
 const status = document.getElementById("folio-account-status");
 const passwordForm = document.getElementById("folio-password-form");
@@ -20,6 +22,8 @@ const tokenName = document.getElementById("folio-token-name");
 const tokenError = document.getElementById("folio-token-error");
 const tokenNew = document.getElementById("folio-token-new");
 const tokenValue = document.getElementById("folio-token-value");
+
+wireCopy(document.getElementById("folio-token-copy"), tokenValue);
 
 function show(el, message) {
   el.textContent = message;
@@ -45,7 +49,7 @@ function row(parts, actionLabel, action) {
   if (action) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "button";
+    button.className = "button small plain danger";
     button.textContent = actionLabel;
     button.addEventListener("click", () => action(button));
     li.append(button);
@@ -91,7 +95,7 @@ async function loadSessions() {
 async function loadTokens() {
   const { tokens } = await api("/api/account/tokens");
   tokenList.replaceChildren(...tokens.map((t) => row(
-    [line(t.name), muted("made ", when(t.createdAt), " · ", t.lastUsedAt ? line("last used ", when(t.lastUsedAt)) : "never used")],
+    [Object.assign(line(t.name), { className: "mono" }), muted("made ", when(t.createdAt), " · ", t.lastUsedAt ? line("last used ", when(t.lastUsedAt)) : "never used")],
     "Revoke",
     async (button) => {
       button.disabled = true;
@@ -149,8 +153,6 @@ const updates = {
 };
 let offered = null; // the version the Update button installs: the latest, as the server last said
 
-// The words for the state the server decided (updates.ts's UpdateState), with the versions and errors it
-// gave, in the order an admin needs them. No rule is decided here.
 const QUIET_STATES = { up_to_date: "Up to date.", no_releases: "No release has been published yet.", not_checked: "Not checked yet." };
 
 function stateText(s) {
@@ -197,8 +199,6 @@ function clearUpdateMessages() {
   updates.error.hidden = true;
 }
 
-// Runs one update request with `button` disabled; its answer, a state, is shown. A failure shows the
-// server's message.
 async function updateRequest(button, request) {
   button.disabled = true;
   clearUpdateMessages();
@@ -216,10 +216,9 @@ updates.check.addEventListener("click", () => updateRequest(updates.check, () =>
 updates.weekly.addEventListener("change", async () => {
   const wanted = updates.weekly.checked;
   await updateRequest(updates.weekly, () => api("/api/updates/settings", { method: "PUT", body: { checksEnabled: wanted } }));
-  if (!updates.error.hidden) updates.weekly.checked = !wanted; // not saved
+  if (!updates.error.hidden) updates.weekly.checked = !wanted;
 });
 
-// Update asks once more, here in the page, before anything is sent.
 updates.apply.addEventListener("click", () => {
   clearUpdateMessages();
   updates.confirmText.textContent = `Install TraceFolio ${offered}? A copy of the database is made first, then TraceFolio is updated. ` +
@@ -250,7 +249,6 @@ updates.confirmGo.addEventListener("click", async () => {
     updates.confirm.hidden = true;
     if (err.code === SESSION_EXPIRED) return;
     show(updates.error, err.message);
-    // A failed install is recorded: show it. The message above stays either way.
     await loadUpdates().catch((reload) => console.error("could not reload the update state:", reload));
   } finally {
     updates.confirmGo.disabled = false;
@@ -288,23 +286,32 @@ whenSignedOut(() => {
   status.hidden = false;
 });
 
-async function start() {
-  try {
-    const me = await api("/api/account");
-    document.getElementById("folio-account-name").textContent = me.name;
-    document.getElementById("folio-account-display").textContent = me.displayName;
-    document.getElementById("folio-account-email").textContent = me.email ?? "—";
-    document.getElementById("folio-account-role").textContent = me.role ?? "";
-    const builtin = me.mode === "builtin";
-    for (const el of document.querySelectorAll("[data-builtin]")) el.hidden = !builtin;
-    status.hidden = true;
-    await Promise.all([loadTokens(), builtin ? loadSessions() : null, me.isAdmin ? loadUpdates() : null]);
-  } catch (err) {
-    if (err.code === SESSION_EXPIRED) return;
+mountNav({
+  onAccount: async (me) => {
+    try {
+      document.getElementById("folio-account-name").textContent = me.name;
+      document.getElementById("folio-account-display").textContent = me.displayName;
+      document.getElementById("folio-account-email").textContent = me.email ?? "—";
+      document.getElementById("folio-account-role").textContent = me.role ?? "";
+      const builtin = me.mode === "builtin";
+      for (const el of document.querySelectorAll("[data-builtin]")) el.hidden = !builtin;
+      status.hidden = true;
+      await Promise.all([loadTokens(), builtin ? loadSessions() : null, me.isAdmin ? loadUpdates() : null]);
+    } catch (err) {
+      if (err.code === SESSION_EXPIRED) return;
+      status.classList.add("error");
+      status.textContent = `Could not load your account: ${err.message}`;
+      status.hidden = false;
+    }
+  },
+  onAccountError: (err) => {
     status.classList.add("error");
     status.textContent = `Could not load your account: ${err.message}`;
     status.hidden = false;
-  }
-}
-
-start();
+  },
+  onSignOutError: (err) => {
+    status.classList.add("error");
+    status.textContent = `Could not sign out: ${err.message}`;
+    status.hidden = false;
+  },
+});

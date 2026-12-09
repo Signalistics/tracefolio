@@ -1,8 +1,9 @@
-// End-to-end: the Models page and the model picker in real headless Chrome, against the fake provider on
-// this machine. An admin adds a provider, refreshes it, picks a model for a role and tests it; a member
-// sees no admin sections and saves a cloud key that never comes back into the page; the picker in the
-// gallery and the viewer bar changes the person's current model; a removed provider's roles show their
-// fallback; and the pages fit a phone's width.
+// End-to-end: the Models page and the viewer's model picker in real headless Chrome, against the fake
+// provider on this machine. An admin adds a provider, refreshes it, picks a model for a role via the
+// searchable combobox and tests it; a member sees no admin sections and saves a cloud key that never
+// comes back into the page; the picker in the viewer bar changes the person's current model (and the
+// gallery header stays free of a picker); a removed provider's roles show their fallback; and the pages
+// fit a phone's width.
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { fakeProvider } from "../support/fake-provider";
@@ -70,32 +71,60 @@ const textOf = (page: Page, selector: string) => page.$eval(selector, (e) => e.t
 const waitForText = (page: Page, selector: string, want: string) =>
   page.waitForFunction((s, w) => document.querySelector(s)?.textContent?.includes(w), { timeout: WAIT_MS }, selector, want);
 
-// Picks the option whose label starts with `model` in the select at `selector`; with `provider`, only
-// among that provider's group.
+// Opens the combobox at `selector` and waits for its shared popover.
+async function openCombo(page: Page, selector: string): Promise<void> {
+  await page.waitForSelector(`${selector}:not([disabled])`, { timeout: WAIT_MS });
+  await page.click(selector);
+  await visible(page, "#folio-model-popover");
+}
+
+async function closeCombo(page: Page): Promise<void> {
+  const open = await page.$eval("#folio-model-popover", (e) => !(e as HTMLElement).hidden).catch(() => false);
+  if (open) await page.keyboard.press("Escape");
+}
+
+// Picks `model` in the combobox at `selector` ("" clears to "Not set"); with `provider`, only inside that
+// provider's group.
 async function chooseModel(page: Page, selector: string, model: string, provider?: string): Promise<void> {
   const deadline = Date.now() + WAIT_MS;
   for (;;) {
-    const value = await page.$eval(selector, (s, m, p) => [...(s as HTMLSelectElement).options]
-      .find((o) => o.textContent?.startsWith(m) && (p === null || (o.parentElement as HTMLOptGroupElement).label === p))?.value ?? null,
-    model, provider ?? null).catch(() => null);
-    if (value !== null) {
-      await page.select(selector, value);
-      return;
-    }
+    await openCombo(page, selector);
+    const clicked = await page.evaluate((m, p) => {
+      const pop = document.getElementById("folio-model-popover");
+      if (!pop || pop.hidden) return false;
+      const btn = m === ""
+        ? pop.querySelector<HTMLButtonElement>("button.combo-clear")
+        : [...pop.querySelectorAll<HTMLButtonElement>("button.combo-option[data-model]")]
+          .find((b) => b.dataset.model === m && (p === null || b.dataset.provider === p));
+      if (!btn) return false;
+      btn.click();
+      return true;
+    }, model, provider ?? null);
+    if (clicked) return;
+    await closeCombo(page);
     if (Date.now() > deadline) throw new Error(`no option ${model} (${provider ?? "any provider"}) in ${selector}`);
     await Bun.sleep(50);
   }
 }
 
-// Waits until the select at `selector` has a group for `provider` (a group's label is not its text).
-const waitForGroup = (page: Page, selector: string, provider: string) =>
-  page.waitForSelector(`${selector} optgroup[label="${provider}"]`, { timeout: WAIT_MS });
+// Opens the combobox at `selector`, runs `fn` against the open popover, then closes it.
+async function inspectCombo<T>(page: Page, selector: string, fn: () => Promise<T>): Promise<T> {
+  await openCombo(page, selector);
+  try {
+    return await fn();
+  } finally {
+    await closeCombo(page);
+  }
+}
 
-const modelLabels = (page: Page, selector: string) =>
-  page.$$eval(`${selector} option`, (os) => os.map((o) => o.textContent ?? ""));
+const popoverLabels = (page: Page) =>
+  page.$$eval("#folio-model-popover button.combo-option .combo-option-name", (os) => os.map((o) => o.textContent ?? ""));
+
+const popoverGroups = (page: Page) =>
+  page.$$eval("#folio-model-popover .combo-group", (gs) => gs.map((g) => (g as HTMLElement).dataset.provider ?? ""));
 
 const selectedLabel = (page: Page, selector: string) =>
-  page.$eval(selector, (s) => (s as HTMLSelectElement).selectedOptions[0]?.textContent ?? "");
+  page.$eval(`${selector} .combo-label`, (e) => e.textContent ?? "");
 
 type StoredRole = { model: string; level: string | null };
 
@@ -129,6 +158,9 @@ describe("the Models page", () => {
       expect(await page.title()).toBe("Models · TraceFolio");
       await visible(page, "#folio-providers-section");
       await visible(page, "#folio-defaults-section");
+      expect(await isHidden(page, "#folio-provider-drawer")).toBe(true);
+      await page.click("#folio-provider-toggle");
+      await visible(page, "#folio-provider-drawer");
       expect(await textOf(page, "#folio-provider-name-hint")).toStartWith("1 to 64 characters: lowercase letters a to z");
       await page.type("#folio-provider-name", "lan");
       await page.type("#folio-provider-url", fake.url);
@@ -136,6 +168,7 @@ describe("the Models page", () => {
       await page.click("#folio-provider-form button[type=submit]");
       await waitForText(page, "#folio-providers", "lan");
       await waitForText(page, "#folio-providers", "2 models");
+      expect(await isHidden(page, "#folio-provider-drawer")).toBe(true);
 
       fake.reset();
       await page.click('#folio-providers button[data-action="refresh"]');
@@ -157,8 +190,9 @@ describe("the Models page", () => {
       expect(fake.requests.at(-1)).toMatchObject({ method: "POST", path: "/chat/completions" });
       expect(fake.requests.at(-1)!.body.model).toBe("model-one");
 
-      // Edit fills the form; saving renames the provider.
+      // Edit opens the drawer with the provider's values; saving renames it.
       await page.click('#folio-providers button[data-action="edit"]');
+      await visible(page, "#folio-provider-drawer");
       expect(await page.$eval("#folio-provider-name", (e) => (e as HTMLInputElement).value)).toBe("lan");
       await page.$eval("#folio-provider-name", (e) => ((e as HTMLInputElement).value = ""));
       await page.type("#folio-provider-name", "gateway");
@@ -179,6 +213,8 @@ describe("the Models page", () => {
       expect(await isHidden(page, "#folio-providers-section")).toBe(true);
       expect(await isHidden(page, "#folio-defaults-section")).toBe(true);
 
+      await page.click("#folio-key-toggle");
+      await visible(page, "#folio-key-drawer");
       await page.select("#folio-key-service", "openai");
       await page.type("#folio-key-value", BOB_KEY);
       await page.type("#folio-key-models", "gpt-typed");
@@ -186,7 +222,8 @@ describe("the Models page", () => {
       await waitForText(page, "#folio-keys", `…${BOB_KEY.slice(-4)}`);
       expect(await textOf(page, "#folio-keys")).toContain("OpenAI");
       expect(await textOf(page, "#folio-keys")).toContain("1 model");
-      await waitForGroup(page, `${role("default")} .model-select`, "OpenAI");
+      const groups = await inspectCombo(page, `${role("default")} .model-select`, () => popoverGroups(page));
+      expect(groups).toContain("OpenAI");
       expect(await page.$eval("#folio-key-models", (e) => (e as HTMLTextAreaElement).value)).toBe("");
       await visible(page, "#folio-key-note"); // offline: the cloud service could not be asked for its models
       expect(await page.$eval("#folio-key-value", (e) => (e as HTMLInputElement).value)).toBe("");
@@ -216,6 +253,7 @@ describe("the Models page", () => {
       expect(await textOf(page, "#folio-key-note")).toContain("OpenAI");
 
       await page.click('#folio-keys button[data-action="edit"]');
+      await visible(page, "#folio-key-drawer");
       expect(await textOf(page, "#folio-key-form-title")).toBe("Models for OpenAI");
       expect(await isHidden(page, "#folio-key-fields")).toBe(true);
       await page.type("#folio-key-models", "typed-model");
@@ -225,6 +263,7 @@ describe("the Models page", () => {
       expect(sealed()).toEqual(keyBefore);
       expect(await textOf(page, "#folio-key-form-title")).toBe("Add a key");
       expect(await isHidden(page, "#folio-key-fields")).toBe(false);
+      expect(await isHidden(page, "#folio-key-drawer")).toBe(true);
 
       await chooseModel(page, `${role("default")} .model-select`, "typed-model", "OpenAI");
       expect(await storedRole("bob", "default", { model: "typed-model" })).toEqual({ model: "typed-model", level: null });
@@ -255,8 +294,9 @@ describe("the Models page", () => {
     try {
       await waitForText(page, `${role("smol")} .role-note`, "model-one");
       expect(await textOf(page, `${role("smol")} .role-note`)).toContain("from the admin's defaults");
-      expect(await page.$eval(`${role("smol")} .model-select`, (s) => (s as HTMLSelectElement).value)).toBe("");
-      expect(await textOf(page, `${role("smol")} .model-select`)).not.toContain("lan2");
+      expect(await selectedLabel(page, `${role("smol")} .model-select`)).toBe("Not set");
+      const groups = await inspectCombo(page, `${role("smol")} .model-select`, () => popoverGroups(page));
+      expect(groups).not.toContain("lan2");
     } finally {
       await page.close();
     }
@@ -270,16 +310,15 @@ describe("changing and refusing on the Models page", () => {
     await callApi("bob", "PUT", "/roles/smol", { providerId: lan, model: "model-one", level: null });
     const page = await openAs("bob", "/models");
     try {
-      await waitForGroup(page, `${role("smol")} .model-select`, "lan2");
+      await page.waitForSelector(`${role("smol")} .model-select`, { timeout: WAIT_MS });
       await callApi("alice", "DELETE", `/providers/${lan2}`); // the page still offers it
       await chooseModel(page, `${role("smol")} .model-select`, "model-two", "lan2");
       await visible(page, `${role("smol")} .role-answer`);
       expect(await page.$eval(`${role("smol")} .role-answer`, (e) => e.classList.contains("error"))).toBe(true);
-      expect(await selectedLabel(page, `${role("smol")} .model-select`)).toStartWith("model-one");
-      expect(await page.$eval(`${role("smol")} .model-select`, (s) => (s.querySelector("option:checked")!.parentElement as HTMLOptGroupElement).label)).toBe("lan");
+      expect(await selectedLabel(page, `${role("smol")} .model-select`)).toBe("model-one");
       expect(await storedRole("bob", "smol", {})).toEqual({ model: "model-one", level: null });
 
-      await page.select(`${role("smol")} .model-select`, "");
+      await chooseModel(page, `${role("smol")} .model-select`, "");
       expect(await roleCleared("bob", "smol")).toBe(true);
       expect(r.srv.db.query("SELECT COUNT(*) AS n FROM model_roles WHERE owner = 'bob'").get()).toEqual({ n: 0 });
       await waitForText(page, `${role("smol")} .role-note`, "Not set");
@@ -290,25 +329,25 @@ describe("changing and refusing on the Models page", () => {
     const lan3 = await addProvider("lan3");
     const admin = await openAs("alice", "/models");
     try {
-      await waitForGroup(admin, '#folio-defaults [data-role="think"] .model-select', "lan3");
+      await admin.waitForSelector('#folio-defaults [data-role="think"] .model-select', { timeout: WAIT_MS });
       await callApi("alice", "DELETE", `/providers/${lan3}`);
       await chooseModel(admin, '#folio-defaults [data-role="think"] .model-select', "model-one", "lan3");
       await visible(admin, "#folio-defaults-error");
-      expect(await admin.$eval('#folio-defaults [data-role="think"] .model-select', (s) => (s as HTMLSelectElement).value)).toBe("");
+      expect(await selectedLabel(admin, '#folio-defaults [data-role="think"] .model-select')).toBe("Not set");
       expect(r.srv.db.query("SELECT COUNT(*) AS n FROM model_roles WHERE owner = '' AND role = 'think'").get()).toEqual({ n: 0 });
     } finally {
       await admin.close();
     }
   });
 
-  test("a role's search box narrows its models, and a pick from the narrowed list saves", async () => {
+  test("a role's combobox search narrows its models, and a pick from the narrowed list saves", async () => {
     await addProvider("lan");
     const page = await openAs("bob", "/models");
     try {
-      await waitForGroup(page, `${role("vision")} .model-select`, "lan");
-      await page.type(`${role("vision")} .model-search`, "two");
-      expect(await modelLabels(page, `${role("vision")} .model-select`)).toEqual(["Not set", "model-two"]);
-      await chooseModel(page, `${role("vision")} .model-select`, "model-two");
+      await openCombo(page, `${role("vision")} .model-select`);
+      await page.type("#folio-model-popover .model-search", "two");
+      expect(await popoverLabels(page)).toEqual(["Not set", "model-two"]);
+      await page.click('#folio-model-popover button.combo-option[data-model="model-two"]');
       expect(await storedRole("bob", "vision", { model: "model-two" })).toEqual({ model: "model-two", level: null });
     } finally {
       await page.close();
@@ -320,8 +359,9 @@ describe("changing and refusing on the Models page", () => {
     await callApi("alice", "POST", "/keys", { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] });
     const page = await openAs("alice", "/models");
     try {
-      await waitForText(page, `${role("default")} .model-select`, "gpt-x"); // a role of her own may use it
-      const groups = await page.$$eval('#folio-defaults [data-role="default"] optgroup', (gs) => gs.map((g) => (g as HTMLOptGroupElement).label));
+      const ownLabels = await inspectCombo(page, `${role("default")} .model-select`, () => popoverLabels(page));
+      expect(ownLabels).toContain("gpt-x"); // a role of her own may use it
+      const groups = await inspectCombo(page, '#folio-defaults [data-role="default"] .model-select', () => popoverGroups(page));
       expect(groups).toEqual(["lan"]);
     } finally {
       await page.close();
@@ -334,14 +374,15 @@ describe("changing and refusing on the Models page", () => {
     try {
       await waitForText(page, "#folio-providers", "key …WXYZ");
       expect(await isHidden(page, "#folio-provider-forget-row")).toBe(true);
-      // Cancel puts the form back to adding a provider.
+      // Cancel closes the drawer and resets the form back to adding a provider.
       await page.click('#folio-providers button[data-action="edit"]');
+      await visible(page, "#folio-provider-drawer");
       expect(await textOf(page, "#folio-provider-form-title")).toBe("Change lan");
       await page.click("#folio-provider-cancel");
+      expect(await isHidden(page, "#folio-provider-drawer")).toBe(true);
       expect(await textOf(page, "#folio-provider-form-title")).toBe("Add a provider");
       expect(await page.$eval("#folio-provider-name", (e) => (e as HTMLInputElement).value)).toBe("");
       expect(await isHidden(page, "#folio-provider-forget-row")).toBe(true);
-      expect(await isHidden(page, "#folio-provider-cancel")).toBe(true);
 
       await page.click('#folio-providers button[data-action="edit"]');
       await visible(page, "#folio-provider-forget-row");
@@ -367,35 +408,38 @@ describe("changing and refusing on the Models page", () => {
 });
 
 describe("the model picker", () => {
-  test("the gallery picker changes current, the change survives a reload, and the viewer bar shows the same", async () => {
+  test("the viewer picker changes current, the change survives a reload, and the gallery header has no picker", async () => {
     const lan = await addProvider("lan");
     await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
     await callApi("bob", "POST", "/keys", { catalogId: "openai", key: BOB_KEY, manualModels: ["gpt-x"] });
 
-    const page = await openAs("bob", "/");
+    const gallery = await openAs("bob", "/");
     try {
-      await visible(page, "#folio-picker");
-      await page.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
-      expect(await selectedLabel(page, "#folio-picker select")).toStartWith("model-one");
-      const labels = await page.$$eval("#folio-picker option", (os) => os.map((o) => o.textContent ?? ""));
-      expect(labels.find((l) => l.startsWith("gpt-x"))).toContain("remote");
-      expect(labels.find((l) => l.startsWith("model-two"))).not.toContain("remote");
-
-      await chooseModel(page, "#folio-picker select", "model-two");
-      expect((await storedRole("bob", "current", { model: "model-two" }))?.model).toBe("model-two");
-      await page.reload();
-      await page.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
-      expect(await selectedLabel(page, "#folio-picker select")).toStartWith("model-two");
+      await gallery.waitForSelector("#folio-search", { timeout: WAIT_MS });
+      expect(await gallery.$("#folio-picker")).toBeNull();
     } finally {
-      await page.close();
+      await gallery.close();
     }
 
     const id = await publish(r, "<title>Picked</title><p>p</p>", {}, {}, as("bob"));
     const viewer = await openAs("bob", `/a/${id}`);
     try {
-      await viewer.waitForFunction(() => document.querySelector("#folio-bar #folio-picker select") !== null, { timeout: WAIT_MS });
-      expect(await isHidden(viewer, "#folio-picker")).toBe(false);
-      expect(await selectedLabel(viewer, "#folio-picker select")).toStartWith("model-two");
+      await visible(viewer, "#folio-picker");
+      await viewer.waitForSelector("#folio-bar #folio-picker .combo-trigger", { timeout: WAIT_MS });
+      expect(await selectedLabel(viewer, "#folio-picker .combo-trigger")).toBe("model-one");
+      const remoteFlags = await inspectCombo(viewer, "#folio-picker .combo-trigger", () =>
+        viewer.$$eval("#folio-model-popover button.combo-option[data-model]", (bs) =>
+          Object.fromEntries(bs.map((b) => [(b as HTMLElement).dataset.model!, b.querySelector(".badge")?.textContent === "remote"])),
+        ),
+      );
+      expect(remoteFlags["gpt-x"]).toBe(true);
+      expect(remoteFlags["model-two"]).toBe(false);
+
+      await chooseModel(viewer, "#folio-picker .combo-trigger", "model-two");
+      expect((await storedRole("bob", "current", { model: "model-two" }))?.model).toBe("model-two");
+      await viewer.reload();
+      await viewer.waitForSelector("#folio-bar #folio-picker .combo-trigger", { timeout: WAIT_MS });
+      expect(await selectedLabel(viewer, "#folio-picker .combo-trigger")).toBe("model-two");
     } finally {
       await viewer.close();
     }
@@ -403,12 +447,13 @@ describe("the model picker", () => {
 
   test("a pick in the picker stores current with no level, whatever level the current model had (F4)", async () => {
     const lan = await addProvider("lan");
+    const id = await publish(r, "<title>Level</title><p>l</p>", {}, {}, as("bob"));
     // Inherited: current comes to the admin's default, at level high, which bob never set.
     await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: "high" });
-    const inherited = await openAs("bob", "/");
+    const inherited = await openAs("bob", `/a/${id}`);
     try {
-      await inherited.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
-      await chooseModel(inherited, "#folio-picker select", "model-two");
+      await inherited.waitForSelector("#folio-picker .combo-trigger", { timeout: WAIT_MS });
+      await chooseModel(inherited, "#folio-picker .combo-trigger", "model-two");
       expect(await storedRole("bob", "current", { model: "model-two" })).toEqual({ model: "model-two", level: null });
     } finally {
       await inherited.close();
@@ -416,37 +461,37 @@ describe("the model picker", () => {
 
     // Own: bob's current is set at level high on the Models page; the picker's pick still has none.
     await callApi("bob", "PUT", "/roles/current", { providerId: lan, model: "model-one", level: "high" });
-    const own = await openAs("bob", "/");
+    const own = await openAs("bob", `/a/${id}`);
     try {
-      await own.waitForFunction(() => document.querySelector("#folio-picker select") !== null, { timeout: WAIT_MS });
-      expect(await selectedLabel(own, "#folio-picker select")).toStartWith("model-one");
-      await chooseModel(own, "#folio-picker select", "model-two");
+      await own.waitForSelector("#folio-picker .combo-trigger", { timeout: WAIT_MS });
+      expect(await selectedLabel(own, "#folio-picker .combo-trigger")).toBe("model-one");
+      await chooseModel(own, "#folio-picker .combo-trigger", "model-two");
       expect(await storedRole("bob", "current", { model: "model-two" })).toEqual({ model: "model-two", level: null });
     } finally {
       await own.close();
     }
   });
 
-  test("typing in the picker's search narrows its models, and a pick from the narrowed list saves", async () => {
+  test("typing in the picker's popover search narrows its models, and a pick from the narrowed list saves", async () => {
     const lan = (await callApi("alice", "POST", "/providers", { name: "lan", baseUrl: fake.url, api: "openai-chat", manualModels: ["other-x"] })).provider.id;
     await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
-    const page = await openAs("bob", "/");
-    const search = "#folio-picker .model-search";
+    const id = await publish(r, "<title>Search</title><p>s</p>", {}, {}, as("bob"));
+    const page = await openAs("bob", `/a/${id}`);
+    const search = "#folio-model-popover .model-search";
     const retype = async (text: string) => {
       await page.$eval(search, (e) => ((e as HTMLInputElement).value = ""));
       await page.type(search, text);
     };
     try {
-      await visible(page, "#folio-picker");
-      await page.waitForSelector(search, { timeout: WAIT_MS });
-      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one", "model-two", "other-x"]);
-      await retype("two"); // the chosen model stays, so the select still says what current is
-      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one", "model-two"]);
+      await openCombo(page, "#folio-picker .combo-trigger");
+      expect(await popoverLabels(page)).toEqual(["model-one", "model-two", "other-x"]);
+      await retype("two"); // the chosen model stays so the current pick remains visible
+      expect(await popoverLabels(page)).toEqual(["model-one", "model-two"]);
       await retype("nothing-like-it");
-      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one"]);
+      expect(await popoverLabels(page)).toEqual(["model-one"]);
       await retype("other");
-      expect(await modelLabels(page, "#folio-picker select")).toEqual(["model-one", "other-x"]);
-      await chooseModel(page, "#folio-picker select", "other-x");
+      expect(await popoverLabels(page)).toEqual(["model-one", "other-x"]);
+      await page.click('#folio-model-popover button.combo-option[data-model="other-x"]');
       expect(await storedRole("bob", "current", { model: "other-x" })).toEqual({ model: "other-x", level: null });
     } finally {
       await page.close();
@@ -454,11 +499,12 @@ describe("the model picker", () => {
   });
 
   test("with no model to pick, the picker stays out of the way", async () => {
-    const page = await openAs("bob", "/");
+    const id = await publish(r, "<title>None</title><p>n</p>", {}, {}, as("bob"));
+    const page = await openAs("bob", `/a/${id}`);
     try {
       await page.waitForNetworkIdle({ idleTime: 300, timeout: WAIT_MS }); // the picker has had its answer from /api/models
       expect(await isHidden(page, "#folio-picker")).toBe(true);
-      expect(await page.$("#folio-picker .model-search")).toBeNull();
+      expect(await page.$("#folio-picker .combo-trigger")).toBeNull();
     } finally {
       await page.close();
     }
@@ -467,14 +513,13 @@ describe("the model picker", () => {
 
 describe("phone width", () => {
   test("at 390 px the Models page, the gallery and the viewer bar have no sideways scroll", async () => {
-    // A long model name, as gateways list them, must not widen a select past the screen.
+    // A long model name, as gateways list them, must not widen a trigger past the screen.
     const long = `vendor/${"long-model-name-".repeat(5)}instruct`;
     const lan = (await callApi("alice", "POST", "/providers", { name: "lan", baseUrl: fake.url, api: "openai-chat", manualModels: [long] })).provider.id;
     await callApi("alice", "PUT", "/roles/think", { providerId: lan, model: long, level: null });
     await callApi("alice", "PUT", "/defaults/default", { providerId: lan, model: "model-one", level: null });
     const id = await publish(r, "<title>Narrow</title><p>n</p>", {}, {}, as("alice"));
-    // The Models page has its rows; the gallery and the viewer have the picker in their header.
-    for (const [path, ready] of [["/models", "#folio-roles li"], ["/", "#folio-picker .model-search"], [`/a/${id}`, "#folio-picker .model-search"]] as const) {
+    for (const [path, ready] of [["/models", "#folio-roles li"], ["/", ".card"], [`/a/${id}`, "#folio-picker .combo-trigger"]] as const) {
       const page = await openAs("alice", path, 390);
       try {
         await page.waitForSelector(ready, { timeout: WAIT_MS });

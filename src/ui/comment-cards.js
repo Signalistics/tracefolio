@@ -149,6 +149,7 @@ const ANSWER_WORDS = { answering: "Answering…", stopped: "Stopped", cut: "Cut 
 // `act` holds ask(id), stop(id), askAgain(id), revert(id), showVersion(n).
 function commentItem(act) {
   const node = el("div", "comment");
+  const head = el("div", "comment-head");
   const who = el("span", "who");
   const time = el("time");
   const text = el("div", "text");
@@ -161,7 +162,7 @@ function commentItem(act) {
   const reason = el("p", "answer-reason");
   let shown = null;
   let drawnText = null;
-  const remove = button("Delete", "button small plain", () => act.ask(shown.id));
+  const remove = button("Delete", "button small plain danger", () => act.ask(shown.id));
   const stop = requestButton("Stop", "button small", () => act.stop(shown.id));
   const again = requestButton("Ask again", "button small", () => act.askAgain(shown.id));
   const revert = requestButton("Revert", "button small", () => act.revert(shown.id));
@@ -207,10 +208,9 @@ function commentItem(act) {
       syncChildren(answer, [...(stateWords !== null ? [words] : []), ...editNodes, ...controls]);
       const why = state === "failed" && typeof ans.error === "string" ? ans.error : null;
       if (why !== null) setText(reason, why);
+      syncChildren(head, [who, time, ...(actionable && comment.canDelete ? [remove] : [])]);
       syncChildren(node, [
-        ...(actionable && comment.canDelete ? [remove] : []),
-        who,
-        time,
+        head,
         text,
         ...(answer.childNodes.length > 0 ? [answer] : []),
         ...(why !== null ? [reason] : []),

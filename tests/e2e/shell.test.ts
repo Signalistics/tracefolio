@@ -89,7 +89,7 @@ describe("gallery", () => {
         els.map((e) => e.textContent ?? "").find((t) => t.includes("Alpha report")),
       );
       expect(alpha).toContain("first one");
-      expect(alpha).toContain("chart");
+      expect(alpha).not.toContain("chart");
       expect(await page.title()).toBe("TraceFolio");
       expect(await page.$eval(".wordmark", (e) => e.textContent)).toBe("TraceFolio");
     } finally {
@@ -363,7 +363,7 @@ describe("app pages", () => {
       expect(anon.headers.get("content-type")).toBe("text/html; charset=utf-8");
     }
 
-    for (const name of ["shell.js", "models.js", "picker.js", "dom.js"]) {
+    for (const name of ["shell.js", "models.js", "picker.js", "dom.js", "theme.js", "nav.js"]) {
       const js = await fetch(`${main.app}/ui/${name}`);
       expect(js.status, name).toBe(200);
       expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");

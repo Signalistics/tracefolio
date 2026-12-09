@@ -6,12 +6,13 @@
 // A key is typed into a password field, sent once and never shown: the lists show its last four.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
 import { el } from "./dom.js";
-import { choiceOf, fillModelSelect, modelSearch } from "./picker.js";
+import { mountNav } from "./nav.js";
+import { closePopover, createModelCombobox } from "./picker.js";
 
 // Words for the values the API gives; a value without words here is shown as it is.
 const SLOT_LABELS = {
   default: "Default", smol: "Quick (smol)", think: "Thinking", vision: "Vision", comments: "Comments",
-  current: "Current (the picker in the top bar)",
+  current: "Current (the picker in the viewer bar)",
 };
 const LEVEL_LABELS = { low: "Thinking low", medium: "Thinking medium", high: "Thinking high" };
 const STYLE_LABELS = { "openai-chat": "OpenAI Chat Completions", "openai-responses": "OpenAI Responses", anthropic: "Anthropic Messages" };
@@ -24,6 +25,8 @@ const $ = (id) => document.getElementById(id);
 const status = $("folio-models-status");
 const roleList = $("folio-roles");
 const keyList = $("folio-keys");
+const keyToggle = $("folio-key-toggle");
+const keyDrawer = $("folio-key-drawer");
 const keyForm = $("folio-key-add");
 const keyFormTitle = $("folio-key-form-title");
 const keyFields = $("folio-key-fields");
@@ -35,6 +38,8 @@ const keyCancel = $("folio-key-cancel");
 const keyNote = $("folio-key-note");
 const providersSection = $("folio-providers-section");
 const providerList = $("folio-providers");
+const providerToggle = $("folio-provider-toggle");
+const providerDrawer = $("folio-provider-drawer");
 const providerNote = $("folio-provider-note");
 const providerForm = $("folio-provider-form");
 const providerFormTitle = $("folio-provider-form-title");
@@ -59,8 +64,8 @@ function say(node, message) {
   node.hidden = message === "";
 }
 
-function button(label, action) {
-  const b = el("button", "button", label);
+function button(label, action, extra = "") {
+  const b = el("button", extra ? `button small ${extra}` : "button small plain", label);
   b.type = "button";
   b.dataset.action = action;
   return b;
@@ -69,27 +74,41 @@ function button(label, action) {
 // The models typed into a textarea, one per line: blank lines left out; the server judges each line.
 const typedModels = (textarea) => textarea.value.split(/\r?\n/).map((m) => m.trim()).filter((m) => m !== "");
 
-// A form that adds by default and, after Edit on a row, changes that row's item until it is saved or
-// Cancel is pressed. `fill` puts the item into the fields; `clear` undoes what `fill` changed beyond the
-// fields' values, which form.reset() puts back.
-function editForm({ form, title, cancel, error, fill, clear }) {
+// A collapsible drawer form that adds by default and, after Edit on a row, edits that row's item until
+// saved or cancelled.
+function editForm({ drawer, toggle, form, title, cancel, error, focusAdd, fill, clear }) {
   const adding = title.textContent;
   let item = null;
   const stop = () => {
     item = null;
     form.reset();
     title.textContent = adding;
-    cancel.hidden = true;
+    say(error, "");
     clear();
+    drawer.hidden = true;
   };
+  const openAdd = () => {
+    if (!drawer.hidden && item === null) {
+      stop();
+      return;
+    }
+    item = null;
+    form.reset();
+    title.textContent = adding;
+    say(error, "");
+    clear();
+    drawer.hidden = false;
+    focusAdd().focus();
+  };
+  toggle.addEventListener("click", openAdd);
   cancel.addEventListener("click", stop);
   return {
     editing: () => item,
     start(next, heading) {
       item = next;
       title.textContent = heading;
-      cancel.hidden = false;
       say(error, "");
+      drawer.hidden = false;
       fill(next);
     },
     stop,
@@ -132,15 +151,11 @@ async function change(controls, message, request) {
   }
 }
 
-// The search box, model select and level select for one role. `save` gets the choice they make, or null
-// when "Not set" is picked, and the controls to hold while it is saved; it answers null when the change
-// was refused, and the controls then show the stored choice again.
+// The searchable model combobox and thinking-level select for one role. `save` gets the choice they
+// make, or null when "Not set" is picked, and the controls to hold while it is saved; it answers null
+// when the change was refused, and the controls then show the stored choice again.
 function choiceControls(name, providers, chosen, save) {
-  const select = el("select", "field model-select");
-  select.setAttribute("aria-label", `Model for ${name}`);
-  const fill = (filter) => fillModelSelect(select, providers, chosen, { empty: "Not set", filter });
-  fill("");
-  const search = modelSearch(`Search models for ${name}`, fill);
+  let selected = chosen;
 
   const level = el("select", "field level-select");
   level.setAttribute("aria-label", `Thinking level for ${name}`);
@@ -152,17 +167,29 @@ function choiceControls(name, providers, chosen, save) {
   }
   level.disabled = chosen === null;
 
-  const send = async () => {
-    const picked = choiceOf(select);
-    const saved = await save(picked === null ? null : { ...picked, level: level.value === "" ? null : level.value }, [search, select, level]);
+  const send = async (picked) => {
+    const body = picked === null ? null : { ...picked, level: level.value === "" ? null : level.value };
+    const saved = await save(body, [combo.trigger, level]);
     if (saved === null) {
-      fill(search.value);
-      level.value = chosen?.level ?? "";
+      combo.setState(providers, selected);
+      level.value = selected?.level ?? "";
     }
   };
-  select.addEventListener("change", send);
-  level.addEventListener("change", send);
-  return [search, select, level];
+
+  const combo = createModelCombobox({
+    providers,
+    chosen,
+    empty: "Not set",
+    label: `Model for ${name}`,
+    onSelect: (picked) => void send(picked),
+  });
+
+  level.addEventListener("change", () => {
+    if (selected === null) return;
+    void send({ providerId: selected.providerId, model: selected.model });
+  });
+
+  return [combo.trigger, level];
 }
 
 // ---- your models ----
@@ -172,16 +199,19 @@ function roleRow(r) {
   const li = el("li", "row role-row");
   li.dataset.slot = r.slot;
   const text = el("div", "row-text");
-  text.append(el("span", "", name), el("span", "muted role-note", resolvedText(r.resolved)));
-  if (r.resolved?.provider.remote) text.append(remoteMark());
+  const title = el("div", "row-title");
+  title.append(el("span", "", name));
+  if (r.resolved?.provider.remote) title.append(remoteMark());
+  text.append(title, el("span", "muted role-note", resolvedText(r.resolved)));
   const answer = el("p", "role-answer");
   answer.setAttribute("role", "status");
   answer.hidden = true;
   const controls = el("div", "row-controls choice-controls");
   const save = (choice, held) =>
     change(held, answer, () => api(`/api/models/roles/${encodeURIComponent(r.slot)}`, { method: "PUT", body: choice }));
-  const test = button("Test", "test");
-  test.classList.add("role-test");
+  const test = el("button", "button small role-test", "Test");
+  test.type = "button";
+  test.dataset.action = "test";
   test.addEventListener("click", async () => {
     test.disabled = true;
     answer.classList.remove("error");
@@ -207,13 +237,15 @@ function roleRow(r) {
 function keyRow(p) {
   const li = el("li", "row");
   const text = el("div", "row-text");
-  text.append(el("span", "", p.name), el("span", "muted", `${keyText(p)} · ${modelCount(p.pickable.length)}`));
+  const title = el("div", "row-title");
+  title.append(el("span", "", p.name), remoteMark());
+  text.append(title, el("span", "muted mono", `${keyText(p)} · ${modelCount(p.pickable.length)}`));
   const controls = el("div", "row-controls");
   const refresh = button("Refresh models", "refresh");
   refresh.addEventListener("click", () => refreshModels(p, refresh, keyNote));
   const edit = button("Edit models", "edit");
   edit.addEventListener("click", () => keyEdit.start(p, `Models for ${p.name}`));
-  const remove = button("Remove", "remove");
+  const remove = button("Remove", "remove", "plain danger");
   remove.addEventListener("click", async () => {
     const done = await change([remove], keyNote, () => api(`/api/models/keys/${encodeURIComponent(p.id)}`, { method: "DELETE" }));
     if (done !== null && keyEdit.editing()?.id === p.id) keyEdit.stop();
@@ -244,10 +276,13 @@ const setKeyFields = (shown) => {
   keyService.disabled = keyField.disabled = !shown;
 };
 const keyEdit = editForm({
+  drawer: keyDrawer,
+  toggle: keyToggle,
   form: keyForm,
   title: keyFormTitle,
   cancel: keyCancel,
   error: keyError,
+  focusAdd: () => keyService,
   fill(p) {
     setKeyFields(false);
     keyModels.value = p.manualModels.join("\n");
@@ -286,17 +321,19 @@ keyForm.addEventListener("submit", async (event) => {
 function providerRow(p) {
   const li = el("li", "row");
   const text = el("div", "row-text");
+  const title = el("div", "row-title");
+  title.append(el("span", "", p.name));
+  if (p.remote) title.append(remoteMark());
   text.append(
-    el("span", "", p.name),
-    el("span", "muted", `${p.baseUrl} · ${words(STYLE_LABELS, p.api)} · ${keyText(p)} · ${modelCount(p.pickable.length)}`),
+    title,
+    el("span", "muted mono", `${p.baseUrl} · ${words(STYLE_LABELS, p.api)} · ${keyText(p)} · ${modelCount(p.pickable.length)}`),
   );
-  if (p.remote) text.append(remoteMark());
   const controls = el("div", "row-controls");
   const refresh = button("Refresh", "refresh");
   refresh.addEventListener("click", () => refreshModels(p, refresh, providerNote));
   const edit = button("Edit", "edit");
   edit.addEventListener("click", () => providerEdit.start(p, `Change ${p.name}`));
-  const remove = button("Remove", "remove");
+  const remove = button("Remove", "remove", "plain danger");
   remove.addEventListener("click", async () => {
     const done = await change([remove], providerNote, () => api(`/api/models/providers/${encodeURIComponent(p.id)}`, { method: "DELETE" }));
     if (done !== null && providerEdit.editing()?.id === p.id) providerEdit.stop();
@@ -307,10 +344,13 @@ function providerRow(p) {
 }
 
 const providerEdit = editForm({
+  drawer: providerDrawer,
+  toggle: providerToggle,
   form: providerForm,
   title: providerFormTitle,
   cancel: providerCancel,
   error: providerError,
+  focusAdd: () => providerName,
   fill(p) {
     providerName.value = p.name;
     providerUrl.value = p.baseUrl;
@@ -364,8 +404,10 @@ function defaultRow(d, providers) {
   const li = el("li", "row role-row");
   li.dataset.role = d.role;
   const text = el("div", "row-text");
-  text.append(el("span", "", name));
-  if (d.provider?.remote) text.append(remoteMark());
+  const title = el("div", "row-title");
+  title.append(el("span", "", name));
+  if (d.provider?.remote) title.append(remoteMark());
+  text.append(title);
   const controls = el("div", "row-controls choice-controls");
   const save = (choice, held) =>
     change(held, defaultsError, () => api(`/api/models/defaults/${encodeURIComponent(d.role)}`, { method: "PUT", body: choice }));
@@ -385,6 +427,7 @@ function options(select, entries) {
 }
 
 function render() {
+  closePopover(false);
   roleList.replaceChildren(...view.roles.map(roleRow));
   // Your own keys and the instance's providers are told apart by the provider's owner.
   const own = view.providers.filter((p) => p.owner !== null);
@@ -406,6 +449,14 @@ whenSignedOut(() => {
   status.classList.add("error");
   status.replaceChildren("Your sign-in expired. ", signInAgainLink());
   status.hidden = false;
+});
+
+mountNav({
+  onSignOutError: (err) => {
+    status.classList.add("error");
+    status.textContent = `Could not sign out: ${err.message}`;
+    status.hidden = false;
+  },
 });
 
 async function start() {

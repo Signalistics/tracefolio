@@ -52,7 +52,7 @@ The gallery's **Models** link opens the Models page. There you choose a model fo
 of your own for a cloud service such as OpenAI or Anthropic (with model names typed by hand when the
 service will not list them for your key), and press **Test** to check that a choice works. A model
 that does not take a thinking level answers with its provider's error; leave the level unset for it.
-The picker in the gallery's header and the viewer's top bar, with its search box, sets the model you
+The searchable picker in the viewer's top bar sets the model you
 are using right now. A **remote** mark means requests to that provider leave your network. Only you can use your own
 keys. **Send to Model** in the comments asks the model you are using right now; see
 [Comments](#comments). The roles and what each falls back to when you leave it unset are in

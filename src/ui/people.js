@@ -3,10 +3,14 @@
 // link. Display only: who may do this, and every rule (the last admin, names), is the server's; its
 // messages are shown as they are.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
-import { el } from "./dom.js";
+import { el, wireCopy } from "./dom.js";
+import { mountNav } from "./nav.js";
 
 const status = document.getElementById("folio-people-status");
 const list = document.getElementById("folio-people-list");
+const toggleAdd = document.getElementById("folio-people-toggle");
+const drawer = document.getElementById("folio-people-drawer");
+const cancelAdd = document.getElementById("folio-people-cancel");
 const addForm = document.getElementById("folio-people-add");
 const nameField = document.getElementById("folio-people-name");
 const displayField = document.getElementById("folio-people-display");
@@ -16,6 +20,8 @@ const addError = document.getElementById("folio-people-error");
 const linkBox = document.getElementById("folio-people-link");
 const linkNote = document.getElementById("folio-people-link-note");
 const linkUrl = document.getElementById("folio-people-link-url");
+
+wireCopy(document.getElementById("folio-people-link-copy"), linkUrl);
 
 const ROLES = [["member", "Member"], ["admin", "Admin"]];
 
@@ -32,12 +38,24 @@ function showLink(note, link) {
   linkUrl.select();
 }
 
+toggleAdd.addEventListener("click", () => {
+  drawer.hidden = !drawer.hidden;
+  addError.hidden = true;
+  if (!drawer.hidden) nameField.focus();
+});
+
+cancelAdd.addEventListener("click", () => {
+  addForm.reset();
+  addError.hidden = true;
+  drawer.hidden = true;
+});
+
 // Sends one change and redraws the list; a refusal shows the server's message.
-async function change(control, request) {
+async function change(control, request, savedMessage = "") {
   control.disabled = true;
   try {
     const result = await request();
-    showStatus("", false);
+    showStatus(savedMessage, false);
     await load();
     return result;
   } catch (err) {
@@ -52,8 +70,11 @@ const patch = (name, body) => api(`/api/people/${encodeURIComponent(name)}`, { m
 function person(p) {
   const li = el("li", "row");
   const text = el("div", "row-text");
-  text.append(el("span", "", p.displayName === p.name ? p.name : `${p.displayName} (${p.name})`));
-  const facts = [p.email, p.disabled ? "disabled" : null, p.hasPassword ? null : "no password yet"].filter(Boolean);
+  const title = el("div", "row-title");
+  title.append(el("span", "", p.displayName === p.name ? p.name : `${p.displayName} (${p.name})`));
+  if (p.disabled) title.append(el("span", "badge", "disabled"));
+  text.append(title);
+  const facts = [p.email, p.hasPassword ? null : "no password yet"].filter(Boolean);
   if (facts.length > 0) text.append(el("span", "muted", facts.join(" · ")));
   li.append(text);
 
@@ -66,7 +87,7 @@ function person(p) {
     option.selected = value === p.role;
     role.append(option);
   }
-  role.addEventListener("change", () => change(role, () => patch(p.name, { role: role.value })).then((r) => {
+  role.addEventListener("change", () => change(role, () => patch(p.name, { role: role.value }), `Saved role for ${p.name}.`).then((r) => {
     if (r === null) role.value = p.role;
   }));
 
@@ -76,14 +97,14 @@ function person(p) {
   groups.setAttribute("aria-label", `Groups of ${p.name}`);
   groups.addEventListener("change", () => {
     const names = groups.value.split(",").map((g) => g.trim()).filter((g) => g !== "");
-    change(groups, () => patch(p.name, { groups: names }));
+    change(groups, () => patch(p.name, { groups: names }), `Saved groups for ${p.name}.`);
   });
 
-  const toggle = el("button", "button", p.disabled ? "Enable" : "Disable");
+  const toggle = el("button", "button small plain", p.disabled ? "Enable" : "Disable");
   toggle.type = "button";
   toggle.addEventListener("click", () => change(toggle, () => patch(p.name, { disabled: !p.disabled })));
 
-  const reset = el("button", "button", "Reset link");
+  const reset = el("button", "button small plain", "Reset link");
   reset.type = "button";
   reset.addEventListener("click", async () => {
     const result = await change(reset, () => api(`/api/people/${encodeURIComponent(p.name)}/reset`, { method: "POST" }));
@@ -112,6 +133,7 @@ addForm.addEventListener("submit", async (event) => {
     const { link } = await api("/api/people", { method: "POST", body });
     showLink(`Give ${body.name} this link. It sets their password, works once and expires in 7 days.`, link);
     addForm.reset();
+    drawer.hidden = true;
     await load();
   } catch (err) {
     if (err.code !== SESSION_EXPIRED) {
@@ -129,6 +151,10 @@ whenSignedOut(() => {
   status.hidden = false;
 });
 
+mountNav({
+  onSignOutError: (err) => showStatus(`Could not sign out: ${err.message}`, true),
+});
+
 load().then(() => showStatus("", false), (err) => {
-  if (err.code !== SESSION_EXPIRED) showStatus(`Could not load the people: ${err.message}`, true);
+  if (err.code !== SESSION_EXPIRED) showStatus(err.message, true);
 });

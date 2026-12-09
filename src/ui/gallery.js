@@ -2,8 +2,9 @@
 // artifacts belong to a scope, and their order, are the API's answer.
 import { SESSION_EXPIRED, api, signInAgainLink, whenSignedOut } from "./api.js";
 import { commentCount, fullTime, timeAgo } from "./format.js";
-import { mountPicker } from "./picker.js";
+import { mountNav } from "./nav.js";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
 const SEARCH_DELAY_MS = 250;
 const EMPTY = {
   mine: "Nothing published yet.",
@@ -25,6 +26,26 @@ let query = params.get("q") ?? "";
 let cursor = null;
 let request = 0; // only the newest request may draw, so a slow answer never overwrites a newer one
 
+function thumbPlaceholder() {
+  const wrap = document.createElement("div");
+  wrap.className = "card-thumb-placeholder";
+  wrap.setAttribute("aria-hidden", "true");
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  const rect = document.createElementNS(SVG_NS, "rect");
+  rect.setAttribute("x", "3");
+  rect.setAttribute("y", "3");
+  rect.setAttribute("width", "18");
+  rect.setAttribute("height", "18");
+  rect.setAttribute("rx", "2");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M3 9h18M9 21V9");
+  svg.append(rect, path);
+  wrap.append(svg);
+  return wrap;
+}
+
 // `keepRoom` is the page's `thumbnails`: this install can make them, so a card without its picture yet
 // still holds the space and the grid does not jump when it arrives.
 function card(item, keepRoom) {
@@ -41,29 +62,25 @@ function card(item, keepRoom) {
       img.alt = "";
       img.src = item.thumbnail;
       thumb.append(img);
+    } else {
+      thumb.append(thumbPlaceholder());
     }
     a.append(thumb);
   }
 
-  const top = document.createElement("div");
-  top.className = "card-top";
+  const body = document.createElement("div");
+  body.className = "card-body";
+
   const title = document.createElement("h2");
   title.className = "card-title";
   title.textContent = item.title;
-  top.append(title);
-  if (item.icon) {
-    const badge = document.createElement("span");
-    badge.className = "badge";
-    badge.textContent = item.icon;
-    top.append(badge);
-  }
-  a.append(top);
+  body.append(title);
 
   if (item.description) {
     const description = document.createElement("p");
     description.className = "card-description";
     description.textContent = item.description;
-    a.append(description);
+    body.append(description);
   }
 
   const foot = document.createElement("div");
@@ -81,7 +98,8 @@ function card(item, keepRoom) {
     comments.textContent = commentCount(item.openComments);
     foot.append(comments);
   }
-  a.append(foot);
+  body.append(foot);
+  a.append(body);
   return a;
 }
 
@@ -150,6 +168,15 @@ search.addEventListener("input", () => {
   }, SEARCH_DELAY_MS);
 });
 
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
+  event.preventDefault();
+  search.focus();
+  search.select();
+});
+
 more.addEventListener("click", () => load(true));
 
 // A link that names a tab opens it; otherwise the API says which tab this viewer starts on.
@@ -163,24 +190,6 @@ async function openingScope() {
 }
 
 openingScope().then(showTab);
-
-// The header's links: People only when the API says this viewer may manage people, Sign out only with
-// built-in sign-in (behind a gateway, the gateway signs people out).
-const peopleLink = document.getElementById("folio-nav-people");
-const signout = document.getElementById("folio-signout");
-
-signout.addEventListener("click", async () => {
-  signout.disabled = true;
-  try {
-    await api("/api/signout", { method: "POST" });
-    location.assign("/signin");
-  } catch (err) {
-    signout.disabled = false;
-    if (err.code === SESSION_EXPIRED) return;
-    status.textContent = `Could not sign out: ${err.message}`;
-    status.classList.add("error");
-  }
-});
 
 // The update notice: shown when the API gives this viewer one (only admins get it).
 const notice = document.getElementById("folio-update-notice");
@@ -205,15 +214,10 @@ function showNotice(update) {
   notice.hidden = false;
 }
 
-// The model picker in the header, shown when there is a model to pick (picker.js).
-mountPicker(document.getElementById("folio-picker"));
-
-api("/api/account").then((me) => {
-  peopleLink.hidden = !me.canManagePeople;
-  signout.hidden = me.mode !== "builtin";
-  showNotice(me.updateNotice);
-}, (err) => {
-  // The header keeps its Account link, which shows the reason; the library's own load reports the server.
-  if (err.code !== SESSION_EXPIRED) console.error("could not load the account for the header:", err);
+mountNav({
+  onAccount: (me) => showNotice(me.updateNotice),
+  onSignOutError: (err) => {
+    status.textContent = `Could not sign out: ${err.message}`;
+    status.classList.add("error");
+  },
 });
-
