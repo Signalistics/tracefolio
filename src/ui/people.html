@@ -20,26 +20,37 @@
       </span>
       <span class="wordmark">TraceFolio</span>
     </a>
-    <nav class="nav-links" aria-label="Main">
-      <a class="nav-link" href="/">Library</a>
-      <a id="folio-nav-models" class="nav-link" href="/models">Models</a>
-      <a id="folio-nav-people" class="nav-link" href="/people" aria-current="page">People</a>
-      <a id="folio-nav-account" class="nav-link" href="/account">Account</a>
-    </nav>
     <div class="topbar-right">
-      <button id="folio-theme-toggle" class="button plain icon-only" type="button" aria-label="Switch theme"></button>
-      <button id="folio-signout" class="button small" type="button" hidden>Sign out</button>
+      <details id="folio-settings-menu" class="menu settings-menu">
+        <summary id="folio-settings-toggle" class="button plain icon-only" title="Settings" aria-label="Settings">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </summary>
+        <nav class="menu-list" aria-label="Settings">
+          <a id="folio-nav-account" href="/account">Account</a>
+          <a id="folio-nav-theme" href="/account#theme">Theme</a>
+          <a id="folio-nav-models" href="/models" hidden>Models</a>
+          <a id="folio-nav-people" href="/people" aria-current="page">People</a>
+          <div id="folio-nav-signout-sep" class="menu-sep" hidden></div>
+          <button id="folio-signout" class="menu-item danger" type="button" hidden>Sign out</button>
+        </nav>
+      </details>
     </div>
   </div>
 </header>
 <main class="panes">
   <div class="page-header">
     <div>
-      <h1 id="folio-people-heading" class="page-title">People</h1>
+      <h1 id="folio-people-heading" class="page-title">Settings</h1>
       <p class="page-sub">Manage accounts, roles, group memberships, and invite or password reset links.</p>
     </div>
     <button id="folio-people-toggle" class="button small primary" type="button">+ Add a person</button>
   </div>
+  <nav class="settings-nav" aria-label="Settings sections">
+    <a class="settings-tab" href="/account">Account</a>
+    <a class="settings-tab" href="/account#theme">Theme</a>
+    <a class="settings-tab" href="/models" data-settings-admin hidden>Models</a>
+    <a class="settings-tab" href="/people" aria-current="page" data-settings-people>People</a>
+  </nav>
 
   <div id="folio-people-link" class="pane handout" role="status" hidden>
     <p id="folio-people-link-note"></p>

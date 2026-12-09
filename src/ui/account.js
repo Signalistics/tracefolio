@@ -22,6 +22,43 @@ const tokenName = document.getElementById("folio-token-name");
 const tokenError = document.getElementById("folio-token-error");
 const tokenNew = document.getElementById("folio-token-new");
 const tokenValue = document.getElementById("folio-token-value");
+const accountPanes = document.getElementById("folio-account-panes");
+const themeSection = document.getElementById("folio-theme-section");
+const tabAccount = document.getElementById("folio-tab-account");
+const tabTheme = document.getElementById("folio-tab-theme");
+const navAccount = document.getElementById("folio-nav-account");
+const navTheme = document.getElementById("folio-nav-theme");
+
+function syncSettingsSection() {
+  const isTheme = location.hash === "#theme";
+  themeSection.hidden = !isTheme;
+  accountPanes.hidden = isTheme;
+  if (!isTheme) tabAccount?.setAttribute("aria-current", "page");
+  else tabAccount?.removeAttribute("aria-current");
+  if (isTheme) tabTheme?.setAttribute("aria-current", "page");
+  else tabTheme?.removeAttribute("aria-current");
+  if (!isTheme) navAccount?.setAttribute("aria-current", "page");
+  else navAccount?.removeAttribute("aria-current");
+  if (isTheme) navTheme?.setAttribute("aria-current", "page");
+  else navTheme?.removeAttribute("aria-current");
+}
+
+syncSettingsSection();
+window.addEventListener("hashchange", syncSettingsSection);
+tabAccount?.addEventListener("click", (event) => {
+  if (location.pathname === "/account" && location.hash === "#theme") {
+    event.preventDefault();
+    history.replaceState(null, "", "/account");
+    syncSettingsSection();
+  }
+});
+navAccount?.addEventListener("click", (event) => {
+  if (location.pathname === "/account" && location.hash === "#theme") {
+    event.preventDefault();
+    history.replaceState(null, "", "/account");
+    syncSettingsSection();
+  }
+});
 
 wireCopy(document.getElementById("folio-token-copy"), tokenValue);
 

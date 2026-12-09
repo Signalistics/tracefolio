@@ -20,133 +20,182 @@
       </span>
       <span class="wordmark">TraceFolio</span>
     </a>
-    <nav class="nav-links" aria-label="Main">
-      <a class="nav-link" href="/">Library</a>
-      <a id="folio-nav-models" class="nav-link" href="/models">Models</a>
-      <a id="folio-nav-people" class="nav-link" href="/people" hidden>People</a>
-      <a id="folio-nav-account" class="nav-link" href="/account" aria-current="page">Account</a>
-    </nav>
     <div class="topbar-right">
-      <button id="folio-theme-toggle" class="button plain icon-only" type="button" aria-label="Switch theme"></button>
-      <button id="folio-signout" class="button small" type="button" hidden>Sign out</button>
+      <details id="folio-settings-menu" class="menu settings-menu">
+        <summary id="folio-settings-toggle" class="button plain icon-only" title="Settings" aria-label="Settings">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </summary>
+        <nav class="menu-list" aria-label="Settings">
+          <a id="folio-nav-account" href="/account" aria-current="page">Account</a>
+          <a id="folio-nav-theme" href="/account#theme">Theme</a>
+          <a id="folio-nav-models" href="/models" hidden>Models</a>
+          <a id="folio-nav-people" href="/people" hidden>People</a>
+          <div id="folio-nav-signout-sep" class="menu-sep" hidden></div>
+          <button id="folio-signout" class="menu-item danger" type="button" hidden>Sign out</button>
+        </nav>
+      </details>
     </div>
   </div>
 </header>
 <main class="panes">
   <div class="page-header">
     <div>
-      <h1 class="page-title">Account</h1>
-      <p class="page-sub">Profile, agent tokens, active sessions, and server updates.</p>
+      <h1 class="page-title">Settings</h1>
+      <p class="page-sub">Account details, appearance, tokens, and instance administration.</p>
     </div>
   </div>
-  <p id="folio-account-status" class="muted" role="status">Loading…</p>
+  <nav class="settings-nav" aria-label="Settings sections">
+    <a id="folio-tab-account" class="settings-tab" href="/account" aria-current="page">Account</a>
+    <a id="folio-tab-theme" class="settings-tab" href="/account#theme">Theme</a>
+    <a class="settings-tab" href="/models" data-settings-admin hidden>Models</a>
+    <a class="settings-tab" href="/people" data-settings-people hidden>People</a>
+  </nav>
 
-  <section class="pane" aria-labelledby="folio-account-heading">
+  <section id="folio-theme-section" class="pane" aria-labelledby="folio-theme-heading" hidden>
     <div class="pane-head">
       <div class="pane-head-text">
-        <h2 id="folio-account-heading" class="pane-title">Profile</h2>
+        <h2 id="folio-theme-heading" class="pane-title">Theme</h2>
+        <p class="pane-sub">Choose how TraceFolio looks in this browser.</p>
       </div>
     </div>
     <div class="pane-body">
-      <dl class="facts">
-        <dt>Name</dt><dd id="folio-account-name" class="mono"></dd>
-        <dt>Display name</dt><dd id="folio-account-display"></dd>
-        <dt>Email</dt><dd id="folio-account-email"></dd>
-        <dt data-builtin hidden>Role</dt><dd id="folio-account-role" data-builtin hidden></dd>
-      </dl>
+      <div class="theme-choices" role="group" aria-label="Color theme">
+        <button class="theme-card" type="button" data-theme-choice="dark" aria-pressed="true">
+          <div class="theme-preview theme-preview-dark" aria-hidden="true">
+            <div class="theme-preview-bar"></div>
+            <div class="theme-preview-cards"><span></span><span></span><span></span></div>
+          </div>
+          <div class="theme-card-meta">
+            <span class="theme-card-name">Dark</span>
+            <span class="theme-card-state">Active</span>
+          </div>
+          <p class="theme-card-desc">Obsidian slate chrome so artifacts stand out.</p>
+        </button>
+        <button class="theme-card" type="button" data-theme-choice="light" aria-pressed="false">
+          <div class="theme-preview theme-preview-light" aria-hidden="true">
+            <div class="theme-preview-bar"></div>
+            <div class="theme-preview-cards"><span></span><span></span><span></span></div>
+          </div>
+          <div class="theme-card-meta">
+            <span class="theme-card-name">Light</span>
+            <span class="theme-card-state"></span>
+          </div>
+          <p class="theme-card-desc">Crisp cool light canvas for bright workspaces.</p>
+        </button>
+      </div>
     </div>
   </section>
 
-  <section class="pane" aria-labelledby="folio-tokens-heading">
-    <div class="pane-head">
-      <div class="pane-head-text">
-        <h2 id="folio-tokens-heading" class="pane-title">Agent tokens</h2>
-        <p class="pane-sub">A token lets a tool, such as the folio command line, act as you. Each name can be used once, ever.</p>
-      </div>
-    </div>
-    <ul id="folio-tokens" class="rows"></ul>
-    <div id="folio-token-new" class="handout" hidden>
-      <p>Copy this token now. It is shown only this once.</p>
-      <div class="handout-row">
-        <input id="folio-token-value" class="field" readonly aria-label="The new token">
-        <button id="folio-token-copy" class="button small primary" type="button">Copy</button>
-      </div>
-    </div>
-    <div class="pane-drawer">
-      <form id="folio-token-add" class="inline-form" method="post" action="/api/account/tokens">
-        <label class="signin-label" for="folio-token-name">New token name</label>
-        <input id="folio-token-name" class="field" autocapitalize="none" spellcheck="false" required>
-        <button class="button small primary" type="submit">Make token</button>
-      </form>
-      <p id="folio-token-error" class="error" role="alert" hidden></p>
-    </div>
-  </section>
+  <div id="folio-account-panes" class="settings-stack">
+    <p id="folio-account-status" class="muted" role="status">Loading…</p>
 
-  <section id="folio-password-section" class="pane" aria-labelledby="folio-password-heading" data-builtin hidden>
-    <div class="pane-head">
-      <div class="pane-head-text">
-        <h2 id="folio-password-heading" class="pane-title">Password</h2>
-      </div>
-    </div>
-    <div class="pane-body">
-      <form id="folio-password-form" class="stack" method="post" action="/api/account/password">
-        <label class="signin-label" for="folio-password-current">Current password</label>
-        <input id="folio-password-current" class="field" type="password" autocomplete="current-password" required>
-        <label class="signin-label" for="folio-password-new">New password</label>
-        <input id="folio-password-new" class="field" type="password" autocomplete="new-password" required>
-        <label class="signin-label" for="folio-password-confirm">New password again</label>
-        <input id="folio-password-confirm" class="field" type="password" autocomplete="new-password" required>
-        <p id="folio-password-error" class="error" role="alert" hidden></p>
-        <p id="folio-password-done" class="muted" role="status" hidden>Password changed. Your other sessions have been signed out.</p>
-        <div><button class="button small primary" type="submit">Change password</button></div>
-      </form>
-    </div>
-  </section>
-
-  <section id="folio-sessions-section" class="pane" aria-labelledby="folio-sessions-heading" data-builtin hidden>
-    <div class="pane-head">
-      <div class="pane-head-text">
-        <h2 id="folio-sessions-heading" class="pane-title">Sessions</h2>
-        <p class="pane-sub">Where you are signed in. Ending a session signs that browser out.</p>
-      </div>
-    </div>
-    <ul id="folio-sessions" class="rows"></ul>
-    <p id="folio-sessions-error" class="pane-note error" role="alert" hidden></p>
-  </section>
-
-  <section id="folio-updates" class="pane" aria-labelledby="folio-updates-heading" hidden>
-    <div class="pane-head">
-      <div class="pane-head-text">
-        <h2 id="folio-updates-heading" class="pane-title">Updates</h2>
-      </div>
-      <div class="inline-form">
-        <button id="folio-updates-check" class="button small" type="button">Check now</button>
-        <button id="folio-updates-apply" class="button small primary" type="button" hidden></button>
-      </div>
-    </div>
-    <div class="pane-body">
-      <dl class="facts">
-        <dt>This install</dt><dd id="folio-updates-current" class="mono"></dd>
-        <dt>Latest release</dt><dd id="folio-updates-latest"></dd>
-        <dt>Last checked</dt><dd id="folio-updates-checked"></dd>
-      </dl>
-      <p id="folio-updates-state" class="muted" role="status"></p>
-      <pre id="folio-updates-notes" class="release-notes" hidden></pre>
-      <div id="folio-updates-confirm" class="confirm" hidden>
-        <p id="folio-updates-confirm-text"></p>
-        <div class="inline-form">
-          <button id="folio-updates-confirm-go" class="button small primary" type="button"></button>
-          <button id="folio-updates-confirm-cancel" class="button small plain" type="button">Cancel</button>
+    <section class="pane" aria-labelledby="folio-account-heading">
+      <div class="pane-head">
+        <div class="pane-head-text">
+          <h2 id="folio-account-heading" class="pane-title">Profile</h2>
         </div>
       </div>
-      <p id="folio-updates-result" role="status" hidden></p>
-      <p id="folio-updates-error" class="error" role="alert" hidden></p>
-      <label class="switch">
-        <input id="folio-updates-weekly" type="checkbox">
-        Check for a new release once a week
-      </label>
-    </div>
-  </section>
+      <div class="pane-body">
+        <dl class="facts">
+          <dt>Name</dt><dd id="folio-account-name" class="mono"></dd>
+          <dt>Display name</dt><dd id="folio-account-display"></dd>
+          <dt>Email</dt><dd id="folio-account-email"></dd>
+          <dt data-builtin hidden>Role</dt><dd id="folio-account-role" data-builtin hidden></dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="pane" aria-labelledby="folio-tokens-heading">
+      <div class="pane-head">
+        <div class="pane-head-text">
+          <h2 id="folio-tokens-heading" class="pane-title">Agent tokens</h2>
+          <p class="pane-sub">A token lets a tool, such as the folio command line, act as you. Each name can be used once, ever.</p>
+        </div>
+      </div>
+      <ul id="folio-tokens" class="rows"></ul>
+      <div id="folio-token-new" class="handout" hidden>
+        <p>Copy this token now. It is shown only this once.</p>
+        <div class="handout-row">
+          <input id="folio-token-value" class="field" readonly aria-label="The new token">
+          <button id="folio-token-copy" class="button small primary" type="button">Copy</button>
+        </div>
+      </div>
+      <div class="pane-drawer">
+        <form id="folio-token-add" class="inline-form" method="post" action="/api/account/tokens">
+          <label class="signin-label" for="folio-token-name">New token name</label>
+          <input id="folio-token-name" class="field" autocapitalize="none" spellcheck="false" required>
+          <button class="button small primary" type="submit">Make token</button>
+        </form>
+        <p id="folio-token-error" class="error" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <section id="folio-password-section" class="pane" aria-labelledby="folio-password-heading" data-builtin hidden>
+      <div class="pane-head">
+        <div class="pane-head-text">
+          <h2 id="folio-password-heading" class="pane-title">Password</h2>
+        </div>
+      </div>
+      <div class="pane-body">
+        <form id="folio-password-form" class="stack" method="post" action="/api/account/password">
+          <label class="signin-label" for="folio-password-current">Current password</label>
+          <input id="folio-password-current" class="field" type="password" autocomplete="current-password" required>
+          <label class="signin-label" for="folio-password-new">New password</label>
+          <input id="folio-password-new" class="field" type="password" autocomplete="new-password" required>
+          <label class="signin-label" for="folio-password-confirm">New password again</label>
+          <input id="folio-password-confirm" class="field" type="password" autocomplete="new-password" required>
+          <p id="folio-password-error" class="error" role="alert" hidden></p>
+          <p id="folio-password-done" class="muted" role="status" hidden>Password changed. Your other sessions have been signed out.</p>
+          <div><button class="button small primary" type="submit">Change password</button></div>
+        </form>
+      </div>
+    </section>
+
+    <section id="folio-sessions-section" class="pane" aria-labelledby="folio-sessions-heading" data-builtin hidden>
+      <div class="pane-head">
+        <div class="pane-head-text">
+          <h2 id="folio-sessions-heading" class="pane-title">Sessions</h2>
+          <p class="pane-sub">Where you are signed in. Ending a session signs that browser out.</p>
+        </div>
+      </div>
+      <ul id="folio-sessions" class="rows"></ul>
+      <p id="folio-sessions-error" class="pane-note error" role="alert" hidden></p>
+    </section>
+
+    <section id="folio-updates" class="pane" aria-labelledby="folio-updates-heading" hidden>
+      <div class="pane-head">
+        <div class="pane-head-text">
+          <h2 id="folio-updates-heading" class="pane-title">Updates</h2>
+        </div>
+        <div class="inline-form">
+          <button id="folio-updates-check" class="button small" type="button">Check now</button>
+          <button id="folio-updates-apply" class="button small primary" type="button" hidden></button>
+        </div>
+      </div>
+      <div class="pane-body">
+        <dl class="facts">
+          <dt>This install</dt><dd id="folio-updates-current" class="mono"></dd>
+          <dt>Latest release</dt><dd id="folio-updates-latest"></dd>
+          <dt>Last checked</dt><dd id="folio-updates-checked"></dd>
+        </dl>
+        <p id="folio-updates-state" class="muted" role="status"></p>
+        <pre id="folio-updates-notes" class="release-notes" hidden></pre>
+        <div id="folio-updates-confirm" class="confirm" hidden>
+          <p id="folio-updates-confirm-text"></p>
+          <div class="inline-form">
+            <button id="folio-updates-confirm-go" class="button small primary" type="button"></button>
+            <button id="folio-updates-confirm-cancel" class="button small plain" type="button">Cancel</button>
+          </div>
+        </div>
+        <p id="folio-updates-result" role="status" hidden></p>
+        <p id="folio-updates-error" class="error" role="alert" hidden></p>
+        <label class="switch">
+          <input id="folio-updates-weekly" type="checkbox">
+          Check for a new release once a week
+        </label>
+      </div>
+    </section>
+  </div>
 </main>
 </body>
 </html>

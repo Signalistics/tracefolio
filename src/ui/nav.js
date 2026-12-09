@@ -1,12 +1,34 @@
-// Shared top navigation bar behavior for authenticated pages (gallery, models, account, people):
-// admin People link, builtin Sign out button, and optional /api/account callbacks.
+// Shared top navigation bar & Settings gear menu behavior across authenticated pages
+// (gallery, account, models, people): gear dropdown open/close, admin-gated Models and People
+// entries (both in the gear menu and in the Settings subnav), builtin Sign out, and /api/account hooks.
 import { SESSION_EXPIRED, api } from "./api.js";
 
-// Mounts the shared top bar: account-driven links (People, Sign out), and optional
-// callbacks for /api/account data, account load errors, and sign-out errors.
+function wireSettingsMenu() {
+  const menu = document.getElementById("folio-settings-menu");
+  if (!menu) return;
+  menu.addEventListener("click", (event) => {
+    if (event.target.closest("a")) menu.open = false;
+  });
+  document.addEventListener("click", (event) => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && menu.open) {
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+    }
+  });
+}
+
+// Mounts the shared top bar: gear menu interactions, account-driven visibility for Models (admin),
+// People (admin + builtin), and Sign out (builtin), plus optional callbacks.
 export function mountNav({ onAccount = null, onAccountError = null, onSignOutError = null } = {}) {
+  wireSettingsMenu();
+
+  const modelsLink = document.getElementById("folio-nav-models");
   const peopleLink = document.getElementById("folio-nav-people");
   const signout = document.getElementById("folio-signout");
+  const signoutSep = document.getElementById("folio-nav-signout-sep");
 
   if (signout) {
     signout.addEventListener("click", async () => {
@@ -22,8 +44,13 @@ export function mountNav({ onAccount = null, onAccountError = null, onSignOutErr
   }
 
   api("/api/account").then((me) => {
+    if (modelsLink) modelsLink.hidden = !me.isAdmin;
     if (peopleLink) peopleLink.hidden = !me.canManagePeople;
-    if (signout) signout.hidden = me.mode !== "builtin";
+    const builtin = me.mode === "builtin";
+    if (signout) signout.hidden = !builtin;
+    if (signoutSep) signoutSep.hidden = !builtin;
+    for (const el of document.querySelectorAll("[data-settings-admin]")) el.hidden = !me.isAdmin;
+    for (const el of document.querySelectorAll("[data-settings-people]")) el.hidden = !me.canManagePeople;
     onAccount?.(me);
   }, (err) => {
     if (err.code === SESSION_EXPIRED) return;
