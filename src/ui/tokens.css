@@ -172,7 +172,28 @@ textarea {
   cursor: pointer;
   white-space: nowrap;
   text-decoration: none;
+  user-select: none;
   transition: background 110ms, border-color 110ms, color 110ms;
+}
+
+.button .ic {
+  pointer-events: none;
+}
+
+.theme-icon-sun {
+  display: block;
+}
+
+.theme-icon-moon {
+  display: none;
+}
+
+:root[data-theme="light"] .theme-icon-sun {
+  display: none;
+}
+
+:root[data-theme="light"] .theme-icon-moon {
+  display: block;
 }
 
 .button:hover:not(:disabled) {
@@ -308,8 +329,7 @@ select.field {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: var(--header-bg);
-  backdrop-filter: blur(10px);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
