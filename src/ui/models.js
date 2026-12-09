@@ -23,6 +23,9 @@ const words = (labels, value) => labels[value] ?? value;
 
 const $ = (id) => document.getElementById(id);
 const status = $("folio-models-status");
+const emptyCallout = $("folio-models-empty");
+const emptyText = $("folio-models-empty-text");
+const emptyAction = $("folio-models-empty-action");
 const roleList = $("folio-roles");
 const keyList = $("folio-keys");
 const keyToggle = $("folio-key-toggle");
@@ -104,6 +107,11 @@ function editForm({ drawer, toggle, form, title, cancel, error, focusAdd, fill, 
   cancel.addEventListener("click", stop);
   return {
     editing: () => item,
+    openAdd() {
+      if (drawer.hidden || item !== null) openAdd();
+      else focusAdd().focus();
+      drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    },
     start(next, heading) {
       item = next;
       title.textContent = heading;
@@ -428,6 +436,19 @@ function options(select, entries) {
 
 function render() {
   closePopover(false);
+  const noProviders = view.providers.length === 0;
+  emptyCallout.hidden = !noProviders;
+  if (noProviders) {
+    if (view.admin) {
+      emptyText.textContent = "No model providers connected yet. Add a local server (Ollama, llama.cpp, vLLM, or a local proxy) or save a personal cloud key.";
+      emptyAction.textContent = "+ Add a provider";
+      emptyAction.onclick = () => providerEdit.openAdd();
+    } else {
+      emptyText.textContent = "No model providers are configured on this instance yet. Add a personal cloud key below to choose models.";
+      emptyAction.textContent = "+ Add a key";
+      emptyAction.onclick = () => keyEdit.openAdd();
+    }
+  }
   roleList.replaceChildren(...view.roles.map(roleRow));
   // Your own keys and the instance's providers are told apart by the provider's owner.
   const own = view.providers.filter((p) => p.owner !== null);

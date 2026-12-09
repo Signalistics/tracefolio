@@ -158,8 +158,9 @@ describe("the Models page", () => {
       expect(await page.title()).toBe("Models · TraceFolio");
       await visible(page, "#folio-providers-section");
       await visible(page, "#folio-defaults-section");
+      expect(await isHidden(page, "#folio-models-empty")).toBe(false);
       expect(await isHidden(page, "#folio-provider-drawer")).toBe(true);
-      await page.click("#folio-provider-toggle");
+      await page.click("#folio-models-empty-action");
       await visible(page, "#folio-provider-drawer");
       expect(await textOf(page, "#folio-provider-name-hint")).toStartWith("1 to 64 characters: lowercase letters a to z");
       await page.type("#folio-provider-name", "lan");
@@ -168,11 +169,12 @@ describe("the Models page", () => {
       await page.click("#folio-provider-form button[type=submit]");
       await waitForText(page, "#folio-providers", "lan");
       await waitForText(page, "#folio-providers", "2 models");
+      expect(await isHidden(page, "#folio-models-empty")).toBe(true);
       expect(await isHidden(page, "#folio-provider-drawer")).toBe(true);
 
       fake.reset();
       await page.click('#folio-providers button[data-action="refresh"]');
-      await waitForText(page, "#folio-provider-note", "2 models");
+      await waitForText(page, "#folio-provider-note", "2 models found.");
       expect(fake.requests.at(-1)).toMatchObject({ method: "GET", path: "/models" });
 
       await chooseModel(page, `${role("default")} .model-select`, "model-one");

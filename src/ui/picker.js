@@ -205,8 +205,8 @@ export function createModelCombobox({ providers, chosen, empty = null, label, on
       nodes.push(group);
     }
 
-    if (count === 0 && empty === null) {
-      nodes.push(el("p", "combo-empty", "No matching models"));
+    if (count === 0) {
+      nodes.push(el("p", "combo-empty", wanted === "" ? "No models available — add a provider or key first." : "No matching models"));
     }
     list.replaceChildren(...nodes);
   }

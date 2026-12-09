@@ -41,6 +41,11 @@
   </div>
   <p id="folio-models-status" class="muted" role="status">Loading…</p>
 
+  <aside id="folio-models-empty" class="empty-callout" hidden>
+    <p id="folio-models-empty-text"></p>
+    <button id="folio-models-empty-action" class="button small primary" type="button"></button>
+  </aside>
+
   <section id="folio-roles-section" class="pane" aria-labelledby="folio-roles-heading">
     <div class="pane-head">
       <div class="pane-head-text">
@@ -95,10 +100,10 @@
       <form id="folio-provider-form" class="stack model-form" method="post" action="/api/models/providers">
         <h3 id="folio-provider-form-title" class="form-title">Add a provider</h3>
         <label class="signin-label" for="folio-provider-name">Name</label>
-        <input id="folio-provider-name" class="field" autocapitalize="none" spellcheck="false" aria-describedby="folio-provider-name-hint" required>
+        <input id="folio-provider-name" class="field" placeholder="e.g. ollama, deck, vllm" autocapitalize="none" spellcheck="false" aria-describedby="folio-provider-name-hint" required>
         <p id="folio-provider-name-hint" class="muted"></p>
         <label class="signin-label" for="folio-provider-url">Base URL</label>
-        <input id="folio-provider-url" class="field" inputmode="url" autocapitalize="none" spellcheck="false" required>
+        <input id="folio-provider-url" class="field" placeholder="http://127.0.0.1:11434/v1" inputmode="url" autocapitalize="none" spellcheck="false" required>
         <label class="signin-label" for="folio-provider-api">API style</label>
         <select id="folio-provider-api" class="field" required></select>
         <label class="signin-label" for="folio-provider-key">Key (optional)</label>

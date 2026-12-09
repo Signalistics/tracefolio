@@ -1875,6 +1875,24 @@ a.wordmark {
   font-weight: 600;
 }
 
+.empty-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 13px 16px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.empty-callout p {
+  flex: 1 1 18rem;
+  margin: 0;
+  font-size: 13.5px;
+}
+
 .model-form textarea {
   resize: vertical;
   font-family: var(--mono);
