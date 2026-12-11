@@ -19,12 +19,18 @@ accepts ids of 10 to 64 letters, digits, `-` and `_`.
    (up to 256 per call). Save each at its published path.
 4. List its assets (`action: "list", scope: "assets"`, continue with `after`) and fetch each by id with
    `action: "read", path: "<asset id>"`.
-5. Write the folder `<import dir>/<claude id>/`:
+5. If a plain page declares `db`, read its collections and documents and save them as `db.json`
+   (a JSON object mapping each document path, such as `"items/a"`, to its JSON object body). For a
+   per-user private subtree (`data/users/<your-id>/...`, on pages that also declare `user`), write
+   `{self}` in the user-id segment (for example `"data/users/{self}/prefs"`); the importer resolves
+   `{self}` to your TraceFolio viewer id on that artifact.
+6. Write the folder `<import dir>/<claude id>/`:
 
    | File | Contents |
    |---|---|
    | `index.html` and the other published files | at their published paths |
    | `assets/<asset id>.<ext>` | each uploaded asset (the id is 32 lowercase hex characters) |
+   | `db.json` (optional, plain pages declaring `db`) | `{"<collection>/<doc>": { ... }, ...}` |
    | `meta.json` | `{"url", "title", "description", "updated", "type", "capabilities"}`; `type` is the Artifact type name or `null` for a plain page, `capabilities` is an object or `null` |
 
    Plain pages need `index.html`. Typed artifacts (`type` not null) download as claude.ai's viewer
@@ -46,10 +52,17 @@ per folder) and 0 otherwise. Fix the folder and run it again: it picks up where 
 
 What it does:
 
-- **Plain pages:** `index.html` and every other file except `meta.json` and `assets/` are published.
+- **Plain pages:** `index.html` and every other file except `meta.json`, `db.json` and `assets/` are published.
   Capabilities from `meta.json` are stored on the version, except names TraceFolio doesn't take (such as
   `flags`, `paste` and `desktop`): those are left out, and the summary prints one line per artifact
   saying which were dropped (`dropped from <id>: flags, paste`).
+- **Database rows (`db.json`):** for plain pages that declare `db`, each entry in `db.json` is written
+  through the artifact's `db` capability after assets and cross-links are known, so asset URLs and
+  links to other imported artifacts inside string fields are rewritten too. A `{self}` path segment
+  resolves to the importing user's opaque id on that artifact. Each row's hash is recorded in
+  `import-map.json`: unchanged reruns write nothing and leave later edits in TraceFolio intact, and
+  updating `db.json` updates only the changed rows without creating a new page version or deleting
+  rows added in TraceFolio.
 - **Docs:** claude.ai's viewer is not imported. The page is a clean, readable HTML rendering of
   `document.md` with a short notice and a link to the original; `document.md` and `claude-meta.json`
   are kept as files. The artifact type is `docs`.
@@ -74,6 +87,7 @@ left as it is. A symlink inside a folder is skipped and reported, never followed
 
 - Docs are text copies: charts, widgets and other embedded content in the original are not included.
 - Typed artifacts other than docs are placeholders that keep the files; TraceFolio does not show them.
-- `db` rows (an artifact's stored data) are not imported. The `db` capability is kept, so the page
-  works on TraceFolio, but it starts with no data.
+- `db.json` imports only rows that the importing owner may write under the page's `db` rules (use
+  `{self}` for your own private `data/users/{self}/...` rows; other users' private subtrees cannot be
+  imported).
 - Artifacts that were shared with others on claude.ai are imported as private copies.

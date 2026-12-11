@@ -54,7 +54,7 @@ function counting(): { client: FolioClient; writes: string[] } {
       const value = Reflect.get(target, name, receiver);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
-        if (["create", "publish", "uploadAsset"].includes(String(name))) writes.push(String(name));
+        if (["create", "publish", "uploadAsset", "runtime"].includes(String(name))) writes.push(String(name));
         return value.apply(target, args);
       };
     },
@@ -386,5 +386,152 @@ describe("the command", () => {
   test("import-claude needs a directory", async () => {
     expect((await folio("import-claude", join(dir, "nope"))).code).toBe(2);
     expect((await folio("import-claude")).code).toBe(2);
+  });
+});
+
+describe("db rows", () => {
+  const DB_ART = "DbTracker0000000001";
+  const DB_ASSET = "fedcba9876543210fedcba9876543210";
+
+  function makeDbFolder(docs: Record<string, unknown>, capabilities: Record<string, unknown> | null = { db: {}, user: {} }): void {
+    const folder = join(dir, DB_ART);
+    mkdirSync(join(folder, "assets"), { recursive: true });
+    writeFileSync(join(folder, "index.html"), `<title>Tracker</title><img src="https://claude.ai/assets/${DB_ASSET}">`);
+    writeFileSync(join(folder, "assets", `${DB_ASSET}.png`), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    writeFileSync(
+      join(folder, "meta.json"),
+      JSON.stringify({ url: `https://claude.ai/artifact/${DB_ART}`, title: "Tracker", description: null, updated: "2026-12-11", type: null, capabilities }),
+    );
+    writeFileSync(join(folder, "db.json"), JSON.stringify(docs, null, 2));
+  }
+
+  test("imports db.json rows with asset/cross-link rewrites and {self} paths, excluding db.json from files", async () => {
+    makeDbFolder({
+      "items/alpha": {
+        title: "Alpha",
+        count: 3,
+        done: false,
+        note: null,
+        thumb: `https://claude.ai/files/${DB_ASSET}?v=1`,
+        links: [`https://claude.ai/artifact/${DOCS}`, "https://claude.ai/artifact/NotImported00000009"],
+      },
+      "data/users/{self}/prefs": { theme: "dark", nested: { ref: `https://claude.ai/artifact/${PLAIN}` } },
+    });
+
+    const drySpy = counting();
+    const dry = await run({ dryRun: true }, drySpy.client);
+    expect(dry.failed).toEqual([]);
+    expect(dry.dbRows).toBe(2);
+    expect(drySpy.writes).toEqual([]);
+    expect(summarize(dry).out).toContain("db rows 2");
+
+    const report = await run();
+    expect(report.failed).toEqual([]);
+    expect(report.dbRows).toBe(2);
+    expect(summarize(report).out).toContain("db rows 2");
+
+    const id = folioId(DB_ART);
+    const s = await shown(id);
+    expect(Object.keys(s.manifest)).not.toContain("db.json");
+    const assetId = mapOf()[DB_ART].assets[DB_ASSET];
+    expect(assetId).toBeTruthy();
+
+    const alpha = (await client.runtime(id, s.artifact.currentVersion, "db", "get", [{ path: "items/alpha" }])) as { exists: boolean; data: any };
+    expect(alpha.exists).toBe(true);
+    expect(alpha.data).toEqual({
+      title: "Alpha",
+      count: 3,
+      done: false,
+      note: null,
+      thumb: `/_blob/${assetId}`,
+      links: [`${r.app}/a/${folioId(DOCS)}`, "https://claude.ai/artifact/NotImported00000009"],
+    });
+
+    const me = (await client.runtime(id, s.artifact.currentVersion, "user", "me", [])) as { id: string };
+    const prefs = (await client.runtime(id, s.artifact.currentVersion, "db", "get", [{ path: `data/users/${me.id}/prefs` }])) as { exists: boolean; data: any };
+    expect(prefs.exists).toBe(true);
+    expect(prefs.data).toEqual({ theme: "dark", nested: { ref: `${r.app}/a/${folioId(PLAIN)}` } });
+  });
+
+  test("reruns skip unchanged db rows, preserve Folio edits, and update changed rows without bumping version", async () => {
+    makeDbFolder({
+      "items/a": { text: "one" },
+      "items/b": { text: "two" },
+    });
+    const first = await run();
+    expect(first.failed).toEqual([]);
+    expect(first.dbRows).toBe(2);
+
+    const id = folioId(DB_ART);
+    const versionAfterFirst = (await shown(id)).artifact.currentVersion;
+
+    // Simulate live edits in TraceFolio: edit items/a and add a brand-new row items/live.
+    await client.runtime(id, versionAfterFirst, "db", "set", [{ path: "items/a", data: { text: "edited in folio" } }]);
+    await client.runtime(id, versionAfterFirst, "db", "set", [{ path: "items/live", data: { text: "created in folio" } }]);
+
+    // Unchanged rerun makes zero write calls and preserves Folio's live edits.
+    const spy = counting();
+    const second = await run({ dryRun: false }, spy.client);
+    expect(second.failed).toEqual([]);
+    expect(second.imported).toEqual([]);
+    expect(second.dbRows).toBe(0);
+    expect(spy.writes).toEqual([]);
+    expect(((await client.runtime(id, versionAfterFirst, "db", "get", [{ path: "items/a" }])) as any).data).toEqual({ text: "edited in folio" });
+
+    // Edit items/b and add items/c in db.json: only those two rows write, version stays, items/a and items/live stay.
+    writeFileSync(
+      join(dir, DB_ART, "db.json"),
+      JSON.stringify({ "items/a": { text: "one" }, "items/b": { text: "two-v2" }, "items/c": { text: "three" } }),
+    );
+    const dryUpdate = await run({ dryRun: true });
+    expect(dryUpdate.dbRows).toBe(2);
+    expect(dryUpdate.imported.map((i) => i.claudeId)).toEqual([DB_ART]);
+
+    const spyUpdate = counting();
+    const third = await run({ dryRun: false }, spyUpdate.client);
+    expect(third.failed).toEqual([]);
+    expect(third.dbRows).toBe(2);
+    expect(third.imported).toEqual([{ claudeId: DB_ART, folioId: id, version: versionAfterFirst }]);
+    expect(spyUpdate.writes).toEqual(["runtime", "runtime"]);
+    expect((await shown(id)).artifact.currentVersion).toBe(versionAfterFirst);
+
+    expect(((await client.runtime(id, versionAfterFirst, "db", "get", [{ path: "items/a" }])) as any).data).toEqual({ text: "edited in folio" });
+    expect(((await client.runtime(id, versionAfterFirst, "db", "get", [{ path: "items/b" }])) as any).data).toEqual({ text: "two-v2" });
+    expect(((await client.runtime(id, versionAfterFirst, "db", "get", [{ path: "items/c" }])) as any).data).toEqual({ text: "three" });
+    expect(((await client.runtime(id, versionAfterFirst, "db", "get", [{ path: "items/live" }])) as any).data).toEqual({ text: "created in folio" });
+  });
+
+  test("rejects invalid db.json files and missing db capability without stopping other folders", async () => {
+    const cases: [string, string, Record<string, unknown> | null, string][] = [
+      ["BadJsonDb000000001", "{ not json", { db: {} }, "not valid JSON"],
+      ["ArrayDb00000000002", "[]", { db: {} }, "JSON object"],
+      ["OddPathDb000000003", JSON.stringify({ items: { a: 1 } }), { db: {} }, "even number of segments"],
+      ["BadSelfDb000000004", JSON.stringify({ "data/{self}x/a/b": { a: 1 } }), { db: {} }, "db.json path"],
+      ["ScalarRowDb0000005", JSON.stringify({ "items/a": "nope" }), { db: {} }, "must be a JSON object"],
+      ["NoCapDb00000000006", JSON.stringify({ "items/a": { x: 1 } }), { downloads: {} }, "does not declare db"],
+      ["NoUserSelfDb000007", JSON.stringify({ "data/users/{self}/prefs": { x: 1 } }), { db: {} }, "does not declare user"],
+    ];
+    for (const [id, dbText, caps] of cases) {
+      mkdirSync(join(dir, id));
+      writeFileSync(join(dir, id, "index.html"), `<title>${id}</title>`);
+      writeFileSync(join(dir, id, "meta.json"), JSON.stringify({ url: `https://claude.ai/artifact/${id}`, title: id, description: null, updated: "x", type: null, capabilities: caps }));
+      writeFileSync(join(dir, id, "db.json"), dbText);
+    }
+    // Non-empty db.json on a typed artifact is also refused.
+    writeFileSync(join(dir, DOCS, "db.json"), JSON.stringify({ "items/a": { x: 1 } }));
+
+    const report = await run();
+    const failures = Object.fromEntries(report.failed.map((f) => [f.claudeId, f.error]));
+    for (const [id, , , expected] of cases) expect(failures[id]).toContain(expected);
+    expect(failures[DOCS]).toContain("typed artifacts cannot import db.json rows");
+    expect(report.imported.map((i) => i.claudeId).sort()).toEqual([DESIGN, PLAIN].sort());
+  });
+
+  test("damaged db field in import-map.json refuses to run", async () => {
+    await run();
+    const map = mapOf();
+    map[PLAIN].db = { "items/a": 123 };
+    writeFileSync(join(dir, "import-map.json"), JSON.stringify(map));
+    await expect(run()).rejects.toThrow(/damaged/);
   });
 });
