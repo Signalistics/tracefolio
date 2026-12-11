@@ -34,6 +34,10 @@ function signedOut() {
   return new ApiError(401, SESSION_EXPIRED, "Your sign-in expired");
 }
 
+export function notifySignedOut() {
+  onSignedOut();
+}
+
 // Returns the parsed body and the response, so a caller can read a header such as Date.
 // A FormData body goes as multipart, as the browser encodes it; a Blob goes as it is, under the
 // `headers` given (its Content-Type among them); any other body as JSON.

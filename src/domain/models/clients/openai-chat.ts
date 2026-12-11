@@ -11,7 +11,10 @@ export const dataUrl = (image: NonNullable<AskMessage["images"]>[number]): strin
 
 function content(m: AskMessage) {
   if (m.images === undefined || m.images.length === 0) return m.text;
-  return [{ type: "text", text: m.text }, ...m.images.map((i) => ({ type: "image_url", image_url: { url: dataUrl(i) } }))];
+  const parts: unknown[] = [];
+  if (m.text.length > 0) parts.push({ type: "text", text: m.text });
+  for (const i of m.images) parts.push({ type: "image_url", image_url: { url: dataUrl(i) } });
+  return parts;
 }
 
 type Chunk = { choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[]; error?: unknown };
@@ -34,6 +37,8 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
     messages: req.messages.map((m) => ({ role: m.role, content: content(m) })),
     stream: req.stream,
     ...(req.level === null ? {} : { reasoning_effort: req.level }),
+    ...(req.maxTokens === undefined ? {} : req.level === null ? { max_tokens: req.maxTokens } : { max_completion_tokens: req.maxTokens }),
+    ...(req.temperature === undefined || req.level !== null ? {} : { temperature: req.temperature }),
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/chat/completions`, method: "POST", headers: bearer(req.key), body });
   if (!req.stream) {

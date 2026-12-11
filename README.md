@@ -80,10 +80,11 @@ Every call is described in [The page API](docs/page-api.md).
 | `assets` | upload, list and delete the page's own files |
 | `downloads` | offer the viewer a file to save |
 | `room` | ephemeral live presence, broadcasts and named sub-rooms between open views |
-| `permissions` | which of these the view serves |
+| `sample` | ask the viewer's configured AI model (with per-page consent, streaming, tiers, and vision) |
+| `permissions` | check, request, and manage page permissions (such as `sample` consent) |
 | `localStorage`, `sessionStorage` | the browser's storage, kept on the server per person |
 
-`comments`, `sample`, `tts`, `dictation`, `files` and `mcp` are not available on TraceFolio:
+`comments`, `tts`, `dictation`, `files` and `mcp` are not available on TraceFolio:
 they always give `null`. The viewer itself has comments; a page cannot read or post them.
 
 ## Support

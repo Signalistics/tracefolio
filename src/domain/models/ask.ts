@@ -20,6 +20,8 @@ export type AskInput = {
   slot?: Slot;
   choice?: ModelChoice;
   messages: AskMessage[];
+  maxTokens?: number;
+  temperature?: number;
   onText?: (whole: string, delta: string) => void; // given: the answer is streamed and each piece passed on
   signal?: AbortSignal;
 };
@@ -131,7 +133,18 @@ async function run(db: Database, cfg: Pick<Config, "modelSecret">, person: strin
   const { onText } = input;
   const { text, finish } = await exchange(provider, key, ms, input.signal, async (signal) => {
     let whole = "";
-    const req = { baseUrl: provider.baseUrl, key, model: choice.model, level: choice.level, messages, stream: onText !== undefined, signal, fetchImpl };
+    const req = {
+      baseUrl: provider.baseUrl,
+      key,
+      model: choice.model,
+      level: choice.level,
+      messages,
+      maxTokens: input.maxTokens,
+      temperature: input.temperature,
+      stream: onText !== undefined,
+      signal,
+      fetchImpl,
+    };
     // Driven by hand: `for await` would drop the client's return value, which says how the answer ended.
     const sending = CLIENTS[provider.api].send(req);
     try {

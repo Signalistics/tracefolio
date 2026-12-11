@@ -7,6 +7,6 @@ export function permissions({ call }: Bridge): FolioPermissions {
     // One cast for `state`'s two overloads: the server's answer is the map without a name, the state with one.
     state: ((name?: string) => call("permissions", "state", name === undefined ? [] : [name])) as FolioPermissions["state"],
     request: (names?: readonly string[]) => call("permissions", "request", names === undefined ? [] : [names]) as ReturnType<FolioPermissions["request"]>,
-    manage: () => call("permissions", "manage", []) as Promise<never>,
+    manage: () => call("permissions", "manage", []).then(() => undefined),
   };
 }

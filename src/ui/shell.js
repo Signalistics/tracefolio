@@ -29,9 +29,14 @@ const title = $("folio-title");
 const versionPicker = $("folio-version");
 const pinButton = $("folio-pin");
 const reloadButton = $("folio-reload");
+const permissionsButton = $("folio-permissions");
 const shareButton = $("folio-share");
 const exportMenu = $("folio-export");
 const status = $("folio-status");
+const permissionsDialog = $("folio-permissions-dialog");
+const permissionsList = $("folio-permissions-list");
+const permissionsEmpty = $("folio-permissions-empty");
+const permissionsStatus = $("folio-permissions-status");
 const shareDialog = $("folio-share-dialog");
 const grantList = $("folio-grants");
 const shareEmpty = $("folio-share-empty");
@@ -121,6 +126,9 @@ function closeView(heading, text, action) {
   comments?.withdraw();
   unfollow();
   withdrawLink();
+  bridge.end();
+  if (permissionsDialog.open) permissionsDialog.close();
+  permissionsButton.hidden = true;
   clearTimeout(refreshTimer);
   clearInterval(accessTimer);
   frameLink = null;
@@ -305,10 +313,99 @@ async function checkLoad() {
 
 frame.addEventListener("load", checkLoad);
 
+// ---- permissions dialog ----
+
+function permissionMeta(entry) {
+  if (entry.capability !== "sample") return "";
+  const d = entry.detail;
+  if (!d?.configured) return "No default model configured (Settings → Models)";
+  if (d.remote) return `${d.model} via ${d.provider} (remote — prompts leave this machine)`;
+  if (d.anyRemote) return `${d.model} via ${d.provider} (local default; other tiers remote)`;
+  return `${d.model} via ${d.provider} (local)`;
+}
+
+function renderPermissionRow(entry) {
+  const li = document.createElement("li");
+  li.className = "perm-row";
+  const infoBox = document.createElement("div");
+  infoBox.className = "perm-info";
+  const name = document.createElement("span");
+  name.className = "perm-name";
+  name.textContent = entry.capability === "sample" ? "AI model access (sample)" : entry.capability;
+  const meta = document.createElement("span");
+  meta.className = "perm-meta";
+  meta.textContent = permissionMeta(entry);
+  infoBox.append(name, meta);
+
+  const actions = document.createElement("div");
+  actions.className = "perm-actions";
+  for (const [state, label] of [["granted", "Allow"], ["prompt", "Ask"], ["denied", "Deny"]]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "button small";
+    btn.textContent = label;
+    btn.setAttribute("aria-pressed", String(entry.state === state));
+    btn.addEventListener("click", () => updatePermission(entry.capability, state));
+    actions.append(btn);
+  }
+  li.append(infoBox, actions);
+  return li;
+}
+
+async function refreshPermissionsDialog() {
+  if (!frameLink) return;
+  permissionsStatus.textContent = "";
+  permissionsStatus.classList.remove("error");
+  try {
+    const { permissions } = await api(`${base}/permissions?v=${frameLink.version}`);
+    permissionsEmpty.hidden = permissions.length > 0;
+    permissionsList.replaceChildren(...permissions.map(renderPermissionRow));
+  } catch (err) {
+    permissionsStatus.textContent = err.message;
+    permissionsStatus.classList.add("error");
+  }
+}
+
+async function updatePermission(cap, state) {
+  permissionsStatus.textContent = "Saving…";
+  permissionsStatus.classList.remove("error");
+  try {
+    await api(`${base}/permissions/${encodeURIComponent(cap)}`, { method: "PUT", body: { state } });
+    await refreshPermissionsDialog();
+    permissionsStatus.textContent = "Saved";
+  } catch (err) {
+    permissionsStatus.textContent = err.message;
+    permissionsStatus.classList.add("error");
+  }
+}
+
+async function openPermissionsDialog() {
+  await refreshPermissionsDialog();
+  if (!permissionsDialog.open) permissionsDialog.showModal();
+  return new Promise((resolve) => {
+    permissionsDialog.addEventListener("close", () => resolve(), { once: true });
+  });
+}
+
+permissionsButton.addEventListener("click", () => void openPermissionsDialog());
+$("folio-permissions-close").addEventListener("click", () => permissionsDialog.close());
+
 // The page's capabilities: its calls go through the shell, which alone acts as the viewer.
 const bridge = startBridge(frame, base, () => frameLink, {
-  onPublished: publishedByThisView, onMoveToLive: moveToLive, declineCooldownMs: DECLINE_COOLDOWN_MS,
+  onPublished: publishedByThisView,
+  onMoveToLive: moveToLive,
+  declineCooldownMs: DECLINE_COOLDOWN_MS,
   onComments: (method, args) => comments?.fromPage(method, args),
+  onInit: (init) => {
+    const hasGated = init.serve.includes("sample");
+    permissionsButton.hidden = !hasGated;
+    if (!hasGated && permissionsDialog.open) permissionsDialog.close();
+    else if (hasGated && permissionsDialog.open) void refreshPermissionsDialog();
+  },
+  onManagePermissions: () => openPermissionsDialog(),
+  onConsentChanged: () => {
+    if (permissionsDialog.open) void refreshPermissionsDialog();
+  },
 });
 
 // ---- live updates ----

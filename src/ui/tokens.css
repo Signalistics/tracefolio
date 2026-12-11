@@ -2186,3 +2186,59 @@ a.wordmark {
     max-width: 100%;
   }
 }
+
+/* ---- permissions & consent dialogs ---- */
+.consent-detail {
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.92rem;
+  color: var(--text);
+}
+.consent-detail.remote {
+  border-color: var(--accent-border);
+}
+.permissions-list {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.perm-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.perm-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.perm-meta {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.perm-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.perm-actions .button[aria-pressed="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}

@@ -33,7 +33,8 @@ version.
   token that expires after 12 hours by default (`FOLIO_VIEW_TOKEN_TTL`). Changing who an artifact is
   shared with ends the links already handed out for it, and so does disabling an account.
 - **Pages cannot load or fetch from other sites.** The content site's Content-Security-Policy lets a
-  page load and fetch only from the content site itself. (Forms and popups after a click are another
+  page load and fetch only from the content site itself, and its `Permissions-Policy` blocks direct
+  access to camera, microphone, geolocation, display capture and motion sensors. (Forms and popups after a click are another
   matter; see below.) Scripts and styles from a few public CDNs are
   copied to the server when a page is published, so pages that use them still work.
 - **Secrets are stored as hashes.** Passwords are hashed with argon2id. Sign-in sessions and agent
@@ -60,6 +61,13 @@ version.
   current version, and the reconnect token stays in the viewer shell (never sent to the sandboxed
   frame). Removing a share, removing a group, disabling an account, ending a session or republishing
   without `room` closes active room sockets immediately with `revoked`.
+- **Page model calls (`sample`) require explicit viewer consent.** `POST /api/artifacts/:id/sample`
+  is person-only, enforces that both the viewed and current versions declare `sample`, and refuses
+  calls (`consent_required` / `not_granted`) until the viewer explicitly clicks **Allow** for that
+  artifact in the viewer shell's consent dialog (which names the provider, model, and whether it is
+  local or remote). Calls use the acting viewer's own roles and keys, are capped at 3 concurrent
+  requests per viewer and 262,144 characters per reply, redact provider keys and instance URLs on errors, and
+  abort upstream requests immediately if consent is revoked, access is withdrawn, or the page closes.
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.

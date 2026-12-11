@@ -12,7 +12,10 @@ export { models } from "./openai-chat";
 
 function content(m: AskMessage) {
   if (m.images === undefined || m.images.length === 0) return m.text;
-  return [{ type: "input_text", text: m.text }, ...m.images.map((i) => ({ type: "input_image", image_url: dataUrl(i) }))];
+  const parts: unknown[] = [];
+  if (m.text.length > 0) parts.push({ type: "input_text", text: m.text });
+  for (const i of m.images) parts.push({ type: "input_image", image_url: dataUrl(i) });
+  return parts;
 }
 
 type IncompleteDetails = { reason?: unknown } | null;
@@ -42,6 +45,8 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
     stream: req.stream,
     store: false, // nothing kept on the provider's side
     ...(req.level === null ? {} : { reasoning: { effort: req.level } }),
+    ...(req.maxTokens === undefined ? {} : { max_output_tokens: req.maxTokens }),
+    ...(req.temperature === undefined || req.level !== null ? {} : { temperature: req.temperature }),
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/responses`, method: "POST", headers: bearer(req.key), body });
   if (!req.stream) {

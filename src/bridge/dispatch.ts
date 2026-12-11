@@ -37,6 +37,7 @@ const SERVED: [name: string, when: (caps: Capabilities | null, level: Level | nu
   ["assets", assetsServed], // declared, and the viewer may upload (an editor, or a Contributor where the current version declares upload: "interact")
   ["downloads", (caps) => declares(caps, "downloads")],
   ["room", (caps, _level, current) => declares(caps, "room") && declares(current, "room")],
+  ["sample", (caps, _level, current) => declares(caps, "sample") && declares(current, "sample")],
 ];
 
 export function serveList(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported?: boolean } = {}): string[] {
@@ -44,7 +45,11 @@ export function serveList(db: Database, viewer: Viewer, artifactId: string, v: n
   const level = levelFor(db, viewer, artifactId);
   const current = getVersion(db, artifactId, undefined)?.capabilities ?? null;
   return SERVED
-    .filter(([name, when]) => (!opts.exported || name !== "room") && when(caps, level, current))
+    .filter(([name, when]) => {
+      if (opts.exported && (name === "room" || name === "sample")) return false;
+      if (name === "sample" && viewer.kind !== "user") return false;
+      return when(caps, level, current);
+    })
     .map(([name]) => name);
 }
 
@@ -55,7 +60,7 @@ function pagePublishes(db: Database, artifactId: string, v: number): boolean {
 }
 
 // What the viewer shell (or an export's binding) tells a page about its view: the runtime's Init. An
-// exported copy cannot publish itself or connect to a live room, whatever the version declares.
+// exported copy cannot publish itself, connect to a live room, or call a model, whatever the version declares.
 export function initFor(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported: boolean }) {
   if (levelFor(db, viewer, artifactId) === null) throw new CallError("revoked", "this view's access was withdrawn");
   return { artifactId, version: v, serve: serveList(db, viewer, artifactId, v, opts), publish: !opts.exported && pagePublishes(db, artifactId, v) };
@@ -84,7 +89,7 @@ export async function dispatch(
   if (!serve.includes(call.cap)) throw new CallError("unavailable", `${JSON.stringify(call.cap)} is not served on this view`);
   switch (call.cap) {
     case "permissions":
-      return permissionsCall(call.method, call.args, serve);
+      return permissionsCall(db, viewer, artifactId, call.method, call.args, serve);
     case "user":
       return userCall(db, cfg, viewer, artifactId, v, call);
     case "db":

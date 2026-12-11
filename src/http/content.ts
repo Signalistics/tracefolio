@@ -53,6 +53,7 @@ function securityHeaders(cfg: Config): Record<string, string> {
       `frame-ancestors ${cfg.publicAppOrigin}; sandbox ${SANDBOX_TOKENS}`,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), display-capture=(), accelerometer=(), gyroscope=(), magnetometer=()",
   };
 }
 const IMMUTABLE = "public, max-age=31536000, immutable";

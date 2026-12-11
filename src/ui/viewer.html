@@ -20,6 +20,7 @@
     <select id="folio-version" class="field" aria-label="Version" disabled></select>
     <button id="folio-pin" class="button small plain" type="button" aria-pressed="false" disabled>Pin</button>
     <button id="folio-reload" class="button small plain" type="button" title="Reload the page" disabled>Reload</button>
+    <button id="folio-permissions" class="button small plain" type="button" hidden>Permissions</button>
     <button id="folio-share" class="button small plain" type="button" hidden>Share</button>
     <details id="folio-export" class="menu" hidden>
       <summary class="button small plain" title="Download this version">Export</summary>
@@ -102,6 +103,28 @@
       <button class="button primary" type="submit" value="save">Save</button>
     </div>
   </form>
+</dialog>
+<dialog id="folio-consent-dialog" class="dialog" aria-labelledby="folio-consent-heading">
+  <form method="dialog">
+    <h2 id="folio-consent-heading">Allow model access?</h2>
+    <p id="folio-consent-lead" class="muted">This page wants to ask your AI model.</p>
+    <p id="folio-consent-detail" class="consent-detail"></p>
+    <p id="folio-consent-note" class="muted"></p>
+    <div class="dialog-foot">
+      <button class="button" type="submit" value="cancel">Not now</button>
+      <button class="button danger" type="submit" value="denied">Deny</button>
+      <button class="button primary" type="submit" value="granted">Allow</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="folio-permissions-dialog" class="dialog" aria-labelledby="folio-permissions-heading">
+  <h2 id="folio-permissions-heading">Page permissions</h2>
+  <p id="folio-permissions-empty" class="muted">This page does not request any gated permissions.</p>
+  <ul id="folio-permissions-list" class="grants permissions-list"></ul>
+  <div class="dialog-foot">
+    <p id="folio-permissions-status" class="muted" role="status"></p>
+    <button id="folio-permissions-close" class="button" type="button">Done</button>
+  </div>
 </dialog>
 </body>
 </html>

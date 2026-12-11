@@ -37,6 +37,7 @@ scripts run.
 | `assets` | the version being shown declares `assets`, and the viewer may use assets under the current version (an Editor or the owner; a Contributor too when it declares `{"upload": "interact"}`) |
 | `downloads` | the version being shown declares `downloads` |
 | `room` | both the version being shown and the current version declare `room`, except in an exported copy |
+| `sample` | both the version being shown and the current version declare `sample`, for a signed-in person (excluded in exported copies and for agent tokens) |
 
 A page declares what it uses when it is published, as a JSON object of name to options: for example
 `{"db": {}, "downloads": true}`. Declaring `permissions`, `desktop`, a name TraceFolio does not know, or both
@@ -324,19 +325,52 @@ Limits: 4 KiB per payload or merged presence (max nesting depth 32), 40 messages
 per view, 16 named rooms per view, and up to 256 peers in a snapshot. Exported copies resolve
 `use("room")` to `null`.
 
+## `sample`
+
+Ask the viewer's configured AI model (from **Settings → Models**). Declare `{"sample": true}` or
+`{"sample": {}}`. As with `room`, `sample` requires the capability on both the viewed version and
+the current version, and resolves `null` on exported copies.
+
+Because prompts may go to a remote provider or spend a viewer's API credits, `sample` requires the
+viewer's consent per artifact. On the first call (or via `permissions.request(["sample"])`), the
+viewer shell shows a dialog naming the provider, model, and whether it is local or remote. The
+viewer's **Allow** or **Deny** choice is saved for that artifact and can be changed anytime from
+**Permissions** in the viewer top bar (or via `permissions.manage()`).
+
+- `complete(request)` takes either a prompt string or `{prompt?, messages?, system?, modelTier?, maxTokens?, temperature?, signal?}`
+  and resolves `{text, finishReason, model}`.
+  - Provide either `prompt` (a non-empty string) or `messages` (1–64 `{role: "user" | "assistant", content, images?}` entries), not both.
+  - `modelTier`: `"default"` → viewer's `default` role, `"quick"` → `smol`, `"complex"` → `think`. When
+    `modelTier` is omitted and any message includes `images`, TraceFolio routes to the viewer's `vision` role
+    (falling back to `default`).
+  - `images` (user messages only): up to 4 `{mediaType, base64}` entries (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, max 5 MiB decoded each).
+  - `maxTokens`: optional integer `1..16384`. `temperature`: optional finite number `0..2` (clamped to `1` on Anthropic providers; omitted on thinking/reasoning roles).
+  - `signal`: optional `AbortSignal` to cancel an in-flight call.
+- `stream(request, onChunk?)` sends the same request with streaming enabled, calling `onChunk({delta, text})`
+  as tokens arrive and resolving the final `{text, finishReason, model}`.
+- Rejects `not_granted` (viewer denied or revoked consent), `invalid_argument`, `unavailable` (no model
+  configured or capability removed), `rate_limited` (at most 3 concurrent `sample` requests per viewer),
+  `timeout`, `aborted`, `upstream_error`, or `revoked`.
+
+Limits: 64 messages, 200,000 prompt characters, 4 images (5 MiB each), 262,144 reply characters, and 3
+concurrent requests per viewer.
+
 ## `permissions`
 
-Built in, and never declared. Nothing on TraceFolio needs the viewer's consent, so every name the view serves
-is `"granted"` and every other is `"unavailable"`, and no dialog is shown.
+Built in, and never declared. Capabilities that ask the viewer before running (currently `sample`)
+report `"prompt"`, `"granted"`, or `"denied"`; other served capabilities report `"granted"`;
+unserved capabilities report `"unavailable"`.
 
-- `state()` resolves an object of every served name, each `"granted"`; `state(name)` resolves that
+- `state()` resolves an object of every served name mapped to its state; `state(name)` resolves that
   name's state.
-- `request(names?)` resolves the same states, for the names given or for every served name.
-- `manage()` rejects `unavailable`: TraceFolio has no permissions panel.
+- `request(names?)` asks the viewer for consent for any named capability currently in `"prompt"` state
+  (showing the viewer shell's consent dialog), and resolves the resulting state map.
+- `manage()` opens the viewer shell's **Permissions** dialog for this page and resolves when it closes
+  (rejects `unavailable` on exported copies where no viewer dialog exists).
 
 ## Names TraceFolio does not serve
 
-Each of these resolves `null`: `comments`, `sample`, `tts`, `dictation`, `files` and `mcp`. They
+Each of these resolves `null`: `comments`, `tts`, `dictation`, `files` and `mcp`. They
 may be declared, and the declaration is kept with the version, but they do nothing. TraceFolio's
 viewer has comments of its own (see [Comments](README.md#comments)), but a page cannot read, post
 or open them.
@@ -380,4 +414,4 @@ setting items as properties), with these differences:
   a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
-  `not_granted`, live listeners hear no changes, and `use("room")` resolves `null`. `publish`, `edit` and `sync` reject `not_granted`.
+  `not_granted`, live listeners hear no changes, and `use("room")` and `use("sample")` resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.

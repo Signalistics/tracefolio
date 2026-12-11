@@ -17,6 +17,8 @@ export type SendRequest = {
   model: string;
   level: Level | null;
   messages: AskMessage[];
+  maxTokens?: number;
+  temperature?: number;
   stream: boolean;
   signal: AbortSignal;
   fetchImpl: typeof fetch;

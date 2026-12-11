@@ -15,15 +15,17 @@ const MAX_LISTED = 1000; // the list comes in pages of 20 unless asked for more;
 
 const headers = (key: string | null): Record<string, string> => ({ "anthropic-version": VERSION, ...(key === null ? {} : { "x-api-key": key }) });
 
-function thinking(level: Level | null) {
-  if (level === null) return { max_tokens: ANSWER_TOKENS };
-  return { max_tokens: THINKING_TOKENS, thinking: { type: "adaptive" }, output_config: { effort: level } };
+function thinking(level: Level | null, maxTokens?: number) {
+  if (level === null) return { max_tokens: maxTokens ?? ANSWER_TOKENS };
+  return { max_tokens: Math.max(THINKING_TOKENS, maxTokens ?? 0), thinking: { type: "adaptive" }, output_config: { effort: level } };
 }
 
 // Images before the text that asks about them, as Anthropic advises.
 function content(m: AskMessage) {
   if (m.images === undefined || m.images.length === 0) return m.text;
-  return [...m.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mediaType, data: i.base64 } })), { type: "text", text: m.text }];
+  const parts: unknown[] = m.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mediaType, data: i.base64 } }));
+  if (m.text.length > 0) parts.push({ type: "text", text: m.text });
+  return parts;
 }
 
 type Event = { type?: unknown; delta?: { type?: unknown; text?: unknown; stop_reason?: unknown }; error?: unknown };
@@ -43,7 +45,8 @@ export async function* send(req: SendRequest): AsyncGenerator<string, Finish> {
     ...(system.length === 0 ? {} : { system: system.join("\n\n") }),
     messages: req.messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: content(m) })),
     stream: req.stream,
-    ...thinking(req.level),
+    ...thinking(req.level, req.maxTokens),
+    ...(req.temperature === undefined || req.level !== null ? {} : { temperature: Math.min(1, req.temperature) }),
   };
   const res = await call({ fetchImpl: req.fetchImpl, signal: req.signal, url: `${req.baseUrl}/v1/messages`, method: "POST", headers: headers(req.key), body });
   if (!req.stream) {

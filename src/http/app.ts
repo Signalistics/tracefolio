@@ -28,8 +28,10 @@ import { checkDownload } from "../domain/downloads";
 import type { RoomPeerMeta } from "../domain/room/hub";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
+import { listConsentPermissions, setConsent } from "../domain/permissions";
 import { isPinned, pin, unpin } from "../domain/pins";
 import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
+import { SampleError, prepareSample } from "../domain/sample";
 import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
@@ -874,6 +876,99 @@ export function appHandler(
     return json({ value });
   };
 
+  const listPermissionsRoute = (url: URL, id: string, viewer: Viewer): Response => {
+    requirePerson(viewer);
+    requireLevel(db, viewer, id, "view");
+    const requested = integerParam(url.searchParams.get("v"), "v");
+    const ver = getVersion(db, id, requested);
+    if (!ver) throw notFound();
+    const serve = serveList(db, viewer, id, ver.n);
+    return json({ permissions: listConsentPermissions(db, viewer, id, serve) });
+  };
+
+  const setPermissionRoute = async (req: Request, id: string, cap: string, viewer: Viewer): Promise<Response> => {
+    requirePerson(viewer);
+    requireLevel(db, viewer, id, "view");
+    const { state } = await readFields(req, ["state"], 'send {"state": "granted" | "denied" | "prompt"}');
+    return json(setConsent(db, actingUser(viewer), id, cap, state));
+  };
+
+  const sampleRoute = async (req: Request, url: URL, id: string, viewer: Viewer, server?: AddressSource): Promise<Response> => {
+    requirePerson(viewer);
+    requireLevel(db, viewer, id, "view");
+    const requested = integerParam(url.searchParams.get("v"), "v");
+    const ver = getVersion(db, id, requested);
+    if (!ver) throw notFound();
+    const body = await readJson(req);
+    const prepared = prepareSample(db, cfg, viewer, id, ver.n, body);
+    try {
+      server?.timeout?.(req, 0);
+      if (!prepared.stream) {
+        return json(await prepared.run({ signal: req.signal }));
+      }
+      const enc = new TextEncoder();
+      const sseLine = (event: string, data: unknown) => enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      const abort = new AbortController();
+      const signal = AbortSignal.any([req.signal, abort.signal]);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let closed = false;
+          const send = (event: string, data: unknown) => {
+            if (closed) return;
+            try {
+              controller.enqueue(sseLine(event, data));
+            } catch {
+              closed = true;
+              abort.abort();
+            }
+          };
+          const close = () => {
+            if (closed) return;
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+          };
+          void prepared
+            .run({
+              signal,
+              onDelta: (whole, delta) => send("delta", { delta, text: whole }),
+            })
+            .then(
+              (result) => {
+                send("done", result);
+                close();
+              },
+              (err) => {
+                const payload =
+                  err instanceof SampleError
+                    ? { code: err.code, message: err.message }
+                    : { code: "upstream_error", message: "internal error" };
+                if (!(err instanceof SampleError)) console.error("sample stream:", err);
+                send("error", payload);
+                close();
+              },
+            );
+        },
+        cancel() {
+          abort.abort();
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    } catch (err) {
+      prepared.release();
+      throw err;
+    }
+  };
+
   const viewToken = (url: URL, id: string, viewer: Viewer): Response => {
     requireLevel(db, viewer, id, "view");
     const requested = integerParam(url.searchParams.get("v"), "v");
@@ -1137,6 +1232,10 @@ export function appHandler(
         DELETE: () => deleteAssetRoute(id, assetId, viewer),
       });
     }
+    const permCap = /^permissions\/([a-z0-9_-]{1,32})$/.exec(rest)?.[1];
+    if (permCap !== undefined) {
+      return byMethod(req, { PUT: () => setPermissionRoute(req, id, permCap, viewer) });
+    }
     switch (rest) {
       case "versions":
         return byMethod(req, { POST: () => publish(req, id, viewer) });
@@ -1144,6 +1243,10 @@ export function appHandler(
         return byMethod(req, { POST: () => restore(id, viewer) });
       case "grants":
         return byMethod(req, { PUT: () => putGrants(req, id, viewer) });
+      case "permissions":
+        return byMethod(req, { GET: () => listPermissionsRoute(url, id, viewer) });
+      case "sample":
+        return byMethod(req, { POST: () => sampleRoute(req, url, id, viewer, server) });
       case "pin":
         return byMethod(req, {
           POST: () => {

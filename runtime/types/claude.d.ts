@@ -19,6 +19,7 @@ interface FolioCapabilities {
   assets: FolioAssets;
   downloads: FolioDownloads;
   room: FolioRoom;
+  sample: FolioSample;
   permissions: FolioPermissions;
 }
 
@@ -26,7 +27,7 @@ interface FolioCapabilities {
  * Names Folio does not serve: `use()` resolves null for each. All but `desktop` may still be declared
  * (the declaration is stored with the version); declaring `desktop` refuses the publish.
  */
-type FolioUnservedCapability = "comments" | "sample" | "tts" | "dictation" | "files" | "mcp" | "desktop";
+type FolioUnservedCapability = "comments" | "tts" | "dictation" | "files" | "mcp" | "desktop";
 
 interface FolioClaude {
   /**

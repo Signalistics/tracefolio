@@ -89,6 +89,10 @@ const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL, delivered_at TEXT);
   CREATE INDEX webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
   CREATE INDEX webhook_deliveries_hook ON webhook_deliveries (webhook_id, created_at DESC);`,
+  // 16: per-(viewer, artifact, capability) consent decisions for capabilities that ask before running (sample, and later tts/dictation/sensors). Absent row = prompt.
+  `CREATE TABLE capability_consents (viewer TEXT NOT NULL, artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    capability TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('granted','denied')), updated_at TEXT NOT NULL,
+    PRIMARY KEY (viewer, artifact_id, capability));`,
 ];
 
 const BUSY_MS = 5000;

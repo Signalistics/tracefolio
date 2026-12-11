@@ -10,7 +10,7 @@
 // (below), the runtime's `storage.flushed`, the page's answer to the shell's flush(),
 // and the runtime's `comments.ui` calls, the page's word to the shell's comments (comments.js), which
 // never reach the server. Everything else is the server's to decide.
-import { ApiError, api } from "./api.js";
+import { ApiError, api, notifySignedOut } from "./api.js";
 import { fileSize } from "./format.js";
 import { capabilityNotGranted, notGranted } from "./refusals.js";
 
@@ -229,15 +229,30 @@ const ROOM_RETRY_MIN_MS = 500;
 const ROOM_RETRY_MAX_MS = 15_000;
 const ROOM_PING_MS = 25_000;
 
-export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLive, declineCooldownMs, onComments }) {
-  let session = null; // {port, version, ready, init, base, publishes, revoked, room}: the channel of the document now in the frame
+export function startBridge(
+  frame,
+  base,
+  linkInFrame,
+  { onPublished, onMoveToLive, declineCooldownMs, onComments, onInit, onManagePermissions, onConsentChanged },
+) {
+  let session = null; // {port, version, ready, init, base, publishes, revoked, room, samples}: the channel of the document now in the frame
   let loadsSinceHello = 0;
   const publishing = new Set(); // publishes on their way, from any document
   let saving = false; // a save is being checked or asked about: the dialog serves one at a time
   let closeDialog = null; // closes the save dialog while it is open
-  let askAgainAt = 0; // when a page that was declined may ask again (Date.now())
+  let closeConsentDialog = null; // closes the consent dialog while it is open (with an optional returnValue)
+  let askAgainAt = 0; // when a page that was declined a save may ask again (Date.now())
+  let consentAskAgainAt = 0; // when a page whose consent dialog was cancelled may ask again
+  let managing = false; // a page-initiated permissions.manage() dialog is open
+  let manageAgainAt = 0; // cooldown after permissions.manage() closes, stopping modal-spam loops
   let lastFlush = 0;
   const flushing = new Map(); // id of a flush request -> the function that settles it
+
+  function closeSamples(mine) {
+    if (!mine?.samples) return;
+    for (const ctrl of mine.samples.values()) ctrl.abort();
+    mine.samples.clear();
+  }
 
   function closeRoom(mine, revoked = false) {
     const state = mine?.room;
@@ -452,9 +467,323 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
   // An answer still on its way to the closed port goes nowhere: that document is gone, and so is its question.
   function end() {
     closeRoom(session, false);
+    closeSamples(session);
     session?.port.close();
     session = null;
     closeDialog?.();
+    closeConsentDialog?.("aborted");
+  }
+
+  // ---- consent prompt & sample capability (runtime/types/sample.d.ts, permissions.d.ts) ----
+
+  function formatConsentDetail(cap, detail) {
+    if (cap !== "sample") return { text: `Capability: ${cap}`, note: "", remote: false };
+    if (!detail?.configured) {
+      return {
+        text: "No model is configured yet.",
+        note: "You can still choose Allow or Deny, then pick a default model under Settings → Models.",
+        remote: false,
+      };
+    }
+    if (detail.remote) {
+      return {
+        text: `Uses remote model ${detail.model} via ${detail.provider}.`,
+        note: "Prompts from this page will leave this machine. You can change this anytime under Permissions.",
+        remote: true,
+      };
+    }
+    if (detail.anyRemote) {
+      return {
+        text: `Default uses local model ${detail.model} via ${detail.provider}; another tier (quick/complex/vision) is remote.`,
+        note: "Prompts sent to remote tiers will leave this machine. You can change this anytime under Permissions.",
+        remote: true,
+      };
+    }
+    return {
+      text: `Uses local model ${detail.model} via ${detail.provider}.`,
+      note: "Runs on your local network. You can change this anytime under Permissions.",
+      remote: false,
+    };
+  }
+
+  function showConsentDialog(cap, detail) {
+    const dialog = document.getElementById("folio-consent-dialog");
+    const heading = document.getElementById("folio-consent-heading");
+    const lead = document.getElementById("folio-consent-lead");
+    const detailEl = document.getElementById("folio-consent-detail");
+    const noteEl = document.getElementById("folio-consent-note");
+    if (!dialog) return Promise.resolve("cancel");
+    heading.textContent = cap === "sample" ? "Allow model access?" : `Allow ${cap}?`;
+    lead.textContent = cap === "sample"
+      ? "This page wants to send prompts to your configured AI model."
+      : `This page wants permission to use ${cap}.`;
+    const formatted = formatConsentDetail(cap, detail);
+    detailEl.textContent = formatted.text;
+    detailEl.classList.toggle("remote", formatted.remote);
+    noteEl.textContent = formatted.note;
+    noteEl.hidden = formatted.note === "";
+    dialog.returnValue = "";
+    return new Promise((resolve, reject) => {
+      const closed = () => {
+        dialog.removeEventListener("close", closed);
+        closeConsentDialog = null;
+        resolve(dialog.returnValue || "cancel");
+      };
+      dialog.addEventListener("close", closed);
+      closeConsentDialog = (reason = "cancel") => dialog.close(reason);
+      try {
+        dialog.showModal();
+      } catch (err) {
+        dialog.removeEventListener("close", closed);
+        closeConsentDialog = null;
+        reject(err);
+      }
+    });
+  }
+
+  // Ensures a single consent dialog per (document, capability) at a time; concurrent callers share
+  // the same decision, and an individual caller's AbortSignal unblocks immediately (closing the
+  // dialog cleanly without cooldown if the last waiter aborted).
+  function promptConsent(mine, cap, signal = null) {
+    if (signal?.aborted) return Promise.resolve("aborted");
+    let entry = mine.consents.get(cap);
+    if (!entry) {
+      const state = { waiters: 0, promise: null };
+      state.promise = (async () => {
+        let info;
+        try {
+          const res = await api(`${base}/permissions?v=${mine.version}`);
+          info = res.permissions?.find((p) => p.capability === cap) ?? null;
+        } catch {
+          return "unavailable";
+        }
+        if (!info) return "unavailable";
+        if (info.state === "granted" || info.state === "denied") return info.state;
+        if (Date.now() < consentAskAgainAt) return "prompt";
+        if (session !== mine || state.waiters <= 0) return "aborted";
+        let choice;
+        try {
+          choice = await showConsentDialog(cap, info.detail);
+        } catch {
+          return "prompt";
+        }
+        if (session !== mine || choice === "aborted") return "aborted";
+        if (choice === "granted" || choice === "denied") {
+          try {
+            await api(`${base}/permissions/${encodeURIComponent(cap)}`, { method: "PUT", body: { state: choice } });
+            onConsentChanged?.();
+            return choice;
+          } catch {
+            return "prompt";
+          }
+        }
+        consentAskAgainAt = Date.now() + declineCooldownMs;
+        return "prompt";
+      })().finally(() => {
+        if (mine.consents.get(cap) === state) mine.consents.delete(cap);
+      });
+      mine.consents.set(cap, state);
+      entry = state;
+    }
+
+    entry.waiters++;
+    const releaseWaiter = () => {
+      entry.waiters--;
+      if (entry.waiters <= 0 && mine.consents.get(cap) === entry) {
+        closeConsentDialog?.("aborted");
+      }
+    };
+
+    if (!signal) {
+      return entry.promise.finally(releaseWaiter);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        releaseWaiter();
+        resolve(val);
+      };
+      const onAbort = () => done("aborted");
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(done);
+    });
+  }
+
+  async function permissionsRequest(mine, version, args) {
+    if (args.length > 1) return { ok: false, error: { code: "invalid_argument", message: "request takes an array of capability names, or nothing" } };
+    const names = args.length === 0 ? null : args[0];
+    if (names !== null && (!Array.isArray(names) || !names.every((n) => typeof n === "string"))) {
+      return { ok: false, error: { code: "invalid_argument", message: "request takes an array of capability names, or nothing" } };
+    }
+    const { value: states } = await api(`${base}/runtime`, {
+      method: "POST",
+      body: { v: version, cap: "permissions", method: "request", args },
+    });
+    const out = { ...states };
+    const askList = [...new Set(names === null ? Object.keys(out) : names)];
+    for (const cap of askList) {
+      if (!Object.hasOwn(out, cap) || out[cap] !== "prompt") continue;
+      if (session !== mine) break;
+      const decision = await promptConsent(mine, cap);
+      out[cap] = decision === "aborted" ? "prompt" : decision;
+    }
+    return { ok: true, value: out };
+  }
+
+  // Line-by-line SSE parser handling both LF and CRLF, arbitrary chunk splits, and EOF flush.
+  async function readSampleStream(mine, callId, res) {
+    if (!res.body) return refusal("upstream_error", "the model stream had no body");
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let tail = "";
+    let eventName = "message";
+    let dataLines = [];
+    let result = null;
+    let streamErr = null;
+
+    const flushEvent = () => {
+      if (dataLines.length === 0) {
+        eventName = "message";
+        return;
+      }
+      const raw = dataLines.join("\n");
+      const name = eventName;
+      eventName = "message";
+      dataLines = [];
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (name === "delta" && session === mine) {
+        mine.port.postMessage({ push: "sample:chunk", data: { callId, delta: parsed.delta, text: parsed.text } });
+      } else if (name === "done") {
+        result = parsed;
+      } else if (name === "error") {
+        streamErr = parsed;
+      }
+    };
+
+    const feedLine = (rawLine) => {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line === "") {
+        flushEvent();
+      } else if (line.startsWith(":")) {
+        // comment / keepalive
+      } else if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    };
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        const text = (value ? decoder.decode(value, { stream: !done }) : "") + (done ? decoder.decode() : "");
+        tail += text;
+        let nl;
+        while ((nl = tail.indexOf("\n")) !== -1) {
+          feedLine(tail.slice(0, nl));
+          tail = tail.slice(nl + 1);
+        }
+        if (done) {
+          if (tail.length > 0) feedLine(tail);
+          flushEvent();
+          break;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (streamErr) return { ok: false, error: { code: streamErr.code ?? "upstream_error", message: streamErr.message ?? "sample failed" } };
+    if (result) return { ok: true, value: result };
+    return refusal("upstream_error", "the model stream ended unexpectedly");
+  }
+
+  async function sampleCall(mine, method, args) {
+    if (method === "abort") {
+      const [callId] = args;
+      if (typeof callId === "string") {
+        mine.samples.get(callId)?.abort();
+        mine.samples.delete(callId);
+      }
+      return { ok: true, value: null };
+    }
+    if (method !== "complete" && method !== "stream") {
+      return refusal("invalid_argument", `unknown sample method ${String(method)}`);
+    }
+    if (!mine.init.serve.includes("sample")) return { ok: false, error: capabilityNotGranted("sample") };
+    const [callId, payload] = args;
+    if (typeof callId !== "string" || !isPlainObject(payload)) {
+      return refusal("invalid_argument", "sample expects a request object");
+    }
+    const stream = method === "stream";
+    const sendOnce = async (controller) => {
+      const res = await fetch(`${base}/sample?v=${mine.version}`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: stream ? "text/event-stream" : "application/json",
+        },
+        body: JSON.stringify({ ...payload, stream }),
+        signal: controller.signal,
+      });
+      if (res.type === "opaqueredirect" || res.status === 401) {
+        notifySignedOut();
+        return { kind: "error", error: { code: "unavailable", message: "Your sign-in expired" } };
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        const err = data?.error ?? { code: "upstream_error", message: res.statusText || `HTTP ${res.status}` };
+        if (res.status === 404 && (err.code === "not_found" || err.code === "revoked")) {
+          return { kind: "error", error: { code: "revoked", message: "this view's access was withdrawn" } };
+        }
+        if (res.status === 413 || err.code === "too_large") {
+          return { kind: "error", error: { code: "invalid_argument", message: err.message ?? "request body is too large" } };
+        }
+        return { kind: "error", error: { code: err.code ?? "upstream_error", message: err.message ?? "sample failed" } };
+      }
+      if (stream) {
+        const streamed = await readSampleStream(mine, callId, res);
+        return streamed.ok ? { kind: "ok", value: streamed.value } : { kind: "error", error: streamed.error };
+      }
+      const data = await res.json();
+      return { kind: "ok", value: data };
+    };
+
+    const controller = new AbortController();
+    mine.samples.set(callId, controller);
+    try {
+      let outcome = await sendOnce(controller);
+      if (outcome.kind === "error" && outcome.error.code === "consent_required") {
+        if (controller.signal.aborted || session !== mine) {
+          return refusal("aborted", "the request was cancelled");
+        }
+        const decision = await promptConsent(mine, "sample", controller.signal);
+        if (controller.signal.aborted || session !== mine || decision === "aborted") {
+          return refusal("aborted", "the request was cancelled");
+        }
+        if (decision !== "granted") {
+          return refusal("not_granted", decision === "denied" ? "model access was denied for this page" : "the viewer declined model access");
+        }
+        outcome = await sendOnce(controller);
+      }
+      return outcome.kind === "ok" ? { ok: true, value: outcome.value } : { ok: false, error: outcome.error };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === "AbortError") {
+        return refusal("aborted", "the request was cancelled");
+      }
+      return refusal("unavailable", String(err?.message ?? err));
+    } finally {
+      mine.samples.delete(callId);
+    }
   }
 
   // Resolves true when the viewer presses Save. Cancel, Escape and the document going away all leave
@@ -593,6 +922,27 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
         reply = { id: msg.id, ...(await save(mine, msg.args)) };
       } else if (msg.cap === "room" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await roomCall(mine, msg.method, msg.args)) };
+      } else if (msg.cap === "sample" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await sampleCall(mine, msg.method, msg.args)) };
+      } else if (msg.cap === "permissions" && msg.method === "request" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await permissionsRequest(mine, version, msg.args)) };
+      } else if (msg.cap === "permissions" && msg.method === "manage" && Array.isArray(msg.args)) {
+        if (msg.args.length > 0) {
+          reply = { id: msg.id, ok: false, error: { code: "invalid_argument", message: "manage takes no arguments" } };
+        } else if (typeof onManagePermissions !== "function" || !mine.init.serve.includes("sample")) {
+          reply = { id: msg.id, ok: false, error: { code: "unavailable", message: "this page has no gated permissions to manage" } };
+        } else if (managing || Date.now() < manageAgainAt) {
+          reply = { id: msg.id, ok: false, error: { code: "rate_limited", message: "the Permissions dialog was just open; wait before asking again" } };
+        } else {
+          managing = true;
+          try {
+            await onManagePermissions();
+          } finally {
+            managing = false;
+            manageAgainAt = Date.now() + declineCooldownMs;
+          }
+          reply = { id: msg.id, ok: true, value: undefined };
+        }
       } else {
         const { value } = await api(`${base}/runtime`, { method: "POST", body: { v: version, cap: msg.cap, method: msg.method, args: msg.args } });
         reply = { id: msg.id, ok: true, value };
@@ -611,6 +961,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     if (mine.revoked) return;
     mine.revoked = true;
     closeRoom(mine, true);
+    closeSamples(mine);
     mine.port.postMessage({ push: "revoked", data: null });
   }
 
@@ -624,7 +975,10 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     const link = linkInFrame();
     if (link === null || !underLink(hello.href, link.src)) return;
     const channel = new MessageChannel();
-    const mine = { port: channel.port1, version: link.version, ready: false, init: null, base: link.version, publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null };
+    const mine = {
+      port: channel.port1, version: link.version, ready: false, init: null, base: link.version,
+      publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null, samples: new Map(), consents: new Map(),
+    };
     session = mine;
     const target = event.source;
     api(`${base}/runtime?v=${link.version}`).then((init) => {
@@ -634,6 +988,7 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
       // "*" because an opaque origin cannot be named; the nonce keeps it from a later document.
       target.postMessage({ type: "folio:init", nonce: hello.nonce, init }, "*", [channel.port2]);
       mine.ready = true;
+      onInit?.(init);
     }, () => {}); // no answer: the page's use() resolves null when its wait runs out
   });
 
@@ -682,5 +1037,5 @@ export function startBridge(frame, base, linkInFrame, { onPublished, onMoveToLiv
     });
   }
 
-  return { push, pushToPage, settled, flush };
+  return { push, pushToPage, settled, flush, end };
 }
