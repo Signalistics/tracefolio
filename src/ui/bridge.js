@@ -192,6 +192,7 @@ const REVOKE_AFTER_MS = 1000;
 // After the viewer declines, the page may not ask again for this long: a page cannot keep the viewer under
 // a dialog by asking in a loop. The shell passes it to startBridge as `declineCooldownMs`.
 export const DECLINE_COOLDOWN_MS = 2000;
+export const GATED_CAPABILITIES = ["sample", "tts"];
 
 const refusal = (code, message) => ({ ok: false, error: { code, message } });
 
@@ -235,12 +236,13 @@ export function startBridge(
   linkInFrame,
   { onPublished, onMoveToLive, declineCooldownMs, onComments, onInit, onManagePermissions, onConsentChanged },
 ) {
-  let session = null; // {port, version, ready, init, base, publishes, revoked, room, samples}: the channel of the document now in the frame
+  let session = null; // {port, version, ready, init, base, publishes, revoked, room, samples, ttsCalls, consents}: the channel of the document now in the frame
   let loadsSinceHello = 0;
   const publishing = new Set(); // publishes on their way, from any document
   let saving = false; // a save is being checked or asked about: the dialog serves one at a time
   let closeDialog = null; // closes the save dialog while it is open
   let closeConsentDialog = null; // closes the consent dialog while it is open (with an optional returnValue)
+  let consentModalQueue = Promise.resolve(); // serializes #folio-consent-dialog so concurrent capabilities never overwrite each other's DOM
   let askAgainAt = 0; // when a page that was declined a save may ask again (Date.now())
   let consentAskAgainAt = 0; // when a page whose consent dialog was cancelled may ask again
   let managing = false; // a page-initiated permissions.manage() dialog is open
@@ -252,6 +254,12 @@ export function startBridge(
     if (!mine?.samples) return;
     for (const ctrl of mine.samples.values()) ctrl.abort();
     mine.samples.clear();
+  }
+
+  function closeTts(mine) {
+    if (!mine?.ttsCalls) return;
+    for (const ctrl of mine.ttsCalls.values()) ctrl.abort();
+    mine.ttsCalls.clear();
   }
 
   function closeRoom(mine, revoked = false) {
@@ -468,15 +476,37 @@ export function startBridge(
   function end() {
     closeRoom(session, false);
     closeSamples(session);
+    closeTts(session);
     session?.port.close();
     session = null;
     closeDialog?.();
     closeConsentDialog?.("aborted");
   }
 
-  // ---- consent prompt & sample capability (runtime/types/sample.d.ts, permissions.d.ts) ----
+  // ---- consent prompt & sample/tts capabilities (runtime/types/sample.d.ts, tts.d.ts, permissions.d.ts) ----
 
   function formatConsentDetail(cap, detail) {
+    if (cap === "tts") {
+      if (!detail?.configured) {
+        return {
+          text: "No speech model is configured yet.",
+          note: "You can still choose Allow or Deny, then configure Text-to-speech under Settings → Models.",
+          remote: false,
+        };
+      }
+      if (detail.remote) {
+        return {
+          text: `Uses remote speech model ${detail.model} via ${detail.provider}.`,
+          note: "Text from this page will leave this machine to generate audio. You can change this anytime under Permissions.",
+          remote: true,
+        };
+      }
+      return {
+        text: `Uses local speech model ${detail.model} via ${detail.provider}.`,
+        note: "Runs on your local network. You can change this anytime under Permissions.",
+        remote: false,
+      };
+    }
     if (cap !== "sample") return { text: `Capability: ${cap}`, note: "", remote: false };
     if (!detail?.configured) {
       return {
@@ -513,10 +543,12 @@ export function startBridge(
     const detailEl = document.getElementById("folio-consent-detail");
     const noteEl = document.getElementById("folio-consent-note");
     if (!dialog) return Promise.resolve("cancel");
-    heading.textContent = cap === "sample" ? "Allow model access?" : `Allow ${cap}?`;
+    heading.textContent = cap === "sample" ? "Allow model access?" : cap === "tts" ? "Allow speech synthesis?" : `Allow ${cap}?`;
     lead.textContent = cap === "sample"
       ? "This page wants to send prompts to your configured AI model."
-      : `This page wants permission to use ${cap}.`;
+      : cap === "tts"
+        ? "This page wants to turn text into spoken audio using your configured speech endpoint."
+        : `This page wants permission to use ${cap}.`;
     const formatted = formatConsentDetail(cap, detail);
     detailEl.textContent = formatted.text;
     detailEl.classList.toggle("remote", formatted.remote);
@@ -541,15 +573,17 @@ export function startBridge(
     });
   }
 
-  // Ensures a single consent dialog per (document, capability) at a time; concurrent callers share
-  // the same decision, and an individual caller's AbortSignal unblocks immediately (closing the
-  // dialog cleanly without cooldown if the last waiter aborted).
+  // Ensures a single consent dialog per (document, capability) at a time, and serializes access to
+  // the shared #folio-consent-dialog across capabilities (e.g. parallel sample + tts calls) so one
+  // capability never overwrites another's open modal text. Concurrent callers for the same capability
+  // share one decision, and an individual AbortSignal unblocks immediately.
   function promptConsent(mine, cap, signal = null) {
     if (signal?.aborted) return Promise.resolve("aborted");
     let entry = mine.consents.get(cap);
     if (!entry) {
-      const state = { waiters: 0, promise: null };
-      state.promise = (async () => {
+      const state = { waiters: 0, promise: null, active: false };
+      const runInsideModal = async () => {
+        if (session !== mine || state.waiters <= 0) return "aborted";
         let info;
         try {
           const res = await api(`${base}/permissions?v=${mine.version}`);
@@ -561,11 +595,14 @@ export function startBridge(
         if (info.state === "granted" || info.state === "denied") return info.state;
         if (Date.now() < consentAskAgainAt) return "prompt";
         if (session !== mine || state.waiters <= 0) return "aborted";
+        state.active = true;
         let choice;
         try {
           choice = await showConsentDialog(cap, info.detail);
         } catch {
           return "prompt";
+        } finally {
+          state.active = false;
         }
         if (session !== mine || choice === "aborted") return "aborted";
         if (choice === "granted" || choice === "denied") {
@@ -579,7 +616,10 @@ export function startBridge(
         }
         consentAskAgainAt = Date.now() + declineCooldownMs;
         return "prompt";
-      })().finally(() => {
+      };
+      const queued = consentModalQueue.then(runInsideModal, runInsideModal);
+      consentModalQueue = queued.then(() => {}, () => {});
+      state.promise = queued.finally(() => {
         if (mine.consents.get(cap) === state) mine.consents.delete(cap);
       });
       mine.consents.set(cap, state);
@@ -589,7 +629,7 @@ export function startBridge(
     entry.waiters++;
     const releaseWaiter = () => {
       entry.waiters--;
-      if (entry.waiters <= 0 && mine.consents.get(cap) === entry) {
+      if (entry.waiters <= 0 && entry.active && mine.consents.get(cap) === entry) {
         closeConsentDialog?.("aborted");
       }
     };
@@ -786,6 +826,81 @@ export function startBridge(
     }
   }
 
+  async function ttsCall(mine, method, args) {
+    if (method === "abort") {
+      const [callId] = args;
+      if (typeof callId === "string") {
+        mine.ttsCalls.get(callId)?.abort();
+        mine.ttsCalls.delete(callId);
+      }
+      return { ok: true, value: null };
+    }
+    if (method !== "synthesize") {
+      return refusal("invalid_argument", `unknown tts method ${String(method)}`);
+    }
+    if (!mine.init.serve.includes("tts")) return { ok: false, error: capabilityNotGranted("tts") };
+    const [callId, payload] = args;
+    if (typeof callId !== "string" || !isPlainObject(payload)) {
+      return refusal("invalid_argument", "tts expects a request object");
+    }
+    const sendOnce = async (controller) => {
+      const res = await fetch(`${base}/tts?v=${mine.version}`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: { "Content-Type": "application/json", Accept: "audio/*, application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (res.type === "opaqueredirect" || res.status === 401) {
+        notifySignedOut();
+        return { kind: "error", error: { code: "unavailable", message: "Your sign-in expired" } };
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        const err = data?.error ?? { code: "upstream_error", message: res.statusText || `HTTP ${res.status}` };
+        if (res.status === 404 && (err.code === "not_found" || err.code === "revoked")) {
+          return { kind: "error", error: { code: "revoked", message: "this view's access was withdrawn" } };
+        }
+        if (res.status === 413 || err.code === "too_large") {
+          return { kind: "error", error: { code: "invalid_argument", message: err.message ?? "request body is too large" } };
+        }
+        return { kind: "error", error: { code: err.code ?? "upstream_error", message: err.message ?? "tts failed" } };
+      }
+      const blob = await res.blob();
+      const contentType = res.headers.get("content-type")?.split(";")[0]?.trim() || blob.type || "audio/mpeg";
+      const voice = res.headers.get("x-folio-voice") || "";
+      return { kind: "ok", value: { blob, contentType, voice } };
+    };
+
+    const controller = new AbortController();
+    mine.ttsCalls.set(callId, controller);
+    try {
+      let outcome = await sendOnce(controller);
+      if (outcome.kind === "error" && outcome.error.code === "consent_required") {
+        if (controller.signal.aborted || session !== mine) {
+          return refusal("aborted", "the request was cancelled");
+        }
+        const decision = await promptConsent(mine, "tts", controller.signal);
+        if (controller.signal.aborted || session !== mine || decision === "aborted") {
+          return refusal("aborted", "the request was cancelled");
+        }
+        if (decision !== "granted") {
+          return refusal("not_granted", decision === "denied" ? "speech synthesis was denied for this page" : "the viewer declined speech synthesis");
+        }
+        outcome = await sendOnce(controller);
+      }
+      return outcome.kind === "ok" ? { ok: true, value: outcome.value } : { ok: false, error: outcome.error };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === "AbortError") {
+        return refusal("aborted", "the request was cancelled");
+      }
+      return refusal("unavailable", String(err?.message ?? err));
+    } finally {
+      mine.ttsCalls.delete(callId);
+    }
+  }
+
   // Resolves true when the viewer presses Save. Cancel, Escape and the document going away all leave
   // the dialog's return value empty, which is no.
   function askToSave(filename, size) {
@@ -924,12 +1039,14 @@ export function startBridge(
         reply = { id: msg.id, ...(await roomCall(mine, msg.method, msg.args)) };
       } else if (msg.cap === "sample" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await sampleCall(mine, msg.method, msg.args)) };
+      } else if (msg.cap === "tts" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await ttsCall(mine, msg.method, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "request" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await permissionsRequest(mine, version, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "manage" && Array.isArray(msg.args)) {
         if (msg.args.length > 0) {
           reply = { id: msg.id, ok: false, error: { code: "invalid_argument", message: "manage takes no arguments" } };
-        } else if (typeof onManagePermissions !== "function" || !mine.init.serve.includes("sample")) {
+        } else if (typeof onManagePermissions !== "function" || !GATED_CAPABILITIES.some((c) => mine.init.serve.includes(c))) {
           reply = { id: msg.id, ok: false, error: { code: "unavailable", message: "this page has no gated permissions to manage" } };
         } else if (managing || Date.now() < manageAgainAt) {
           reply = { id: msg.id, ok: false, error: { code: "rate_limited", message: "the Permissions dialog was just open; wait before asking again" } };
@@ -962,6 +1079,7 @@ export function startBridge(
     mine.revoked = true;
     closeRoom(mine, true);
     closeSamples(mine);
+    closeTts(mine);
     mine.port.postMessage({ push: "revoked", data: null });
   }
 
@@ -977,7 +1095,7 @@ export function startBridge(
     const channel = new MessageChannel();
     const mine = {
       port: channel.port1, version: link.version, ready: false, init: null, base: link.version,
-      publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null, samples: new Map(), consents: new Map(),
+      publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null, samples: new Map(), ttsCalls: new Map(), consents: new Map(),
     };
     session = mine;
     const target = event.source;

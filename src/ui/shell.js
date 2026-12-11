@@ -4,7 +4,7 @@
 // the API's answer; the API decides every change. Each open view follows the artifact's event stream:
 // a new version reloads a view that shows the current one, and db news and a revoke go into the page.
 import { SESSION_EXPIRED, api, apiResponse, signInAgainLink, whenSignedOut } from "./api.js";
-import { DECLINE_COOLDOWN_MS, startBridge } from "./bridge.js";
+import { DECLINE_COOLDOWN_MS, GATED_CAPABILITIES, startBridge } from "./bridge.js";
 import { mountComments } from "./comments.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
@@ -316,12 +316,19 @@ frame.addEventListener("load", checkLoad);
 // ---- permissions dialog ----
 
 function permissionMeta(entry) {
-  if (entry.capability !== "sample") return "";
   const d = entry.detail;
-  if (!d?.configured) return "No default model configured (Settings → Models)";
-  if (d.remote) return `${d.model} via ${d.provider} (remote — prompts leave this machine)`;
-  if (d.anyRemote) return `${d.model} via ${d.provider} (local default; other tiers remote)`;
-  return `${d.model} via ${d.provider} (local)`;
+  if (entry.capability === "sample") {
+    if (!d?.configured) return "No default model configured (Settings → Models)";
+    if (d.remote) return `${d.model} via ${d.provider} (remote — prompts leave this machine)`;
+    if (d.anyRemote) return `${d.model} via ${d.provider} (local default; other tiers remote)`;
+    return `${d.model} via ${d.provider} (local)`;
+  }
+  if (entry.capability === "tts") {
+    if (!d?.configured) return "No speech model configured (Settings → Models)";
+    if (d.remote) return `${d.model} via ${d.provider} (remote — text leaves this machine)`;
+    return `${d.model} via ${d.provider} (local)`;
+  }
+  return "";
 }
 
 function renderPermissionRow(entry) {
@@ -331,7 +338,11 @@ function renderPermissionRow(entry) {
   infoBox.className = "perm-info";
   const name = document.createElement("span");
   name.className = "perm-name";
-  name.textContent = entry.capability === "sample" ? "AI model access (sample)" : entry.capability;
+  name.textContent = entry.capability === "sample"
+    ? "AI model access (sample)"
+    : entry.capability === "tts"
+      ? "Text-to-speech (tts)"
+      : entry.capability;
   const meta = document.createElement("span");
   meta.className = "perm-meta";
   meta.textContent = permissionMeta(entry);
@@ -397,7 +408,7 @@ const bridge = startBridge(frame, base, () => frameLink, {
   declineCooldownMs: DECLINE_COOLDOWN_MS,
   onComments: (method, args) => comments?.fromPage(method, args),
   onInit: (init) => {
-    const hasGated = init.serve.includes("sample");
+    const hasGated = GATED_CAPABILITIES.some((c) => init.serve.includes(c));
     permissionsButton.hidden = !hasGated;
     if (!hasGated && permissionsDialog.open) permissionsDialog.close();
     else if (hasGated && permissionsDialog.open) void refreshPermissionsDialog();

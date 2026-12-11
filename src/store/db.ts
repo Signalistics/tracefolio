@@ -93,6 +93,10 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE capability_consents (viewer TEXT NOT NULL, artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
     capability TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('granted','denied')), updated_at TEXT NOT NULL,
     PRIMARY KEY (viewer, artifact_id, capability));`,
+  // 17: text-to-speech (tts) endpoint configuration per person (owner '' = admin default), referencing model_providers for endpoint URL and sealed key, plus JSON 4-voice map.
+  `CREATE TABLE tts_settings (owner TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE,
+    model TEXT NOT NULL, voices TEXT NOT NULL DEFAULT '{}');`,
 ];
 
 const BUSY_MS = 5000;

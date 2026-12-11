@@ -32,6 +32,7 @@ import { listConsentPermissions, setConsent } from "../domain/permissions";
 import { isPinned, pin, unpin } from "../domain/pins";
 import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
 import { SampleError, prepareSample } from "../domain/sample";
+import { runTts, setDefaultTtsChoice, setTtsChoice, testTts, ttsSettingsView, type TtsChoiceInput } from "../domain/tts";
 import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
 import { createThrottle } from "../domain/throttle";
@@ -574,6 +575,17 @@ export function appHandler(
     return json(await saveThenDiscover(db, cfg, () => updateInstanceProvider(db, cfg, id, patch), fetch, req.signal));
   };
 
+  const readTtsChoice = async (req: Request): Promise<TtsChoiceInput | null> => {
+    const usage = 'send {"providerId": "...", "model": "...", "voices"?: {"warm"?: "...", "clear"?: "...", "bright"?: "...", "deep"?: "..."}} or {"providerId": null}';
+    const { providerId, model, voices } = await readFields(req, ["providerId", "model", "voices"], usage);
+    if (providerId === null) {
+      if (model !== undefined || voices !== undefined) throw badRequest("send only providerId: null to clear TTS");
+      return null;
+    }
+    if (typeof providerId !== "string" || typeof model !== "string") throw badRequest(usage);
+    return { providerId, model, ...(voices === undefined ? {} : { voices: voices as TtsChoiceInput["voices"] }) };
+  };
+
   const models = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
     requirePerson(viewer);
     const name = actingUser(viewer);
@@ -636,6 +648,35 @@ export function appHandler(
     }
     if (kind === "test" && id !== undefined && action === undefined) {
       return byMethod(req, { POST: async () => json(await testRole(db, cfg, name, id as Slot, fetch, req.signal)) });
+    }
+    if (kind === "tts" && id === undefined) {
+      return byMethod(req, {
+        PUT: async () => {
+          setTtsChoice(db, name, await readTtsChoice(req));
+          return json({ tts: ttsSettingsView(db, name, admin) });
+        },
+        DELETE: () => {
+          setTtsChoice(db, name, null);
+          return json({ tts: ttsSettingsView(db, name, admin) });
+        },
+      });
+    }
+    if (kind === "tts" && id === "default" && action === undefined) {
+      return byMethod(req, {
+        PUT: async () => {
+          needAdmin();
+          setDefaultTtsChoice(db, await readTtsChoice(req));
+          return json({ tts: ttsSettingsView(db, name, admin) });
+        },
+        DELETE: () => {
+          needAdmin();
+          setDefaultTtsChoice(db, null);
+          return json({ tts: ttsSettingsView(db, name, admin) });
+        },
+      });
+    }
+    if (kind === "tts" && id === "test" && action === undefined) {
+      return byMethod(req, { POST: async () => json(await testTts(db, cfg, name, { signal: req.signal })) });
     }
     throw notFound();
   };
@@ -969,6 +1010,26 @@ export function appHandler(
     }
   };
 
+  const ttsRoute = async (req: Request, url: URL, id: string, viewer: Viewer, server?: AddressSource): Promise<Response> => {
+    requirePerson(viewer);
+    requireLevel(db, viewer, id, "view");
+    const requested = integerParam(url.searchParams.get("v"), "v");
+    const ver = getVersion(db, id, requested);
+    if (!ver) throw notFound();
+    const body = await readJson(req, SIGNIN_JSON_BYTES);
+    server?.timeout?.(req, 0);
+    const audio = await runTts(db, cfg, viewer, id, ver.n, body, { signal: req.signal });
+    return new Response(new Uint8Array(audio.bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": audio.contentType,
+        "X-Folio-Voice": audio.voice,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      },
+    });
+  };
+
   const viewToken = (url: URL, id: string, viewer: Viewer): Response => {
     requireLevel(db, viewer, id, "view");
     const requested = integerParam(url.searchParams.get("v"), "v");
@@ -1247,6 +1308,8 @@ export function appHandler(
         return byMethod(req, { GET: () => listPermissionsRoute(url, id, viewer) });
       case "sample":
         return byMethod(req, { POST: () => sampleRoute(req, url, id, viewer, server) });
+      case "tts":
+        return byMethod(req, { POST: () => ttsRoute(req, url, id, viewer, server) });
       case "pin":
         return byMethod(req, {
           POST: () => {

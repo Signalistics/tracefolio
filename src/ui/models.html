@@ -78,6 +78,56 @@
     <ul id="folio-roles" class="rows"></ul>
   </section>
 
+  <section id="folio-tts-section" class="pane" aria-labelledby="folio-tts-heading">
+    <div class="pane-head">
+      <div class="pane-head-text">
+        <h2 id="folio-tts-heading" class="pane-title">Speech (text-to-speech)</h2>
+        <p class="pane-sub">OpenAI-compatible <code>/audio/speech</code> endpoint used when pages call <code>tts</code>, plus how the four standard voices map.</p>
+      </div>
+    </div>
+    <p id="folio-tts-resolved" class="pane-note muted"></p>
+    <form id="folio-tts-form" class="stack model-form">
+      <div class="inline-form">
+        <select id="folio-tts-provider" class="field" aria-label="Speech provider"></select>
+        <input id="folio-tts-model" class="field" list="folio-tts-models" placeholder="e.g. kokoro, tts-1, gpt-4o-mini-tts" autocapitalize="none" spellcheck="false" aria-label="Speech model">
+        <datalist id="folio-tts-models"></datalist>
+      </div>
+      <div class="tts-voices">
+        <label class="signin-label">warm <input id="folio-tts-voice-warm" class="field" placeholder="nova" autocapitalize="none" spellcheck="false"></label>
+        <label class="signin-label">clear <input id="folio-tts-voice-clear" class="field" placeholder="alloy" autocapitalize="none" spellcheck="false"></label>
+        <label class="signin-label">bright <input id="folio-tts-voice-bright" class="field" placeholder="shimmer" autocapitalize="none" spellcheck="false"></label>
+        <label class="signin-label">deep <input id="folio-tts-voice-deep" class="field" placeholder="onyx" autocapitalize="none" spellcheck="false"></label>
+      </div>
+      <p id="folio-tts-status" class="muted" role="status" hidden></p>
+      <div class="inline-form">
+        <button class="button small primary" type="submit">Save</button>
+        <button id="folio-tts-clear" class="button small plain" type="button">Clear override</button>
+        <button id="folio-tts-test" class="button small plain" type="button">Test</button>
+      </div>
+    </form>
+    <div id="folio-tts-default-wrap" class="pane-drawer" hidden>
+      <form id="folio-tts-default-form" class="stack model-form">
+        <h3 class="form-title">Admin default speech for everyone</h3>
+        <div class="inline-form">
+          <select id="folio-tts-default-provider" class="field" aria-label="Default speech provider"></select>
+          <input id="folio-tts-default-model" class="field" list="folio-tts-default-models" placeholder="e.g. kokoro, tts-1" autocapitalize="none" spellcheck="false" aria-label="Default speech model">
+          <datalist id="folio-tts-default-models"></datalist>
+        </div>
+        <div class="tts-voices">
+          <label class="signin-label">warm <input id="folio-tts-default-voice-warm" class="field" placeholder="nova" autocapitalize="none" spellcheck="false"></label>
+          <label class="signin-label">clear <input id="folio-tts-default-voice-clear" class="field" placeholder="alloy" autocapitalize="none" spellcheck="false"></label>
+          <label class="signin-label">bright <input id="folio-tts-default-voice-bright" class="field" placeholder="shimmer" autocapitalize="none" spellcheck="false"></label>
+          <label class="signin-label">deep <input id="folio-tts-default-voice-deep" class="field" placeholder="onyx" autocapitalize="none" spellcheck="false"></label>
+        </div>
+        <p id="folio-tts-default-status" class="muted" role="status" hidden></p>
+        <div class="inline-form">
+          <button class="button small primary" type="submit">Save default</button>
+          <button id="folio-tts-default-clear" class="button small plain" type="button">Clear default</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
   <section id="folio-keys-section" class="pane" aria-labelledby="folio-keys-heading">
     <div class="pane-head">
       <div class="pane-head-text">

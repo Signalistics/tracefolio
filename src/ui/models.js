@@ -59,6 +59,22 @@ const providerCancel = $("folio-provider-cancel");
 const defaultsSection = $("folio-defaults-section");
 const defaultList = $("folio-defaults");
 const defaultsError = $("folio-defaults-error");
+const ttsResolved = $("folio-tts-resolved");
+const ttsForm = $("folio-tts-form");
+const ttsProvider = $("folio-tts-provider");
+const ttsModel = $("folio-tts-model");
+const ttsModelsList = $("folio-tts-models");
+const ttsStatus = $("folio-tts-status");
+const ttsClear = $("folio-tts-clear");
+const ttsTest = $("folio-tts-test");
+const ttsDefaultWrap = $("folio-tts-default-wrap");
+const ttsDefaultForm = $("folio-tts-default-form");
+const ttsDefaultProvider = $("folio-tts-default-provider");
+const ttsDefaultModel = $("folio-tts-default-model");
+const ttsDefaultModelsList = $("folio-tts-default-models");
+const ttsDefaultStatus = $("folio-tts-default-status");
+const ttsDefaultClear = $("folio-tts-default-clear");
+const TTS_VOICE_NAMES = ["warm", "clear", "bright", "deep"];
 
 let view = null; // GET /api/models
 
@@ -424,6 +440,174 @@ function defaultRow(d, providers) {
   return li;
 }
 
+// ---- speech (tts) ----
+
+function populateDatalist(datalist, providers, providerId) {
+  const chosen = (providers ?? []).find((p) => p.id === providerId);
+  datalist.replaceChildren(...(chosen?.pickable ?? []).map((m) => {
+    const opt = document.createElement("option");
+    opt.value = m;
+    return opt;
+  }));
+}
+
+function readVoiceInputs(prefix) {
+  const out = {};
+  for (const name of TTS_VOICE_NAMES) {
+    const val = $(`${prefix}-${name}`).value.trim();
+    if (val !== "") out[name] = val;
+  }
+  return out;
+}
+
+function fillVoiceInputs(prefix, voices, defaults) {
+  for (const name of TTS_VOICE_NAMES) {
+    const input = $(`${prefix}-${name}`);
+    input.placeholder = defaults?.[name] ?? name;
+    input.value = voices?.[name] ?? "";
+  }
+}
+
+function renderTts() {
+  const tts = view.tts;
+  if (!tts) return;
+  if (tts.resolved) {
+    const where = tts.resolved.provider.remote ? "remote" : "local";
+    const from = tts.resolved.from === "you" ? "your override" : "admin default";
+    ttsResolved.textContent = `Active: ${tts.resolved.choice.model} via ${tts.resolved.provider.name} (${where}, ${from})`;
+  } else {
+    ttsResolved.textContent = "Not configured yet. Pick an OpenAI-compatible provider and speech model below.";
+  }
+
+  const personalProviders = tts.providers ?? [];
+  options(ttsProvider, [["", personalProviders.length > 0 ? "Choose provider…" : "No OpenAI-compatible providers"], ...personalProviders.map((p) => [p.id, `${p.name}${p.remote ? " (remote)" : ""}`])]);
+  ttsProvider.value = tts.own?.providerId ?? "";
+  ttsModel.value = tts.own?.model ?? "";
+  populateDatalist(ttsModelsList, personalProviders, ttsProvider.value);
+  fillVoiceInputs("folio-tts-voice", tts.own?.voices, tts.defaultVoiceMap);
+  ttsClear.disabled = tts.own === null;
+  ttsTest.disabled = !tts.resolved;
+
+  ttsDefaultWrap.hidden = !view.admin;
+  if (view.admin) {
+    const instProviders = tts.defaultProviders ?? [];
+    options(ttsDefaultProvider, [["", instProviders.length > 0 ? "Choose instance provider…" : "No OpenAI-compatible instance providers"], ...instProviders.map((p) => [p.id, `${p.name}${p.remote ? " (remote)" : ""}`])]);
+    ttsDefaultProvider.value = tts.adminDefault?.choice.providerId ?? "";
+    ttsDefaultModel.value = tts.adminDefault?.choice.model ?? "";
+    populateDatalist(ttsDefaultModelsList, instProviders, ttsDefaultProvider.value);
+    fillVoiceInputs("folio-tts-default-voice", tts.adminDefault?.choice.voices, tts.defaultVoiceMap);
+    ttsDefaultClear.disabled = tts.adminDefault === null;
+  }
+}
+
+ttsProvider.addEventListener("change", () => populateDatalist(ttsModelsList, view?.tts?.providers, ttsProvider.value));
+ttsDefaultProvider.addEventListener("change", () => populateDatalist(ttsDefaultModelsList, view?.tts?.defaultProviders, ttsDefaultProvider.value));
+
+async function runTtsAction(buttons, statusEl, pendingText, work, doneText) {
+  statusEl.classList.remove("error");
+  for (const b of buttons) b.disabled = true;
+  say(statusEl, pendingText);
+  try {
+    const result = await work();
+    if (doneText) say(statusEl, typeof doneText === "function" ? doneText(result) : doneText);
+  } catch (err) {
+    if (err.code === SESSION_EXPIRED) {
+      say(statusEl, "");
+      return;
+    }
+    statusEl.classList.add("error");
+    say(statusEl, err.message);
+  } finally {
+    for (const b of buttons) b.disabled = false;
+    renderTts();
+  }
+}
+
+const ttsSubmitBtn = ttsForm.querySelector('button[type="submit"]');
+const ttsDefaultSubmitBtn = ttsDefaultForm.querySelector('button[type="submit"]');
+
+ttsForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  ttsStatus.classList.remove("error");
+  if (!ttsProvider.value || !ttsModel.value.trim()) {
+    ttsStatus.classList.add("error");
+    say(ttsStatus, "Choose a provider and enter a speech model name.");
+    return;
+  }
+  void runTtsAction(
+    [ttsSubmitBtn, ttsClear, ttsTest],
+    ttsStatus,
+    "Saving…",
+    async () => {
+      await api("/api/models/tts", {
+        method: "PUT",
+        body: { providerId: ttsProvider.value, model: ttsModel.value.trim(), voices: readVoiceInputs("folio-tts-voice") },
+      });
+      await reload();
+    },
+    "Saved.",
+  );
+});
+
+ttsClear.addEventListener("click", () => {
+  void runTtsAction(
+    [ttsSubmitBtn, ttsClear, ttsTest],
+    ttsStatus,
+    "Clearing…",
+    async () => {
+      await api("/api/models/tts", { method: "DELETE" });
+      await reload();
+    },
+    "Cleared personal speech override.",
+  );
+});
+
+ttsTest.addEventListener("click", () => {
+  void runTtsAction(
+    [ttsSubmitBtn, ttsClear, ttsTest],
+    ttsStatus,
+    "Testing speech endpoint…",
+    () => api("/api/models/tts/test", { method: "POST" }),
+    (res) => `OK — ${res.bytes} bytes (${res.contentType}, voice ${res.voice}).`,
+  );
+});
+
+ttsDefaultForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  ttsDefaultStatus.classList.remove("error");
+  if (!ttsDefaultProvider.value || !ttsDefaultModel.value.trim()) {
+    ttsDefaultStatus.classList.add("error");
+    say(ttsDefaultStatus, "Choose an instance provider and enter a speech model name.");
+    return;
+  }
+  void runTtsAction(
+    [ttsDefaultSubmitBtn, ttsDefaultClear],
+    ttsDefaultStatus,
+    "Saving…",
+    async () => {
+      await api("/api/models/tts/default", {
+        method: "PUT",
+        body: { providerId: ttsDefaultProvider.value, model: ttsDefaultModel.value.trim(), voices: readVoiceInputs("folio-tts-default-voice") },
+      });
+      await reload();
+    },
+    "Saved default.",
+  );
+});
+
+ttsDefaultClear.addEventListener("click", () => {
+  void runTtsAction(
+    [ttsDefaultSubmitBtn, ttsDefaultClear],
+    ttsDefaultStatus,
+    "Clearing…",
+    async () => {
+      await api("/api/models/tts/default", { method: "DELETE" });
+      await reload();
+    },
+    "Cleared default.",
+  );
+});
+
 // ---- the page ----
 
 function options(select, entries) {
@@ -450,6 +634,7 @@ function render() {
     }
   }
   roleList.replaceChildren(...view.roles.map(roleRow));
+  renderTts();
   // Your own keys and the instance's providers are told apart by the provider's owner.
   const own = view.providers.filter((p) => p.owner !== null);
   const instance = view.providers.filter((p) => p.owner === null);

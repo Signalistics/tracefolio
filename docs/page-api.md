@@ -38,6 +38,7 @@ scripts run.
 | `downloads` | the version being shown declares `downloads` |
 | `room` | both the version being shown and the current version declare `room`, except in an exported copy |
 | `sample` | both the version being shown and the current version declare `sample`, for a signed-in person (excluded in exported copies and for agent tokens) |
+| `tts` | both the version being shown and the current version declare `tts`, for a signed-in person (excluded in exported copies and for agent tokens) |
 
 A page declares what it uses when it is published, as a JSON object of name to options: for example
 `{"db": {}, "downloads": true}`. Declaring `permissions`, `desktop`, a name TraceFolio does not know, or both
@@ -355,11 +356,39 @@ viewer's **Allow** or **Deny** choice is saved for that artifact and can be chan
 Limits: 64 messages, 200,000 prompt characters, 4 images (5 MiB each), 262,144 reply characters, and 3
 concurrent requests per viewer.
 
+## `tts`
+
+Synthesize text into spoken audio through a configured OpenAI-compatible `/audio/speech` endpoint
+(configured under **Settings → Models → Speech (text-to-speech)**). Declare `{"tts": true}` or
+`{"tts": {}}`. As with `sample`, `tts` requires the capability on both the viewed and current
+versions, requires per-artifact viewer consent (prompted once on first use or via
+`permissions.request(["tts"])`, and manageable in the viewer top bar's **Permissions** dialog), and
+resolves `null` on exported copies and for agent tokens.
+
+- `synthesize(text, options?)` turns a non-empty string (at most 4,096 characters) into audio bytes
+  and resolves `{blob, contentType, voice}` (`blob` is a `Blob`).
+  - `voice`: one of the four logical voice names (`"warm"`, `"clear"`, `"bright"`, `"deep"`,
+    default `"warm"`, mapped to the configured provider voices — defaults `nova`, `alloy`,
+    `shimmer`, `onyx`), or a direct voice id (`1–64` characters of letters, digits, `_`, `.`, `-`).
+  - `speed`: number from `0.25` to `4.0` (default `1.0`).
+  - `format`: `"mp3"`, `"wav"`, `"opus"`, `"ogg"`, `"flac"`, or `"aac"` (default `"mp3"`).
+  - `signal`: optional `AbortSignal` to cancel synthesis (and playback in `speak()`).
+- `speak(text, options?)` calls `synthesize(text, options)` and plays the audio in the page,
+  resolving `{done, stop}` (`done` resolves when playback ends or stops; `stop()` stops playback
+  and frees the blob URL).
+- `stop()` stops all active `speak()` playbacks.
+- `voices()` resolves `["warm", "clear", "bright", "deep"]`.
+- Rejects `not_granted` (viewer denied or revoked consent), `invalid_argument`, `unavailable`
+  (no speech endpoint configured or capability removed), `rate_limited` (at most 3 concurrent
+  `tts` requests per viewer), `timeout`, `aborted`, `upstream_error`, or `revoked`.
+
+Limits: 4,096 input characters, 16 MiB audio response, 60 s timeout, and 3 concurrent requests per viewer.
+
 ## `permissions`
 
-Built in, and never declared. Capabilities that ask the viewer before running (currently `sample`)
-report `"prompt"`, `"granted"`, or `"denied"`; other served capabilities report `"granted"`;
-unserved capabilities report `"unavailable"`.
+Built in, and never declared. Capabilities that ask the viewer before running (currently `sample`
+and `tts`) report `"prompt"`, `"granted"`, or `"denied"`; other served capabilities report
+`"granted"`; unserved capabilities report `"unavailable"`.
 
 - `state()` resolves an object of every served name mapped to its state; `state(name)` resolves that
   name's state.
@@ -370,7 +399,7 @@ unserved capabilities report `"unavailable"`.
 
 ## Names TraceFolio does not serve
 
-Each of these resolves `null`: `comments`, `tts`, `dictation`, `files` and `mcp`. They
+Each of these resolves `null`: `comments`, `dictation`, `files` and `mcp`. They
 may be declared, and the declaration is kept with the version, but they do nothing. TraceFolio's
 viewer has comments of its own (see [Comments](README.md#comments)), but a page cannot read, post
 or open them.
@@ -414,4 +443,4 @@ setting items as properties), with these differences:
   a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
-  `not_granted`, live listeners hear no changes, and `use("room")` and `use("sample")` resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.
+  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, and `use("tts")` resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.

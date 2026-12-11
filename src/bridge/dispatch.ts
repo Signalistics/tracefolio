@@ -16,6 +16,7 @@ import { checkQuery, type Query } from "../domain/db/query";
 import type { Viewer } from "../domain/identity";
 import { artifactIdFrom } from "../domain/ids";
 import { meFor, profilesFor, scopesFor, searchPeople } from "../domain/people";
+import { requiresConsent } from "../domain/permissions";
 import { StorageError, applyStorageOps, isTabId, parseStorageOps, type StorageArea } from "../domain/storage";
 import { isObject } from "../domain/values";
 import { CallError, invalidArgument } from "./errors";
@@ -38,6 +39,7 @@ const SERVED: [name: string, when: (caps: Capabilities | null, level: Level | nu
   ["downloads", (caps) => declares(caps, "downloads")],
   ["room", (caps, _level, current) => declares(caps, "room") && declares(current, "room")],
   ["sample", (caps, _level, current) => declares(caps, "sample") && declares(current, "sample")],
+  ["tts", (caps, _level, current) => declares(caps, "tts") && declares(current, "tts")],
 ];
 
 export function serveList(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported?: boolean } = {}): string[] {
@@ -46,8 +48,8 @@ export function serveList(db: Database, viewer: Viewer, artifactId: string, v: n
   const current = getVersion(db, artifactId, undefined)?.capabilities ?? null;
   return SERVED
     .filter(([name, when]) => {
-      if (opts.exported && (name === "room" || name === "sample")) return false;
-      if (name === "sample" && viewer.kind !== "user") return false;
+      if (opts.exported && (name === "room" || requiresConsent(name))) return false;
+      if (requiresConsent(name) && viewer.kind !== "user") return false;
       return when(caps, level, current);
     })
     .map(([name]) => name);
@@ -60,7 +62,7 @@ function pagePublishes(db: Database, artifactId: string, v: number): boolean {
 }
 
 // What the viewer shell (or an export's binding) tells a page about its view: the runtime's Init. An
-// exported copy cannot publish itself, connect to a live room, or call a model, whatever the version declares.
+// exported copy cannot publish itself, connect to a live room, call a model, or synthesize speech.
 export function initFor(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported: boolean }) {
   if (levelFor(db, viewer, artifactId) === null) throw new CallError("revoked", "this view's access was withdrawn");
   return { artifactId, version: v, serve: serveList(db, viewer, artifactId, v, opts), publish: !opts.exported && pagePublishes(db, artifactId, v) };

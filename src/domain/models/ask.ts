@@ -94,11 +94,13 @@ function redact(text: string, key: string | null): string {
 
 // Redacted first, then cut short, so a cut never leaves part of a key behind. The provider's address
 // goes too: the network's own words can name it (a refused redirect does), and only an admin is shown
-// an instance provider's address.
-function excerpt(text: string, key: string | null, baseUrl: string): string {
+// an instance provider's address. Exported so other provider-backed domains (tts) share one redactor.
+export function redactExcerpt(text: string, key: string | null, baseUrl: string): string {
   const clean = redact(text, key).replaceAll(baseUrl, ADDRESS);
   return clean.length > EXCERPT ? `${clean.slice(0, EXCERPT)}...` : clean;
 }
+
+const excerpt = redactExcerpt;
 
 // Runs one exchange with a provider under its time limit and the caller's signal. A caller's abort comes
 // back as ClientGoneError: nobody is waiting for the answer. A provider's failure (clients/wire.ts says what counts: the network

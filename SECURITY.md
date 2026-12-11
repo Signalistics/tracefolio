@@ -68,6 +68,11 @@ version.
   local or remote). Calls use the acting viewer's own roles and keys, are capped at 3 concurrent
   requests per viewer and 262,144 characters per reply, redact provider keys and instance URLs on errors, and
   abort upstream requests immediately if consent is revoked, access is withdrawn, or the page closes.
+- **Speech synthesis (`tts`) follows the same per-artifact consent boundary.** `POST /api/artifacts/:id/tts`
+  is person-only, enforces current+viewed `tts` declarations and `"granted"` consent, uses only the
+  explicitly configured TTS provider (never falling back to chat LLM roles), caps input at 4,096
+  characters, audio output at 16 MiB, and concurrency at 3 per viewer, refuses redirects, redacts
+  provider keys and instance URLs on errors, and aborts upstream on live revocation.
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.
