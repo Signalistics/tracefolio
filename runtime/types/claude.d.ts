@@ -15,6 +15,7 @@ interface FolioCapabilities {
   artifact: FolioArtifact;
   self: FolioArtifact;
   db: FolioDb;
+  dictation: FolioDictation;
   user: FolioUser;
   assets: FolioAssets;
   downloads: FolioDownloads;
@@ -28,7 +29,7 @@ interface FolioCapabilities {
  * Names Folio does not serve: `use()` resolves null for each. All but `desktop` may still be declared
  * (the declaration is stored with the version); declaring `desktop` refuses the publish.
  */
-type FolioUnservedCapability = "comments" | "dictation" | "files" | "mcp" | "desktop";
+type FolioUnservedCapability = "comments" | "files" | "mcp" | "desktop";
 
 interface FolioClaude {
   /**

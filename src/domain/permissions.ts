@@ -1,16 +1,17 @@
 // Domain: persistent per-(viewer, artifact, capability) consent decisions for capabilities that ask
-// the viewer before running (currently `sample` and `tts`; later `dictation` and device sensors).
+// the viewer before running (currently `sample`, `tts`, and `dictation`; later device sensors).
 // Owns the `capability_consents` table and the live target summary shown in the consent dialog.
 // An absent row means "prompt" (not yet decided); "granted" and "denied" persist until changed.
 import type { Database } from "bun:sqlite";
 import { emitChange } from "./changes";
+import { dictationTargetInfo, type DictationTargetDetail } from "./dictation";
 import type { Viewer } from "./identity";
 import { isRemote } from "./models/catalog";
 import { ModelError } from "./models/errors";
 import { resolve } from "./models/roles";
 import { ttsTargetInfo, type TtsTargetDetail } from "./tts";
 
-export const CONSENT_REQUIRED = ["sample", "tts"] as const;
+export const CONSENT_REQUIRED = ["sample", "tts", "dictation"] as const;
 export type ConsentCapability = (typeof CONSENT_REQUIRED)[number];
 export type StoredConsent = "granted" | "denied";
 export type ConsentState = StoredConsent | "prompt";
@@ -86,7 +87,7 @@ export type SampleTargetDetail = {
 export type PermissionEntry = {
   capability: ConsentCapability;
   state: ConsentState;
-  detail?: SampleTargetDetail | TtsTargetDetail;
+  detail?: SampleTargetDetail | TtsTargetDetail | DictationTargetDetail;
 };
 
 const SAMPLE_ROLES = ["default", "smol", "think", "vision"] as const;
@@ -132,7 +133,9 @@ export function listConsentPermissions(
         ? { detail: sampleTargetInfo(db, viewer.name) }
         : cap === "tts"
           ? { detail: ttsTargetInfo(db, viewer.name) }
-          : {}),
+          : cap === "dictation"
+            ? { detail: dictationTargetInfo(db, viewer.name) }
+            : {}),
     });
   }
   return entries;

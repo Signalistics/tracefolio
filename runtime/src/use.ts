@@ -5,6 +5,7 @@ import { call, init, onPush, onRevoked, type Bridge } from "./bridge";
 import { artifact } from "./caps/artifact";
 import { assets } from "./caps/assets";
 import { db } from "./caps/db";
+import { dictation } from "./caps/dictation";
 import { downloads } from "./caps/downloads";
 import { permissions } from "./caps/permissions";
 import { room } from "./caps/room";
@@ -16,7 +17,7 @@ type Factory = (bridge: Bridge) => object;
 
 // Each capability's namespace, built from the bridge. A capability added later gets one line here.
 // `self` is the old name of `artifact`: both names give the one namespace.
-const CAPS: Record<string, Factory> = { permissions, user, db, artifact, self: artifact, assets, downloads, room, sample, tts };
+const CAPS: Record<string, Factory> = { permissions, user, db, dictation, artifact, self: artifact, assets, downloads, room, sample, tts };
 
 const bridge: Bridge = Object.freeze({ call, onPush, onRevoked, init });
 const served = new Map<string, Promise<object | null>>();

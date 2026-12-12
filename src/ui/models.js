@@ -75,6 +75,23 @@ const ttsDefaultModelsList = $("folio-tts-default-models");
 const ttsDefaultStatus = $("folio-tts-default-status");
 const ttsDefaultClear = $("folio-tts-default-clear");
 const TTS_VOICE_NAMES = ["warm", "clear", "bright", "deep"];
+const dictationResolved = $("folio-dictation-resolved");
+const dictationForm = $("folio-dictation-form");
+const dictationProvider = $("folio-dictation-provider");
+const dictationModel = $("folio-dictation-model");
+const dictationModelsList = $("folio-dictation-models");
+const dictationLanguage = $("folio-dictation-language");
+const dictationStatus = $("folio-dictation-status");
+const dictationClear = $("folio-dictation-clear");
+const dictationTest = $("folio-dictation-test");
+const dictationDefaultWrap = $("folio-dictation-default-wrap");
+const dictationDefaultForm = $("folio-dictation-default-form");
+const dictationDefaultProvider = $("folio-dictation-default-provider");
+const dictationDefaultModel = $("folio-dictation-default-model");
+const dictationDefaultModelsList = $("folio-dictation-default-models");
+const dictationDefaultLanguage = $("folio-dictation-default-language");
+const dictationDefaultStatus = $("folio-dictation-default-status");
+const dictationDefaultClear = $("folio-dictation-default-clear");
 
 let view = null; // GET /api/models
 
@@ -503,7 +520,7 @@ function renderTts() {
 ttsProvider.addEventListener("change", () => populateDatalist(ttsModelsList, view?.tts?.providers, ttsProvider.value));
 ttsDefaultProvider.addEventListener("change", () => populateDatalist(ttsDefaultModelsList, view?.tts?.defaultProviders, ttsDefaultProvider.value));
 
-async function runTtsAction(buttons, statusEl, pendingText, work, doneText) {
+async function runMediaAction(buttons, statusEl, pendingText, work, doneText, restore) {
   statusEl.classList.remove("error");
   for (const b of buttons) b.disabled = true;
   say(statusEl, pendingText);
@@ -519,9 +536,15 @@ async function runTtsAction(buttons, statusEl, pendingText, work, doneText) {
     say(statusEl, err.message);
   } finally {
     for (const b of buttons) b.disabled = false;
-    renderTts();
+    restore();
   }
 }
+
+const syncTtsButtons = () => {
+  ttsClear.disabled = !view?.tts?.own;
+  ttsTest.disabled = !view?.tts?.resolved;
+  ttsDefaultClear.disabled = !view?.tts?.adminDefault;
+};
 
 const ttsSubmitBtn = ttsForm.querySelector('button[type="submit"]');
 const ttsDefaultSubmitBtn = ttsDefaultForm.querySelector('button[type="submit"]');
@@ -534,7 +557,7 @@ ttsForm.addEventListener("submit", (e) => {
     say(ttsStatus, "Choose a provider and enter a speech model name.");
     return;
   }
-  void runTtsAction(
+  void runMediaAction(
     [ttsSubmitBtn, ttsClear, ttsTest],
     ttsStatus,
     "Saving…",
@@ -546,11 +569,12 @@ ttsForm.addEventListener("submit", (e) => {
       await reload();
     },
     "Saved.",
+    syncTtsButtons,
   );
 });
 
 ttsClear.addEventListener("click", () => {
-  void runTtsAction(
+  void runMediaAction(
     [ttsSubmitBtn, ttsClear, ttsTest],
     ttsStatus,
     "Clearing…",
@@ -559,16 +583,18 @@ ttsClear.addEventListener("click", () => {
       await reload();
     },
     "Cleared personal speech override.",
+    syncTtsButtons,
   );
 });
 
 ttsTest.addEventListener("click", () => {
-  void runTtsAction(
+  void runMediaAction(
     [ttsSubmitBtn, ttsClear, ttsTest],
     ttsStatus,
     "Testing speech endpoint…",
     () => api("/api/models/tts/test", { method: "POST" }),
     (res) => `OK — ${res.bytes} bytes (${res.contentType}, voice ${res.voice}).`,
+    syncTtsButtons,
   );
 });
 
@@ -580,7 +606,7 @@ ttsDefaultForm.addEventListener("submit", (e) => {
     say(ttsDefaultStatus, "Choose an instance provider and enter a speech model name.");
     return;
   }
-  void runTtsAction(
+  void runMediaAction(
     [ttsDefaultSubmitBtn, ttsDefaultClear],
     ttsDefaultStatus,
     "Saving…",
@@ -592,11 +618,12 @@ ttsDefaultForm.addEventListener("submit", (e) => {
       await reload();
     },
     "Saved default.",
+    syncTtsButtons,
   );
 });
 
 ttsDefaultClear.addEventListener("click", () => {
-  void runTtsAction(
+  void runMediaAction(
     [ttsDefaultSubmitBtn, ttsDefaultClear],
     ttsDefaultStatus,
     "Clearing…",
@@ -605,6 +632,149 @@ ttsDefaultClear.addEventListener("click", () => {
       await reload();
     },
     "Cleared default.",
+    syncTtsButtons,
+  );
+});
+
+// ---- dictation (speech-to-text) ----
+
+function renderDictation() {
+  const dictation = view.dictation;
+  if (!dictation) return;
+  if (dictation.resolved) {
+    const where = dictation.resolved.provider.remote ? "remote" : "local";
+    const from = dictation.resolved.from === "you" ? "your override" : "admin default";
+    const lang = dictation.resolved.choice.language ? ` · language ${dictation.resolved.choice.language}` : "";
+    dictationResolved.textContent = `Active: ${dictation.resolved.choice.model} via ${dictation.resolved.provider.name} (${where}, ${from})${lang}`;
+  } else {
+    dictationResolved.textContent = "Not configured yet. Pick an OpenAI-compatible provider and transcription model below.";
+  }
+
+  const personalProviders = dictation.providers ?? [];
+  options(dictationProvider, [["", personalProviders.length > 0 ? "Choose provider…" : "No OpenAI-compatible providers"], ...personalProviders.map((p) => [p.id, `${p.name}${p.remote ? " (remote)" : ""}`])]);
+  dictationProvider.value = dictation.own?.providerId ?? "";
+  dictationModel.value = dictation.own?.model ?? "";
+  dictationLanguage.value = dictation.own?.language ?? "";
+  populateDatalist(dictationModelsList, personalProviders, dictationProvider.value);
+  dictationClear.disabled = dictation.own === null;
+  dictationTest.disabled = !dictation.resolved;
+
+  dictationDefaultWrap.hidden = !view.admin;
+  if (view.admin) {
+    const instProviders = dictation.defaultProviders ?? [];
+    options(dictationDefaultProvider, [["", instProviders.length > 0 ? "Choose instance provider…" : "No OpenAI-compatible instance providers"], ...instProviders.map((p) => [p.id, `${p.name}${p.remote ? " (remote)" : ""}`])]);
+    dictationDefaultProvider.value = dictation.adminDefault?.choice.providerId ?? "";
+    dictationDefaultModel.value = dictation.adminDefault?.choice.model ?? "";
+    dictationDefaultLanguage.value = dictation.adminDefault?.choice.language ?? "";
+    populateDatalist(dictationDefaultModelsList, instProviders, dictationDefaultProvider.value);
+    dictationDefaultClear.disabled = dictation.adminDefault === null;
+  }
+}
+
+dictationProvider.addEventListener("change", () => populateDatalist(dictationModelsList, view?.dictation?.providers, dictationProvider.value));
+dictationDefaultProvider.addEventListener("change", () => populateDatalist(dictationDefaultModelsList, view?.dictation?.defaultProviders, dictationDefaultProvider.value));
+
+const syncDictationButtons = () => {
+  dictationClear.disabled = !view?.dictation?.own;
+  dictationTest.disabled = !view?.dictation?.resolved;
+  dictationDefaultClear.disabled = !view?.dictation?.adminDefault;
+};
+
+const dictationSubmitBtn = dictationForm.querySelector('button[type="submit"]');
+const dictationDefaultSubmitBtn = dictationDefaultForm.querySelector('button[type="submit"]');
+
+dictationForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  dictationStatus.classList.remove("error");
+  if (!dictationProvider.value || !dictationModel.value.trim()) {
+    dictationStatus.classList.add("error");
+    say(dictationStatus, "Choose a provider and enter a transcription model name.");
+    return;
+  }
+  void runMediaAction(
+    [dictationSubmitBtn, dictationClear, dictationTest],
+    dictationStatus,
+    "Saving…",
+    async () => {
+      await api("/api/models/dictation", {
+        method: "PUT",
+        body: {
+          providerId: dictationProvider.value,
+          model: dictationModel.value.trim(),
+          language: dictationLanguage.value.trim(),
+        },
+      });
+      await reload();
+    },
+    "Saved.",
+    syncDictationButtons,
+  );
+});
+
+dictationClear.addEventListener("click", () => {
+  void runMediaAction(
+    [dictationSubmitBtn, dictationClear, dictationTest],
+    dictationStatus,
+    "Clearing…",
+    async () => {
+      await api("/api/models/dictation", { method: "DELETE" });
+      await reload();
+    },
+    "Cleared personal dictation override.",
+    syncDictationButtons,
+  );
+});
+
+dictationTest.addEventListener("click", () => {
+  void runMediaAction(
+    [dictationSubmitBtn, dictationClear, dictationTest],
+    dictationStatus,
+    "Testing transcription endpoint…",
+    () => api("/api/models/dictation/test", { method: "POST" }),
+    (res) => `OK — ${res.model} responded in ${res.durationMs} ms.`,
+    syncDictationButtons,
+  );
+});
+
+dictationDefaultForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  dictationDefaultStatus.classList.remove("error");
+  if (!dictationDefaultProvider.value || !dictationDefaultModel.value.trim()) {
+    dictationDefaultStatus.classList.add("error");
+    say(dictationDefaultStatus, "Choose an instance provider and enter a transcription model name.");
+    return;
+  }
+  void runMediaAction(
+    [dictationDefaultSubmitBtn, dictationDefaultClear],
+    dictationDefaultStatus,
+    "Saving…",
+    async () => {
+      await api("/api/models/dictation/default", {
+        method: "PUT",
+        body: {
+          providerId: dictationDefaultProvider.value,
+          model: dictationDefaultModel.value.trim(),
+          language: dictationDefaultLanguage.value.trim(),
+        },
+      });
+      await reload();
+    },
+    "Saved default.",
+    syncDictationButtons,
+  );
+});
+
+dictationDefaultClear.addEventListener("click", () => {
+  void runMediaAction(
+    [dictationDefaultSubmitBtn, dictationDefaultClear],
+    dictationDefaultStatus,
+    "Clearing…",
+    async () => {
+      await api("/api/models/dictation/default", { method: "DELETE" });
+      await reload();
+    },
+    "Cleared default.",
+    syncDictationButtons,
   );
 });
 
@@ -635,6 +805,7 @@ function render() {
   }
   roleList.replaceChildren(...view.roles.map(roleRow));
   renderTts();
+  renderDictation();
   // Your own keys and the instance's providers are told apart by the provider's owner.
   const own = view.providers.filter((p) => p.owner !== null);
   const instance = view.providers.filter((p) => p.owner === null);

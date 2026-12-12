@@ -39,6 +39,7 @@ scripts run.
 | `room` | both the version being shown and the current version declare `room`, except in an exported copy |
 | `sample` | both the version being shown and the current version declare `sample`, for a signed-in person (excluded in exported copies and for agent tokens) |
 | `tts` | both the version being shown and the current version declare `tts`, for a signed-in person (excluded in exported copies and for agent tokens) |
+| `dictation` | both the version being shown and the current version declare `dictation`, for a signed-in person (excluded in exported copies and for agent tokens) |
 
 A page declares what it uses when it is published, as a JSON object of name to options: for example
 `{"db": {}, "downloads": true}`. Declaring `permissions`, `desktop`, a name TraceFolio does not know, or both
@@ -384,10 +385,46 @@ resolves `null` on exported copies and for agent tokens.
 
 Limits: 4,096 input characters, 16 MiB audio response, 60 s timeout, and 3 concurrent requests per viewer.
 
+## `dictation`
+
+Record speech from the viewer's microphone (captured by the viewer shell, never directly inside the
+sandboxed page) or transcribe an existing audio `Blob` through a configured OpenAI-compatible
+`/audio/transcriptions` endpoint (configured under **Settings → Models → Dictation (speech-to-text)**).
+Declare `{"dictation": true}` or `{"dictation": {}}`. As with `sample` and `tts`, `dictation` requires
+the capability on both the viewed and current versions, requires per-artifact viewer consent (prompted
+once on first use or via `permissions.request(["dictation"])`, and manageable in the viewer top bar's
+**Permissions** dialog), and resolves `null` on exported copies and for agent tokens.
+
+While the microphone is open, the viewer bar displays a visible **Listening…** indicator with a **Stop**
+button. Closing, reloading, switching versions, losing access, or revoking `dictation` permission stops
+the microphone tracks immediately and discards any un-uploaded recording.
+
+- `start(options?)` opens a live microphone dictation session in the viewer shell and resolves a frozen
+  session handle `{state, done, stop(), cancel(), onState(cb), onPartial(cb)}`.
+  - `language`: optional ISO-639-1 / BCP-47 language tag (e.g. `"en"`, `"es"`, `"en-US"`).
+  - `prompt`: optional vocabulary or context hint (at most 1,000 characters).
+  - `maxDurationMs`: optional maximum recording duration in ms (`1,000..300,000`, default `120,000`).
+  - `signal`: optional `AbortSignal` to cancel capture or transcription immediately.
+  - Calling `session.stop()` (or clicking **Stop** in the viewer bar, or reaching `maxDurationMs`) stops
+    recording, uploads the captured audio, and resolves `session.done` with `{text, language?, durationSeconds?}`.
+  - Calling `session.cancel()` (or `dictation.stop()`) stops the microphone immediately without uploading
+    and rejects `session.done` with `aborted`.
+- `transcribe(audio, options?)` transcribes an existing audio `Blob` or `File` (`audio/webm`, `audio/ogg`,
+  `audio/wav`, `audio/mpeg`, `audio/mp4`, `audio/flac`, `audio/aac`, `audio/opus`) with optional
+  `{language?, prompt?, signal?}` and resolves `{text, language?, durationSeconds?}`.
+- `stop()` cancels any active live dictation session immediately.
+- Rejects `not_granted` (viewer denied or revoked consent, or denied browser mic prompt), `invalid_argument`,
+  `unavailable` (no transcription endpoint configured, no mic, or capability removed), `rate_limited`
+  (a mic session is already active, or at most 2 concurrent transcriptions per viewer), `timeout`,
+  `aborted`, `upstream_error`, or `revoked`.
+
+Limits: 25 MiB audio upload, 1,000 prompt characters, 5-minute max live recording duration, 90 s
+transcription timeout, 1 live mic session per view, and 2 concurrent transcription requests per viewer.
+
 ## `permissions`
 
-Built in, and never declared. Capabilities that ask the viewer before running (currently `sample`
-and `tts`) report `"prompt"`, `"granted"`, or `"denied"`; other served capabilities report
+Built in, and never declared. Capabilities that ask the viewer before running (currently `sample`,
+`tts`, and `dictation`) report `"prompt"`, `"granted"`, or `"denied"`; other served capabilities report
 `"granted"`; unserved capabilities report `"unavailable"`.
 
 - `state()` resolves an object of every served name mapped to its state; `state(name)` resolves that
@@ -399,7 +436,7 @@ and `tts`) report `"prompt"`, `"granted"`, or `"denied"`; other served capabilit
 
 ## Names TraceFolio does not serve
 
-Each of these resolves `null`: `comments`, `dictation`, `files` and `mcp`. They
+Each of these resolves `null`: `comments`, `files` and `mcp`. They
 may be declared, and the declaration is kept with the version, but they do nothing. TraceFolio's
 viewer has comments of its own (see [Comments](README.md#comments)), but a page cannot read, post
 or open them.
@@ -443,4 +480,4 @@ setting items as properties), with these differences:
   a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
-  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, and `use("tts")` resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.
+  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, `use("tts")`, and `use("dictation")` resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.

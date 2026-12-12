@@ -97,6 +97,10 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE tts_settings (owner TEXT PRIMARY KEY,
     provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE,
     model TEXT NOT NULL, voices TEXT NOT NULL DEFAULT '{}');`,
+  // 18: speech-to-text (dictation) endpoint configuration per person (owner '' = admin default), referencing model_providers for endpoint URL and sealed key, plus optional default language tag.
+  `CREATE TABLE dictation_settings (owner TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE,
+    model TEXT NOT NULL, language TEXT NOT NULL DEFAULT '');`,
 ];
 
 const BUSY_MS = 5000;

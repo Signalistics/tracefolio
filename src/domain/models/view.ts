@@ -6,6 +6,7 @@ import type { Database } from "bun:sqlite";
 import { API_STYLES, CATALOG } from "./catalog";
 import { PROVIDER_NAME_RULE, providersFor, type Provider } from "./providers";
 import { defaultProviders, defaultsView, LEVELS, roleView } from "./roles";
+import { dictationSettingsView } from "../dictation";
 import { ttsSettingsView } from "../tts";
 
 type Brief = Pick<Provider, "id" | "name" | "remote">;
@@ -36,6 +37,7 @@ export function modelsView(db: Database, person: string, admin: boolean) {
   return {
     admin, catalog: CATALOG, levels: LEVELS, apiStyles: API_STYLES, providerNameRule: PROVIDER_NAME_RULE, providers, roles: rolesShown(db, person),
     tts: ttsSettingsView(db, person, admin),
+    dictation: dictationSettingsView(db, person, admin),
     ...(admin ? { defaults: defaultsShown(db), defaultProviders: defaultProviders(db).map(toPick) } : {}),
   };
 }

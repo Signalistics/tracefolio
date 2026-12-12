@@ -351,6 +351,8 @@ describe("an agent token is not a person", () => {
       ["GET", ""], ["POST", "/keys", { catalogId: "openai", key: BOB_KEY }], ["DELETE", "/keys/x"], ["PATCH", "/keys/x", { manualModels: [] }],
       ["POST", "/providers", { name: "x", baseUrl: fake.url, api: "openai-chat" }], ["PATCH", "/providers/x", {}], ["DELETE", "/providers/x"],
       ["POST", "/providers/x/refresh"], ["PUT", "/roles/default", null], ["PUT", "/defaults/default", null], ["POST", "/test/default"],
+      ["PUT", "/tts", { providerId: null }], ["DELETE", "/tts"], ["PUT", "/tts/default", { providerId: null }], ["DELETE", "/tts/default"], ["POST", "/tts/test"],
+      ["PUT", "/dictation", { providerId: null }], ["DELETE", "/dictation"], ["PUT", "/dictation/default", { providerId: null }], ["DELETE", "/dictation/default"], ["POST", "/dictation/test"],
     ];
     for (const [method, path, body] of routes) {
       expect(await errorCode(await call(method, path, agent, body), 403), `${method} ${path}`).toBe("needs_person");

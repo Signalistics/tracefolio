@@ -9,6 +9,7 @@ import { CapabilityError } from "../domain/capabilities";
 import { CdnError } from "../domain/cdn";
 import { ClientGoneError } from "../domain/clientgone";
 import { CommentError, type CommentErrorCode } from "../domain/comments/errors";
+import { DictationError } from "../domain/dictation";
 import { ModelError, type ModelErrorCode } from "../domain/models/errors";
 import { ConsentError } from "../domain/permissions";
 import { SampleError } from "../domain/sample";
@@ -81,6 +82,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof ConsentError) return errorResponse(e.code === "not_found" ? 404 : 400, e.code, e.message);
   if (e instanceof SampleError) return errorResponse(e.status, e.code, e.message);
   if (e instanceof TtsError) return errorResponse(e.status, e.code, e.message);
+  if (e instanceof DictationError) return errorResponse(e.status, e.code, e.message);
   if (e instanceof CommentError) return errorResponse(COMMENT_STATUS[e.code], e.code, e.code === "not_found" ? NOT_FOUND_MESSAGE : e.message);
   if (e instanceof WebhookError) return errorResponse(WEBHOOK_STATUS[e.code], e.code, e.message);
   if (e instanceof DuplicateTokenError) return errorResponse(409, e.code, e.message);

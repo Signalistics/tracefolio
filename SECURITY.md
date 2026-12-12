@@ -73,6 +73,14 @@ version.
   explicitly configured TTS provider (never falling back to chat LLM roles), caps input at 4,096
   characters, audio output at 16 MiB, and concurrency at 3 per viewer, refuses redirects, redacts
   provider keys and instance URLs on errors, and aborts upstream on live revocation.
+- **Dictation (`dictation`) keeps microphone capture in the viewer shell.** The sandboxed iframe stays
+  blocked by `Permissions-Policy: microphone=()`. The viewer shell owns `getUserMedia` and `MediaRecorder`,
+  checks per-artifact consent and endpoint configuration before touching the microphone, displays a
+  visible **Listening…** bar with a **Stop** button while active, caps recordings at 5 minutes, and
+  immediately stops all microphone tracks on stop, cancel, reload, close, access withdrawal, or live
+  consent revocation over SSE. `POST /api/artifacts/:id/dictation` enforces person-only access,
+  current+viewed declarations, `"granted"` consent, a 25 MiB bounded upload limit, 2 concurrent
+  requests per viewer, no redirects, and key/URL redaction on errors.
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.

@@ -132,6 +132,11 @@ describe("folio-admin", () => {
     old.run("DROP TABLE comments");
     old.run("DROP TABLE comment_threads");
     old.run("DROP TABLE comment_counters");
+    old.run("DROP TABLE dictation_settings");
+    old.run("DROP TABLE tts_settings");
+    old.run("DROP TABLE capability_consents");
+    old.run("DROP TABLE webhook_deliveries");
+    old.run("DROP TABLE webhooks");
     for (const column of ["thumb_sha", "thumb_source", "thumb_failed_at", "thumb_failed_by", "thumb_error"]) old.run(`ALTER TABLE versions DROP COLUMN ${column}`);
     old.run("DROP TABLE model_roles");
     old.run("DROP TABLE model_providers");
@@ -147,7 +152,7 @@ describe("folio-admin", () => {
     old.close();
 
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(upgraded.query("SELECT artifact_id, principal, level FROM grants").all()).toEqual([{ artifact_id: "a", principal: "user:frank", level: "view" }]);
     expect(upgraded.query("SELECT count(*) AS n FROM accounts").get()).toEqual({ n: 0 });
     expect(upgraded.query("SELECT count(*) AS n FROM account_links").get()).toEqual({ n: 0 });

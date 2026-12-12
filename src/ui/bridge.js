@@ -192,7 +192,11 @@ const REVOKE_AFTER_MS = 1000;
 // After the viewer declines, the page may not ask again for this long: a page cannot keep the viewer under
 // a dialog by asking in a loop. The shell passes it to startBridge as `declineCooldownMs`.
 export const DECLINE_COOLDOWN_MS = 2000;
-export const GATED_CAPABILITIES = ["sample", "tts"];
+export const GATED_CAPABILITIES = ["sample", "tts", "dictation"];
+const DICTATION_DEFAULT_MAX_MS = 120_000;
+const DICTATION_MIN_MS = 1_000;
+const DICTATION_MAX_MS = 300_000;
+const RECORDER_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg", "audio/mp4"];
 
 const refusal = (code, message) => ({ ok: false, error: { code, message } });
 
@@ -234,9 +238,9 @@ export function startBridge(
   frame,
   base,
   linkInFrame,
-  { onPublished, onMoveToLive, declineCooldownMs, onComments, onInit, onManagePermissions, onConsentChanged },
+  { onPublished, onMoveToLive, declineCooldownMs, onComments, onInit, onManagePermissions, onConsentChanged, onDictationState },
 ) {
-  let session = null; // {port, version, ready, init, base, publishes, revoked, room, samples, ttsCalls, consents}: the channel of the document now in the frame
+  let session = null; // {port, version, ready, init, base, publishes, revoked, room, samples, ttsCalls, dictation, dictationCalls, consents}: the channel of the document now in the frame
   let loadsSinceHello = 0;
   const publishing = new Set(); // publishes on their way, from any document
   let saving = false; // a save is being checked or asked about: the dialog serves one at a time
@@ -260,6 +264,60 @@ export function startBridge(
     if (!mine?.ttsCalls) return;
     for (const ctrl of mine.ttsCalls.values()) ctrl.abort();
     mine.ttsCalls.clear();
+  }
+
+  function releaseMic(d) {
+    if (!d) return;
+    if (d.maxTimer !== null) {
+      clearTimeout(d.maxTimer);
+      d.maxTimer = null;
+    }
+    const rec = d.recorder;
+    d.recorder = null;
+    if (rec && rec.state !== "inactive") {
+      try {
+        rec.stop();
+      } catch {
+        // ignore teardown errors
+      }
+    }
+    const stream = d.stream;
+    d.stream = null;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore track teardown errors
+        }
+      }
+    }
+  }
+
+  function cancelActiveDictation(mine, reason) {
+    const d = mine?.dictation;
+    if (!d) return;
+    mine.dictation = null;
+    d.cancelReason = reason;
+    d.state = "ended";
+    d.startAbort?.abort();
+    d.uploadController?.abort(reason);
+    releaseMic(d);
+    d.chunks.length = 0;
+    if (session === mine) onDictationState?.("idle");
+    if (session === mine && !mine.revoked && d.notifiedStart) {
+      mine.port.postMessage({ push: "dictation:done", data: { sessionId: d.sessionId, ok: false, error: reason } });
+    }
+    d.resolveDone?.({ ok: false, error: reason });
+  }
+
+  function closeDictation(mine, reason = { code: "aborted", message: "dictation was cancelled" }) {
+    if (!mine) return;
+    if (mine.dictationCalls) {
+      for (const ctrl of mine.dictationCalls.values()) ctrl.abort(reason);
+      mine.dictationCalls.clear();
+    }
+    cancelActiveDictation(mine, reason);
   }
 
   function closeRoom(mine, revoked = false) {
@@ -477,6 +535,7 @@ export function startBridge(
     closeRoom(session, false);
     closeSamples(session);
     closeTts(session);
+    closeDictation(session, { code: "aborted", message: "dictation was cancelled" });
     session?.port.close();
     session = null;
     closeDialog?.();
@@ -503,6 +562,27 @@ export function startBridge(
       }
       return {
         text: `Uses local speech model ${detail.model} via ${detail.provider}.`,
+        note: "Runs on your local network. You can change this anytime under Permissions.",
+        remote: false,
+      };
+    }
+    if (cap === "dictation") {
+      if (!detail?.configured) {
+        return {
+          text: "No transcription model is configured yet.",
+          note: "You can still choose Allow or Deny, then configure Dictation under Settings → Models.",
+          remote: false,
+        };
+      }
+      if (detail.remote) {
+        return {
+          text: `Uses remote transcription model ${detail.model} via ${detail.provider}.`,
+          note: "Audio from your microphone will leave this machine for transcription. You can change this anytime under Permissions.",
+          remote: true,
+        };
+      }
+      return {
+        text: `Uses local transcription model ${detail.model} via ${detail.provider}.`,
         note: "Runs on your local network. You can change this anytime under Permissions.",
         remote: false,
       };
@@ -543,12 +623,20 @@ export function startBridge(
     const detailEl = document.getElementById("folio-consent-detail");
     const noteEl = document.getElementById("folio-consent-note");
     if (!dialog) return Promise.resolve("cancel");
-    heading.textContent = cap === "sample" ? "Allow model access?" : cap === "tts" ? "Allow speech synthesis?" : `Allow ${cap}?`;
+    heading.textContent = cap === "sample"
+      ? "Allow model access?"
+      : cap === "tts"
+        ? "Allow speech synthesis?"
+        : cap === "dictation"
+          ? "Allow microphone & dictation?"
+          : `Allow ${cap}?`;
     lead.textContent = cap === "sample"
       ? "This page wants to send prompts to your configured AI model."
       : cap === "tts"
         ? "This page wants to turn text into spoken audio using your configured speech endpoint."
-        : `This page wants permission to use ${cap}.`;
+        : cap === "dictation"
+          ? "This page wants to record from your microphone and transcribe speech using your configured transcription endpoint."
+          : `This page wants permission to use ${cap}.`;
     const formatted = formatConsentDetail(cap, detail);
     detailEl.textContent = formatted.text;
     detailEl.classList.toggle("remote", formatted.remote);
@@ -630,6 +718,7 @@ export function startBridge(
     const releaseWaiter = () => {
       entry.waiters--;
       if (entry.waiters <= 0 && entry.active && mine.consents.get(cap) === entry) {
+        mine.consents.delete(cap);
         closeConsentDialog?.("aborted");
       }
     };
@@ -901,6 +990,358 @@ export function startBridge(
     }
   }
 
+  // ---- dictation capability (runtime/types/dictation.d.ts) ----
+  // The shell owns getUserMedia + MediaRecorder (the opaque iframe has Permissions-Policy: microphone=())
+  // and uploads recorded or provided audio Blobs to POST /api/artifacts/:id/dictation.
+
+  async function uploadDictationAudio(mine, blob, opts, controller) {
+    const form = new FormData();
+    const mime = (blob.type || "").split(";")[0].trim();
+    form.append("file", blob, "dictation.audio");
+    if (mime !== "") form.append("content_type", mime);
+    if (opts.language) form.append("language", opts.language);
+    if (opts.prompt) form.append("prompt", opts.prompt);
+    const res = await fetch(`${base}/dictation?v=${mine.version}`, {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "manual",
+      headers: { Accept: "application/json" },
+      body: form,
+      signal: controller.signal,
+    });
+    if (res.type === "opaqueredirect" || res.status === 401) {
+      notifySignedOut();
+      return { kind: "error", error: { code: "unavailable", message: "Your sign-in expired" } };
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      const err = data?.error ?? { code: "upstream_error", message: res.statusText || `HTTP ${res.status}` };
+      if (res.status === 404 && (err.code === "not_found" || err.code === "revoked")) {
+        return { kind: "error", error: { code: "revoked", message: "this view's access was withdrawn" } };
+      }
+      if (res.status === 413 || err.code === "too_large") {
+        return { kind: "error", error: { code: "invalid_argument", message: err.message ?? "audio upload is too large" } };
+      }
+      return { kind: "error", error: { code: err.code ?? "upstream_error", message: err.message ?? "dictation failed" } };
+    }
+    const data = await res.json();
+    return { kind: "ok", value: data };
+  }
+
+  function finishDictation(mine, d) {
+    if (!d || d.state !== "recording") return d?.donePromise ?? Promise.resolve(refusal("invalid_argument", "no active dictation session"));
+    d.state = "transcribing";
+    if (d.maxTimer !== null) {
+      clearTimeout(d.maxTimer);
+      d.maxTimer = null;
+    }
+    onDictationState?.("transcribing");
+    if (session === mine && !mine.revoked) {
+      mine.port.postMessage({ push: "dictation:state", data: { sessionId: d.sessionId, state: "transcribing" } });
+    }
+    const rec = d.recorder;
+    const stopWait = rec && rec.state !== "inactive"
+      ? new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safety);
+            resolve();
+          };
+          const safety = setTimeout(finish, 2000);
+          rec.addEventListener("stop", finish, { once: true });
+          rec.addEventListener("error", finish, { once: true });
+          try {
+            rec.stop();
+          } catch {
+            finish();
+          }
+        })
+      : Promise.resolve();
+
+    void stopWait.then(async () => {
+      releaseMic(d);
+      if (d.cancelReason || session !== mine || mine.revoked || mine.dictation !== d) {
+        return;
+      }
+      const chunks = d.chunks.splice(0, d.chunks.length);
+      const mime = d.mimeType || chunks[0]?.type || "audio/webm";
+      const blob = new Blob(chunks, { type: mime });
+      let outcome;
+      if (blob.size === 0) {
+        outcome = refusal("invalid_argument", "no audio was captured");
+      } else {
+        const controller = new AbortController();
+        d.uploadController = controller;
+        try {
+          const uploaded = await uploadDictationAudio(mine, blob, { language: d.language, prompt: d.prompt }, controller);
+          outcome = uploaded.kind === "ok" ? { ok: true, value: uploaded.value } : { ok: false, error: uploaded.error };
+        } catch (err) {
+          if (controller.signal.aborted || err?.name === "AbortError") {
+            outcome = { ok: false, error: d.cancelReason ?? { code: "aborted", message: "dictation was cancelled" } };
+          } else {
+            outcome = refusal("unavailable", String(err?.message ?? err));
+          }
+        }
+      }
+      if (mine.dictation === d) {
+        mine.dictation = null;
+        d.state = "ended";
+        onDictationState?.("idle");
+        if (session === mine && !mine.revoked) {
+          mine.port.postMessage({ push: "dictation:done", data: { sessionId: d.sessionId, ...outcome } });
+        }
+        d.resolveDone(outcome);
+      }
+    });
+
+    return d.donePromise;
+  }
+
+  function validateDictationOpts(opts, allowMaxDuration) {
+    if (opts === undefined) return { language: undefined, prompt: undefined, maxDurationMs: DICTATION_DEFAULT_MAX_MS };
+    if (!isPlainObject(opts)) return null;
+    const allowed = allowMaxDuration ? ["language", "prompt", "maxDurationMs"] : ["language", "prompt"];
+    if (!onlyKeys(opts, allowed)) return null;
+    if (opts.language !== undefined && typeof opts.language !== "string") return null;
+    if (opts.prompt !== undefined && typeof opts.prompt !== "string") return null;
+    let maxDurationMs = DICTATION_DEFAULT_MAX_MS;
+    if (allowMaxDuration && opts.maxDurationMs !== undefined) {
+      if (typeof opts.maxDurationMs !== "number" || !Number.isFinite(opts.maxDurationMs)) return null;
+      if (opts.maxDurationMs < DICTATION_MIN_MS || opts.maxDurationMs > DICTATION_MAX_MS) return null;
+      maxDurationMs = Math.round(opts.maxDurationMs);
+    }
+    return { language: opts.language, prompt: opts.prompt, maxDurationMs };
+  }
+
+  async function dictationCall(mine, method, args) {
+    if (method === "abort") {
+      const [callId] = args;
+      if (typeof callId === "string") {
+        mine.dictationCalls.get(callId)?.abort();
+        mine.dictationCalls.delete(callId);
+      }
+      return { ok: true, value: null };
+    }
+    if (method === "cancel") {
+      const [sessionId] = args;
+      if (mine.dictation && (sessionId === undefined || mine.dictation.sessionId === sessionId)) {
+        cancelActiveDictation(mine, { code: "aborted", message: "dictation was cancelled" });
+      }
+      return { ok: true, value: null };
+    }
+    if (method === "stop") {
+      const [sessionId] = args;
+      if (!mine.dictation || (typeof sessionId === "string" && mine.dictation.sessionId !== sessionId)) {
+        return { ok: true, value: null };
+      }
+      void finishDictation(mine, mine.dictation);
+      return { ok: true, value: null };
+    }
+    if (!mine.init.serve.includes("dictation")) return { ok: false, error: capabilityNotGranted("dictation") };
+    if (mine.revoked) return refusal("revoked", "this view's access was withdrawn");
+
+    if (method === "start") {
+      const [sessionId, rawOpts] = args;
+      if (typeof sessionId !== "string" || sessionId === "") {
+        return refusal("invalid_argument", "dictation start requires a session id");
+      }
+      const parsed = validateDictationOpts(rawOpts, true);
+      if (parsed === null) {
+        return refusal("invalid_argument", "dictation options must be {language?, prompt?, maxDurationMs? (1000-300000)}");
+      }
+      if (mine.dictation !== null) {
+        return refusal("rate_limited", "a dictation session is already active");
+      }
+
+      let resolveDone;
+      const donePromise = new Promise((resolve) => {
+        resolveDone = resolve;
+      });
+      const d = {
+        sessionId,
+        language: parsed.language,
+        prompt: parsed.prompt,
+        state: "starting",
+        notifiedStart: false,
+        startAbort: new AbortController(),
+        stream: null,
+        recorder: null,
+        chunks: [],
+        mimeType: "",
+        maxTimer: null,
+        uploadController: null,
+        donePromise,
+        resolveDone,
+        cancelReason: null,
+      };
+      mine.dictation = d;
+
+      const failStart = (code, message) => {
+        const owned = session === mine && mine.dictation === d;
+        if (owned) mine.dictation = null;
+        d.state = "ended";
+        releaseMic(d);
+        if (owned) onDictationState?.("idle");
+        return refusal(code, message);
+      };
+
+      // Check per-artifact consent and whether a transcription endpoint is configured BEFORE opening the mic.
+      const fetchDictationInfo = async () => {
+        const res = await api(`${base}/permissions?v=${mine.version}`);
+        return res.permissions?.find((p) => p.capability === "dictation") ?? null;
+      };
+      let info;
+      try {
+        info = await fetchDictationInfo();
+      } catch (err) {
+        if (d.cancelReason) return { ok: false, error: d.cancelReason };
+        if (err instanceof ApiError && err.status === 404) return failStart("revoked", "this view's access was withdrawn");
+        return failStart("unavailable", String(err?.message ?? err));
+      }
+      if (d.cancelReason || session !== mine || mine.dictation !== d) {
+        return failStart(d.cancelReason?.code ?? "aborted", d.cancelReason?.message ?? "dictation was cancelled");
+      }
+      if (!info) return failStart("unavailable", "dictation is not available on this view");
+      if (info.state === "denied") return failStart("not_granted", "dictation was denied for this page");
+      if (info.state === "prompt") {
+        const decision = await promptConsent(mine, "dictation", d.startAbort.signal);
+        if (d.cancelReason || session !== mine || mine.dictation !== d || decision === "aborted") {
+          return failStart(d.cancelReason?.code ?? "aborted", d.cancelReason?.message ?? "dictation was cancelled");
+        }
+        if (decision !== "granted") {
+          return failStart("not_granted", decision === "denied" ? "dictation was denied for this page" : "the viewer declined dictation");
+        }
+        // Re-fetch so a transcription endpoint configured in another tab while the prompt was open is seen.
+        try {
+          info = await fetchDictationInfo();
+        } catch (err) {
+          if (d.cancelReason) return { ok: false, error: d.cancelReason };
+          if (err instanceof ApiError && err.status === 404) return failStart("revoked", "this view's access was withdrawn");
+          return failStart("unavailable", String(err?.message ?? err));
+        }
+        if (d.cancelReason || session !== mine || mine.dictation !== d) {
+          return failStart(d.cancelReason?.code ?? "aborted", d.cancelReason?.message ?? "dictation was cancelled");
+        }
+        if (!info || info.state !== "granted") {
+          return failStart("not_granted", "dictation was revoked for this page");
+        }
+      }
+      if (!info.detail?.configured) {
+        return failStart("unavailable", "no transcription model is configured; configure one in Settings → Models");
+      }
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder !== "function") {
+        return failStart("unavailable", "microphone recording is not available in this browser context");
+      }
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        if (d.cancelReason) return failStart(d.cancelReason.code, d.cancelReason.message);
+        const name = err?.name ?? "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+          return failStart("not_granted", "microphone access was denied by the browser");
+        }
+        if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+          return failStart("unavailable", "no microphone was found");
+        }
+        return failStart("unavailable", err instanceof Error ? err.message : "microphone could not be opened");
+      }
+
+      if (d.cancelReason || session !== mine || mine.revoked || mine.dictation !== d) {
+        for (const t of stream.getTracks()) {
+          try { t.stop(); } catch {}
+        }
+        return failStart(d.cancelReason?.code ?? "aborted", d.cancelReason?.message ?? "dictation was cancelled");
+      }
+
+      d.stream = stream;
+      const chosenMime = RECORDER_MIMES.find((m) => typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(m)) ?? "";
+      let recorder;
+      try {
+        recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      } catch (err) {
+        return failStart("unavailable", err instanceof Error ? err.message : "could not start audio recorder");
+      }
+      d.recorder = recorder;
+      d.mimeType = recorder.mimeType || chosenMime || "audio/webm";
+      recorder.addEventListener("dataavailable", (ev) => {
+        if (ev.data && ev.data.size > 0 && d.cancelReason === null) {
+          d.chunks.push(ev.data);
+        }
+      });
+      recorder.addEventListener("error", () => {
+        if (mine.dictation === d && d.state === "recording") {
+          cancelActiveDictation(mine, { code: "unavailable", message: "audio recording failed" });
+        }
+      });
+      for (const track of stream.getAudioTracks()) {
+        track.addEventListener("ended", () => {
+          if (mine.dictation === d && d.state === "recording") {
+            if (d.chunks.length > 0) void finishDictation(mine, d);
+            else cancelActiveDictation(mine, { code: "unavailable", message: "microphone disconnected" });
+          }
+        }, { once: true });
+      }
+      try {
+        recorder.start(250);
+      } catch (err) {
+        return failStart("unavailable", err instanceof Error ? err.message : "could not start audio recording");
+      }
+
+      d.state = "recording";
+      d.notifiedStart = true;
+      d.maxTimer = setTimeout(() => {
+        if (mine.dictation === d && d.state === "recording") void finishDictation(mine, d);
+      }, parsed.maxDurationMs);
+      onDictationState?.("recording");
+      return { ok: true, value: { sessionId, state: "recording" } };
+    }
+
+    if (method === "transcribe") {
+      const [callId, blob, rawOpts] = args;
+      if (typeof callId !== "string" || !(blob instanceof Blob)) {
+        return refusal("invalid_argument", "transcribe expects an audio Blob");
+      }
+      if (blob.size === 0) return refusal("invalid_argument", "audio must be non-empty");
+      const parsed = validateDictationOpts(rawOpts, false);
+      if (parsed === null) {
+        return refusal("invalid_argument", "transcribe options must be {language?, prompt?}");
+      }
+      const controller = new AbortController();
+      const abortError = () => {
+        const r = controller.signal.reason;
+        if (r && typeof r === "object" && typeof r.code === "string" && typeof r.message === "string") {
+          return { ok: false, error: r };
+        }
+        return refusal("aborted", "the request was cancelled");
+      };
+      mine.dictationCalls.set(callId, controller);
+      try {
+        let outcome = await uploadDictationAudio(mine, blob, parsed, controller);
+        if (outcome.kind === "error" && outcome.error.code === "consent_required") {
+          if (controller.signal.aborted || session !== mine) return abortError();
+          const decision = await promptConsent(mine, "dictation", controller.signal);
+          if (controller.signal.aborted || session !== mine || decision === "aborted") return abortError();
+          if (decision !== "granted") {
+            return refusal("not_granted", decision === "denied" ? "dictation was denied for this page" : "the viewer declined dictation");
+          }
+          outcome = await uploadDictationAudio(mine, blob, parsed, controller);
+        }
+        return outcome.kind === "ok" ? { ok: true, value: outcome.value } : { ok: false, error: outcome.error };
+      } catch (err) {
+        if (controller.signal.aborted || err?.name === "AbortError") return abortError();
+        return refusal("unavailable", String(err?.message ?? err));
+      } finally {
+        mine.dictationCalls.delete(callId);
+      }
+    }
+
+    return refusal("invalid_argument", `unknown dictation method ${String(method)}`);
+  }
+
   // Resolves true when the viewer presses Save. Cancel, Escape and the document going away all leave
   // the dialog's return value empty, which is no.
   function askToSave(filename, size) {
@@ -1041,6 +1482,8 @@ export function startBridge(
         reply = { id: msg.id, ...(await sampleCall(mine, msg.method, msg.args)) };
       } else if (msg.cap === "tts" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await ttsCall(mine, msg.method, msg.args)) };
+      } else if (msg.cap === "dictation" && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await dictationCall(mine, msg.method, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "request" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await permissionsRequest(mine, version, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "manage" && Array.isArray(msg.args)) {
@@ -1080,6 +1523,7 @@ export function startBridge(
     closeRoom(mine, true);
     closeSamples(mine);
     closeTts(mine);
+    closeDictation(mine, { code: "revoked", message: "this view's access was withdrawn" });
     mine.port.postMessage({ push: "revoked", data: null });
   }
 
@@ -1095,7 +1539,8 @@ export function startBridge(
     const channel = new MessageChannel();
     const mine = {
       port: channel.port1, version: link.version, ready: false, init: null, base: link.version,
-      publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null, samples: new Map(), ttsCalls: new Map(), consents: new Map(),
+      publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null,
+      samples: new Map(), ttsCalls: new Map(), dictation: null, dictationCalls: new Map(), consents: new Map(),
     };
     session = mine;
     const target = event.source;
@@ -1155,5 +1600,22 @@ export function startBridge(
     });
   }
 
-  return { push, pushToPage, settled, flush, end };
+  function stopDictation() {
+    if (session?.dictation?.state === "recording") {
+      void finishDictation(session, session.dictation);
+    }
+  }
+
+  function cancelDictation(reason = { code: "aborted", message: "dictation was cancelled" }) {
+    if (session) closeDictation(session, reason);
+  }
+
+  function onConsentEvent(info) {
+    if (!session || !info || info.state === "granted") return;
+    if (info.capability === "dictation") {
+      closeDictation(session, { code: "not_granted", message: "dictation was revoked for this page" });
+    }
+  }
+
+  return { push, pushToPage, settled, flush, end, stopDictation, cancelDictation, onConsentEvent };
 }

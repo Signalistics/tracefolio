@@ -30,6 +30,9 @@ const versionPicker = $("folio-version");
 const pinButton = $("folio-pin");
 const reloadButton = $("folio-reload");
 const permissionsButton = $("folio-permissions");
+const dictationBar = $("folio-dictation-bar");
+const dictationLabel = $("folio-dictation-label");
+const dictationStopButton = $("folio-dictation-stop");
 const shareButton = $("folio-share");
 const exportMenu = $("folio-export");
 const status = $("folio-status");
@@ -189,9 +192,12 @@ let moves = 0;
 let accessRead = null; // the info read again after an access change, while it is on its way
 async function moveFrame(pick) {
   const mine = ++moves;
+  // Cut any active microphone capture immediately before waiting on flush/navigation.
+  bridge.cancelDictation();
   await bridge.flush();
   await accessRead;
   if (closed || mine !== moves) return;
+  bridge.end();
   const link = pick();
   frameLink = link;
   frame.setAttribute("src", link.src);
@@ -328,6 +334,11 @@ function permissionMeta(entry) {
     if (d.remote) return `${d.model} via ${d.provider} (remote — text leaves this machine)`;
     return `${d.model} via ${d.provider} (local)`;
   }
+  if (entry.capability === "dictation") {
+    if (!d?.configured) return "No transcription model configured (Settings → Models)";
+    if (d.remote) return `${d.model} via ${d.provider} (remote — audio leaves this machine)`;
+    return `${d.model} via ${d.provider} (local)`;
+  }
   return "";
 }
 
@@ -342,7 +353,9 @@ function renderPermissionRow(entry) {
     ? "AI model access (sample)"
     : entry.capability === "tts"
       ? "Text-to-speech (tts)"
-      : entry.capability;
+      : entry.capability === "dictation"
+        ? "Dictation & microphone (dictation)"
+        : entry.capability;
   const meta = document.createElement("span");
   meta.className = "perm-meta";
   meta.textContent = permissionMeta(entry);
@@ -382,6 +395,7 @@ async function updatePermission(cap, state) {
   permissionsStatus.classList.remove("error");
   try {
     await api(`${base}/permissions/${encodeURIComponent(cap)}`, { method: "PUT", body: { state } });
+    bridge.onConsentEvent({ capability: cap, state });
     await refreshPermissionsDialog();
     permissionsStatus.textContent = "Saved";
   } catch (err) {
@@ -417,6 +431,31 @@ const bridge = startBridge(frame, base, () => frameLink, {
   onConsentChanged: () => {
     if (permissionsDialog.open) void refreshPermissionsDialog();
   },
+  onDictationState: (state) => {
+    if (state === "recording") {
+      dictationBar.hidden = false;
+      dictationBar.classList.remove("transcribing");
+      dictationLabel.textContent = "Listening…";
+      dictationStopButton.disabled = false;
+    } else if (state === "transcribing") {
+      dictationBar.hidden = false;
+      dictationBar.classList.add("transcribing");
+      dictationLabel.textContent = "Transcribing…";
+      dictationStopButton.disabled = true;
+    } else {
+      dictationBar.hidden = true;
+      dictationBar.classList.remove("transcribing");
+      dictationStopButton.disabled = false;
+    }
+  },
+});
+
+dictationStopButton.addEventListener("click", () => {
+  bridge.stopDictation();
+});
+
+window.addEventListener("pagehide", () => {
+  bridge.end();
 });
 
 // ---- live updates ----
@@ -437,6 +476,11 @@ function follow(version, reopened = false) {
   // Comments, and a model's answer as it arrives, are the shell's alone: the page never hears these.
   source.addEventListener("comments", (event) => comments?.event(JSON.parse(event.data)));
   source.addEventListener("comment-text", (event) => comments?.text(JSON.parse(event.data)));
+  source.addEventListener("consent", (event) => {
+    const info = JSON.parse(event.data);
+    bridge.onConsentEvent(info);
+    if (permissionsDialog.open) void refreshPermissionsDialog();
+  });
   // The page hears it at once; the shell's access check (checkAccess) takes the frame down.
   source.addEventListener("revoked", () => {
     bridge.push("revoked", null, version);
@@ -501,6 +545,9 @@ async function newVersion(heard) {
   renderTitle();
   renderVersions();
   versionPicker.value = String(frameLink?.version ?? wanted);
+  if (!fresh.capabilities?.dictation) {
+    bridge.cancelDictation({ code: "unavailable", message: "the current version of this page no longer declares dictation" });
+  }
   // `wanted === n`: the view is already showing n, or on its way to it (the news and the page's own
   // publish both ask for the move).
   if (!following || publishedHere.has(n) || n !== info.artifact.currentVersion || wanted === n) return;

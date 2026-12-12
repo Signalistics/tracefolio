@@ -93,6 +93,11 @@ export function eventStream(db: Database, cfg: Config, subject: StreamSubject, s
           case "access":
             recheck();
             return;
+          case "consent":
+            if (viewer.kind === "user" && e.viewer === viewer.name) {
+              send(frame("consent", { capability: e.capability, state: e.state }));
+            }
+            return;
         }
       };
 

@@ -17,8 +17,8 @@ export class CapabilityError extends Error {
 // `self` is the older name of `artifact`, and the two mean the same declaration.
 // SERVED: the declarable names Folio serves. NOT_SERVED: names a page may declare that Folio keeps with
 // the version but does not serve yet. runtime/types/claude.d.ts types the same two sets (a test holds it to them).
-export const SERVED = ["artifact", "self", "assets", "db", "downloads", "room", "sample", "tts", "user"] as const;
-export const NOT_SERVED = ["comments", "dictation", "files", "mcp"] as const;
+export const SERVED = ["artifact", "self", "assets", "db", "dictation", "downloads", "room", "sample", "tts", "user"] as const;
+export const NOT_SERVED = ["comments", "files", "mcp"] as const;
 const NAMES: ReadonlySet<string> = new Set([...SERVED, ...NOT_SERVED]);
 const ALIAS: Record<string, string> = { self: "artifact" };
 
@@ -66,9 +66,12 @@ const CHECKS: Record<string, (name: string, config: Record<string, unknown>) => 
   tts: (name, config) => {
     if (Object.keys(config).length > 0) fail(name, "takes no options");
   },
+  dictation: (name, config) => {
+    if (Object.keys(config).length > 0) fail(name, "takes no options");
+  },
 };
 
-const PLAIN: ReadonlySet<string> = new Set(["downloads", "room", "sample", "tts", ...NOT_SERVED]);
+const PLAIN: ReadonlySet<string> = new Set(["downloads", "room", "sample", "tts", "dictation", ...NOT_SERVED]);
 
 export function parseCapabilities(raw: unknown): Capabilities {
   if (!isObject(raw)) throw new CapabilityError("capabilities must be a JSON object");

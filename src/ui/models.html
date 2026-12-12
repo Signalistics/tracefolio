@@ -128,6 +128,46 @@
     </div>
   </section>
 
+  <section id="folio-dictation-section" class="pane" aria-labelledby="folio-dictation-heading">
+    <div class="pane-head">
+      <div class="pane-head-text">
+        <h2 id="folio-dictation-heading" class="pane-title">Dictation (speech-to-text)</h2>
+        <p class="pane-sub">OpenAI-compatible <code>/audio/transcriptions</code> endpoint used when pages call <code>dictation</code>.</p>
+      </div>
+    </div>
+    <p id="folio-dictation-resolved" class="pane-note muted"></p>
+    <form id="folio-dictation-form" class="stack model-form">
+      <div class="inline-form">
+        <select id="folio-dictation-provider" class="field" aria-label="Dictation provider"></select>
+        <input id="folio-dictation-model" class="field" list="folio-dictation-models" placeholder="e.g. whisper-1, faster-whisper-large-v3" autocapitalize="none" spellcheck="false" aria-label="Dictation model">
+        <datalist id="folio-dictation-models"></datalist>
+        <input id="folio-dictation-language" class="field" placeholder="Language (auto, e.g. en)" autocapitalize="none" spellcheck="false" aria-label="Default dictation language">
+      </div>
+      <p id="folio-dictation-status" class="muted" role="status" hidden></p>
+      <div class="inline-form">
+        <button class="button small primary" type="submit">Save</button>
+        <button id="folio-dictation-clear" class="button small plain" type="button">Clear override</button>
+        <button id="folio-dictation-test" class="button small plain" type="button">Test</button>
+      </div>
+    </form>
+    <div id="folio-dictation-default-wrap" class="pane-drawer" hidden>
+      <form id="folio-dictation-default-form" class="stack model-form">
+        <h3 class="form-title">Admin default dictation for everyone</h3>
+        <div class="inline-form">
+          <select id="folio-dictation-default-provider" class="field" aria-label="Default dictation provider"></select>
+          <input id="folio-dictation-default-model" class="field" list="folio-dictation-default-models" placeholder="e.g. whisper-1, faster-whisper-large-v3" autocapitalize="none" spellcheck="false" aria-label="Default dictation model">
+          <datalist id="folio-dictation-default-models"></datalist>
+          <input id="folio-dictation-default-language" class="field" placeholder="Language (auto, e.g. en)" autocapitalize="none" spellcheck="false" aria-label="Default dictation language">
+        </div>
+        <p id="folio-dictation-default-status" class="muted" role="status" hidden></p>
+        <div class="inline-form">
+          <button class="button small primary" type="submit">Save default</button>
+          <button id="folio-dictation-default-clear" class="button small plain" type="button">Clear default</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
   <section id="folio-keys-section" class="pane" aria-labelledby="folio-keys-heading">
     <div class="pane-head">
       <div class="pane-head-text">

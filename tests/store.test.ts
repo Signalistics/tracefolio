@@ -28,19 +28,24 @@ async function countFiles(root: string): Promise<number> {
 describe("openDb", () => {
   test("migrate is idempotent", () => {
     const first = openDb(dir);
-    expect(first.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(first.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(first.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     expect(first.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
     first.close();
 
     const second = openDb(dir);
-    expect(second.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(second.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     const tables = (
       second
         .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .all() as { name: string }[]
     ).map((row) => row.name);
-    expect(tables).toEqual(["account_links", "accounts", "agent_tokens", "artifacts", "assets", "cdn_cache", "comment_counters", "comment_threads", "comments", "db_docs", "grants", "model_providers", "model_roles", "page_storage", "people", "pins", "signins", "update_dismissals", "update_state", "versions"]);
+    expect(tables).toEqual([
+      "account_links", "accounts", "agent_tokens", "artifacts", "assets", "capability_consents", "cdn_cache",
+      "comment_counters", "comment_threads", "comments", "db_docs", "dictation_settings", "grants",
+      "model_providers", "model_roles", "page_storage", "people", "pins", "signins", "tts_settings",
+      "update_dismissals", "update_state", "versions", "webhook_deliveries", "webhooks",
+    ]);
     second.close();
   });
 
@@ -78,6 +83,11 @@ describe("openDb", () => {
     const fresh = openDb(dir);
     expect(cdnIndexes(fresh)).toEqual(["cdn_cache_sha"]);
     // Wind it back to what a version 1 database looks like.
+    fresh.run("DROP TABLE dictation_settings");
+    fresh.run("DROP TABLE tts_settings");
+    fresh.run("DROP TABLE capability_consents");
+    fresh.run("DROP TABLE webhook_deliveries");
+    fresh.run("DROP TABLE webhooks");
     for (const column of ["thumb_sha", "thumb_source", "thumb_failed_at", "thumb_failed_by", "thumb_error"]) fresh.run(`ALTER TABLE versions DROP COLUMN ${column}`);
     fresh.run("DROP TABLE comment_counters");
     fresh.run("DROP TABLE comments");
@@ -99,13 +109,18 @@ describe("openDb", () => {
     fresh.close();
 
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(cdnIndexes(upgraded)).toEqual(["cdn_cache_sha"]);
     upgraded.close();
   });
 
   test("a version 2 database gains the access epoch, and existing rows start at 0", () => {
     const fresh = openDb(dir);
+    fresh.run("DROP TABLE dictation_settings");
+    fresh.run("DROP TABLE tts_settings");
+    fresh.run("DROP TABLE capability_consents");
+    fresh.run("DROP TABLE webhook_deliveries");
+    fresh.run("DROP TABLE webhooks");
     for (const column of ["thumb_sha", "thumb_source", "thumb_failed_at", "thumb_failed_by", "thumb_error"]) fresh.run(`ALTER TABLE versions DROP COLUMN ${column}`);
     fresh.run("DROP TABLE comment_counters");
     fresh.run("DROP TABLE comments");
@@ -139,19 +154,24 @@ describe("openDb", () => {
     const codes = await Promise.all(runs.map(async (p) => [await p.exited, await new Response(p.stderr).text()] as const));
     expect(codes.filter(([code]) => code !== 0)).toEqual([]);
     const db = openDb(target);
-    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     db.close();
   });
 
   test("a version 13 database gains the model-edit columns on comments", () => {
     const fresh = openDb(dir);
+    fresh.run("DROP TABLE dictation_settings");
+    fresh.run("DROP TABLE tts_settings");
+    fresh.run("DROP TABLE capability_consents");
+    fresh.run("DROP TABLE webhook_deliveries");
+    fresh.run("DROP TABLE webhooks");
     for (const col of ["mode", "edit_file", "edit_from_version", "edit_to_version", "reverted_to_version"]) {
       fresh.run(`ALTER TABLE comments DROP COLUMN ${col}`);
     }
     fresh.run("PRAGMA user_version = 13");
     fresh.close();
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     const cols = (upgraded.query("PRAGMA table_info(comments)").all() as { name: string }[]).map((r) => r.name);
     expect(cols).toContain("mode");
     expect(cols).toContain("edit_file");

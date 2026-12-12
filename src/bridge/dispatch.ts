@@ -40,6 +40,7 @@ const SERVED: [name: string, when: (caps: Capabilities | null, level: Level | nu
   ["room", (caps, _level, current) => declares(caps, "room") && declares(current, "room")],
   ["sample", (caps, _level, current) => declares(caps, "sample") && declares(current, "sample")],
   ["tts", (caps, _level, current) => declares(caps, "tts") && declares(current, "tts")],
+  ["dictation", (caps, _level, current) => declares(caps, "dictation") && declares(current, "dictation")],
 ];
 
 export function serveList(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported?: boolean } = {}): string[] {

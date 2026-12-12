@@ -16,6 +16,11 @@
     <h1 id="folio-title">Loading&hellip;</h1>
   </div>
   <div class="bar-controls">
+    <span id="folio-dictation-bar" class="dictation-bar" role="status" aria-live="polite" hidden>
+      <span class="dictation-dot" aria-hidden="true"></span>
+      <span id="folio-dictation-label">Listening&hellip;</span>
+      <button id="folio-dictation-stop" class="button small danger" type="button">Stop</button>
+    </span>
     <span id="folio-picker" class="picker" hidden></span>
     <select id="folio-version" class="field" aria-label="Version" disabled></select>
     <button id="folio-pin" class="button small plain" type="button" aria-pressed="false" disabled>Pin</button>

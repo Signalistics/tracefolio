@@ -24,6 +24,10 @@ import {
 } from "../domain/comments";
 import { askAgain, revertEdit, sendToModel, stopAnswer } from "../domain/comments/answers";
 import { declares } from "../domain/capabilities";
+import {
+  DICTATION_LIMITS, assertDictationAllowed, dictationSettingsView, runDictation, setDefaultDictationChoice, setDictationChoice,
+  testDictation, withDictationSlot, type DictationChoiceInput,
+} from "../domain/dictation";
 import { checkDownload } from "../domain/downloads";
 import type { RoomPeerMeta } from "../domain/room/hub";
 import { actor, isBearerRequest, resolveViewer, sessionCookie, sessionSetCookie, type Viewer } from "../domain/identity";
@@ -586,6 +590,17 @@ export function appHandler(
     return { providerId, model, ...(voices === undefined ? {} : { voices: voices as TtsChoiceInput["voices"] }) };
   };
 
+  const readDictationChoice = async (req: Request): Promise<DictationChoiceInput | null> => {
+    const usage = 'send {"providerId": "...", "model": "...", "language"?: "..."} or {"providerId": null}';
+    const { providerId, model, language } = await readFields(req, ["providerId", "model", "language"], usage);
+    if (providerId === null) {
+      if (model !== undefined || language !== undefined) throw badRequest("send only providerId: null to clear dictation");
+      return null;
+    }
+    if (typeof providerId !== "string" || typeof model !== "string") throw badRequest(usage);
+    return { providerId, model, ...(language === undefined ? {} : { language: language as string }) };
+  };
+
   const models = (req: Request, rest: string, viewer: Viewer): Promise<Response> | Response => {
     requirePerson(viewer);
     const name = actingUser(viewer);
@@ -677,6 +692,35 @@ export function appHandler(
     }
     if (kind === "tts" && id === "test" && action === undefined) {
       return byMethod(req, { POST: async () => json(await testTts(db, cfg, name, { signal: req.signal })) });
+    }
+    if (kind === "dictation" && id === undefined) {
+      return byMethod(req, {
+        PUT: async () => {
+          setDictationChoice(db, name, await readDictationChoice(req));
+          return json({ dictation: dictationSettingsView(db, name, admin) });
+        },
+        DELETE: () => {
+          setDictationChoice(db, name, null);
+          return json({ dictation: dictationSettingsView(db, name, admin) });
+        },
+      });
+    }
+    if (kind === "dictation" && id === "default" && action === undefined) {
+      return byMethod(req, {
+        PUT: async () => {
+          needAdmin();
+          setDefaultDictationChoice(db, await readDictationChoice(req));
+          return json({ dictation: dictationSettingsView(db, name, admin) });
+        },
+        DELETE: () => {
+          needAdmin();
+          setDefaultDictationChoice(db, null);
+          return json({ dictation: dictationSettingsView(db, name, admin) });
+        },
+      });
+    }
+    if (kind === "dictation" && id === "test" && action === undefined) {
+      return byMethod(req, { POST: async () => json(await testDictation(db, cfg, name, { signal: req.signal })) });
     }
     throw notFound();
   };
@@ -1030,6 +1074,100 @@ export function appHandler(
     });
   };
 
+  const readBoundedRequestBody = async (req: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> => {
+    const length = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(length) && length > maxBytes) {
+      throw new HttpError(413, "too_large", "the audio upload is too large");
+    }
+    if (req.body === null) return new Uint8Array(new ArrayBuffer(0));
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new HttpError(413, "too_large", "the audio upload is too large");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const out = new Uint8Array(new ArrayBuffer(total));
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  };
+
+  const dictationRoute = async (req: Request, url: URL, id: string, viewer: Viewer, server?: AddressSource): Promise<Response> => {
+    requirePerson(viewer);
+    requireLevel(db, viewer, id, "view");
+    const requested = integerParam(url.searchParams.get("v"), "v");
+    const ver = getVersion(db, id, requested);
+    if (!ver) throw notFound();
+    assertDictationAllowed(db, cfg, viewer, id, ver.n);
+
+    const ct = req.headers.get("content-type") ?? "";
+    if (!ct.toLowerCase().startsWith("multipart/form-data")) {
+      throw badRequest("send multipart/form-data with a file part", "invalid_argument");
+    }
+    const viewerName = actingUser(viewer);
+    return withDictationSlot(viewerName, async () => {
+      const maxBytes = DICTATION_LIMITS.maxAudioBytes + DICTATION_LIMITS.multipartOverheadBytes;
+      const raw = await readBoundedRequestBody(req, maxBytes);
+      let form: FormData;
+      try {
+        form = await new Response(raw, { headers: { "content-type": ct } }).formData();
+      } catch {
+        throw badRequest("the multipart body could not be read", "invalid_argument");
+      }
+
+      let filePart: Blob | null = null;
+      let explicitContentType: string | undefined;
+      let language: string | undefined;
+      let prompt: string | undefined;
+      const seen = new Set<string>();
+      for (const [field, value] of form.entries() as IterableIterator<[string, string | Blob]>) {
+        if (seen.has(field)) throw badRequest(`${field} was sent twice`, "invalid_argument");
+        seen.add(field);
+        if (field === "file") {
+          if (typeof value === "string") throw badRequest("file must be an uploaded audio blob", "invalid_argument");
+          filePart = value;
+        } else if (field === "content_type") {
+          if (typeof value !== "string") throw badRequest("content_type must be a string", "invalid_argument");
+          explicitContentType = value;
+        } else if (field === "language") {
+          if (typeof value !== "string") throw badRequest("language must be a string", "invalid_argument");
+          language = value;
+        } else if (field === "prompt") {
+          if (typeof value !== "string") throw badRequest("prompt must be a string", "invalid_argument");
+          prompt = value;
+        } else {
+          throw badRequest(`unknown dictation field ${JSON.stringify(field)}`, "invalid_argument");
+        }
+      }
+      if (filePart === null) {
+        throw badRequest("file is required", "invalid_argument");
+      }
+      const audio = new Uint8Array(await filePart.arrayBuffer());
+      const contentType = explicitContentType && explicitContentType.trim() !== "" ? explicitContentType : filePart.type;
+      server?.timeout?.(req, 0);
+      const result = await runDictation(
+        db, cfg, viewer, id, ver.n,
+        { audio, contentType, language, prompt },
+        { signal: req.signal, slotAcquired: true },
+      );
+      return json(result);
+    });
+  };
+
   const viewToken = (url: URL, id: string, viewer: Viewer): Response => {
     requireLevel(db, viewer, id, "view");
     const requested = integerParam(url.searchParams.get("v"), "v");
@@ -1310,6 +1448,8 @@ export function appHandler(
         return byMethod(req, { POST: () => sampleRoute(req, url, id, viewer, server) });
       case "tts":
         return byMethod(req, { POST: () => ttsRoute(req, url, id, viewer, server) });
+      case "dictation":
+        return byMethod(req, { POST: () => dictationRoute(req, url, id, viewer, server) });
       case "pin":
         return byMethod(req, {
           POST: () => {

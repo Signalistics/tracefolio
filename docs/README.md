@@ -227,6 +227,9 @@ Every call and what it answers is in [The page API](page-api.md).
 | `assets` | upload, list and delete the page's own uploaded files | yes: `{"assets": {}}`; add `"upload": "interact"` to let Contributors upload too | `admin` and up reach every file; with `upload: "interact"`, `interact` reaches only the files they uploaded |
 | `downloads` | offer the viewer a file to save; they confirm the name and size first | yes: `{"downloads": {}}` | everyone who can open it |
 | `room` | ephemeral live presence, cursors, broadcasts and named sub-rooms between open views of the same page (nothing saved to disk) | yes: `{"room": true}` or `{"room": {"topics": {"<topic>": "interact" \| "admin"}}}` | presence & listening: everyone who can open it; `emit`: `admin` by default, or `interact` for listed topics |
+| `sample` | ask the viewer's configured AI model (supports streaming, tiers, and vision), using the acting viewer's own roles and keys | yes: `{"sample": true}` or `{"sample": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
+| `tts` | synthesize text into spoken audio through the viewer's configured OpenAI-compatible `/audio/speech` endpoint | yes: `{"tts": true}` or `{"tts": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
+| `dictation` | capture speech from the viewer's microphone (owned by the viewer shell with a live **Listening…** bar) or transcribe audio blobs via `/audio/transcriptions` | yes: `{"dictation": true}` or `{"dictation": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
 | `localStorage`, `sessionStorage` | the browser's own storage, kept by TraceFolio per person (see Limits) | no | everyone who can open it |
 
 Access follows the share level at the moment of the call. If a share is removed while a page is
@@ -261,7 +264,7 @@ or be allowed to write. The page must declare `db`.
 
 ### Not available on TraceFolio
 
-These always resolve `null`: `comments`, `sample`, `tts`, `dictation`, `files` and `mcp`. A
+These always resolve `null`: `comments`, `files` and `mcp`. A
 page may declare them, and the declaration is saved with the page, but they do nothing. The viewer
 itself has comments (see [Comments](#comments)); a page cannot read or post them.
 
