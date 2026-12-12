@@ -4,7 +4,7 @@
 // the API's answer; the API decides every change. Each open view follows the artifact's event stream:
 // a new version reloads a view that shows the current one, and db news and a revoke go into the page.
 import { SESSION_EXPIRED, api, apiResponse, signInAgainLink, whenSignedOut } from "./api.js";
-import { DECLINE_COOLDOWN_MS, GATED_CAPABILITIES, startBridge } from "./bridge.js";
+import { DECLINE_COOLDOWN_MS, GATED_CAPABILITIES, SENSOR_CAPABILITIES, startBridge } from "./bridge.js";
 import { mountComments } from "./comments.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
@@ -33,6 +33,9 @@ const permissionsButton = $("folio-permissions");
 const dictationBar = $("folio-dictation-bar");
 const dictationLabel = $("folio-dictation-label");
 const dictationStopButton = $("folio-dictation-stop");
+const sensorBar = $("folio-sensor-bar");
+const sensorLabel = $("folio-sensor-label");
+const sensorStopButton = $("folio-sensor-stop");
 const shareButton = $("folio-share");
 const exportMenu = $("folio-export");
 const status = $("folio-status");
@@ -192,8 +195,9 @@ let moves = 0;
 let accessRead = null; // the info read again after an access change, while it is on its way
 async function moveFrame(pick) {
   const mine = ++moves;
-  // Cut any active microphone capture immediately before waiting on flush/navigation.
+  // Cut any active microphone or sensor capture immediately before waiting on flush/navigation.
   bridge.cancelDictation();
+  bridge.cancelSensors();
   await bridge.flush();
   await accessRead;
   if (closed || mine !== moves) return;
@@ -339,6 +343,10 @@ function permissionMeta(entry) {
     if (d.remote) return `${d.model} via ${d.provider} (remote — audio leaves this machine)`;
     return `${d.model} via ${d.provider} (local)`;
   }
+  if (entry.capability === "camera") return "Local browser camera";
+  if (entry.capability === "screen") return "Local browser screen/window capture";
+  if (entry.capability === "location") return "Local browser geolocation";
+  if (entry.capability === "motion") return "Local device motion & orientation sensors";
   return "";
 }
 
@@ -355,7 +363,15 @@ function renderPermissionRow(entry) {
       ? "Text-to-speech (tts)"
       : entry.capability === "dictation"
         ? "Dictation & microphone (dictation)"
-        : entry.capability;
+        : entry.capability === "camera"
+          ? "Camera (camera)"
+          : entry.capability === "screen"
+            ? "Screen capture (screen)"
+            : entry.capability === "location"
+              ? "Location (location)"
+              : entry.capability === "motion"
+                ? "Motion & orientation (motion)"
+                : entry.capability;
   const meta = document.createElement("span");
   meta.className = "perm-meta";
   meta.textContent = permissionMeta(entry);
@@ -448,10 +464,22 @@ const bridge = startBridge(frame, base, () => frameLink, {
       dictationStopButton.disabled = false;
     }
   },
+  onSensorsChanged: (activeLabels) => {
+    if (activeLabels.length === 0) {
+      sensorBar.hidden = true;
+    } else {
+      sensorLabel.textContent = `${activeLabels.join(" · ")} active`;
+      sensorBar.hidden = false;
+    }
+  },
 });
 
 dictationStopButton.addEventListener("click", () => {
   bridge.stopDictation();
+});
+
+sensorStopButton.addEventListener("click", () => {
+  bridge.stopSensors();
 });
 
 window.addEventListener("pagehide", () => {
@@ -548,6 +576,12 @@ async function newVersion(heard) {
   if (!fresh.capabilities?.dictation) {
     bridge.cancelDictation({ code: "unavailable", message: "the current version of this page no longer declares dictation" });
   }
+  for (const cap of SENSOR_CAPABILITIES) {
+    if (!fresh.capabilities?.[cap]) {
+      bridge.cancelSensor(cap, { code: "unavailable", message: `the current version of this page no longer declares ${cap}` });
+    }
+  }
+  if (permissionsDialog.open) void refreshPermissionsDialog();
   // `wanted === n`: the view is already showing n, or on its way to it (the news and the page's own
   // publish both ask for the move).
   if (!following || publishedHere.has(n) || n !== info.artifact.currentVersion || wanted === n) return;

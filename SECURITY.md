@@ -81,6 +81,13 @@ version.
   consent revocation over SSE. `POST /api/artifacts/:id/dictation` enforces person-only access,
   current+viewed declarations, `"granted"` consent, a 25 MiB bounded upload limit, 2 concurrent
   requests per viewer, no redirects, and key/URL redaction on errors.
+- **Device sensors (`camera`, `location`, `screen`, `motion`) stay inside the viewer shell.** The
+  content port keeps its restrictive `Permissions-Policy` blocking direct hardware access from the
+  iframe. Each sensor requires current+viewed declarations and explicit per-artifact `"granted"`
+  consent before the viewer shell calls browser hardware APIs. Continuous streams and watches display
+  a visible active-sensor bar with a **Stop** button, enforce FPS/rate/duration caps, and immediately
+  stop all media tracks, geolocation watches, and motion listeners on stop, reload, version change,
+  tab close, access withdrawal, or live consent revocation.
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.

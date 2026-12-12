@@ -230,6 +230,7 @@ Every call and what it answers is in [The page API](page-api.md).
 | `sample` | ask the viewer's configured AI model (supports streaming, tiers, and vision), using the acting viewer's own roles and keys | yes: `{"sample": true}` or `{"sample": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
 | `tts` | synthesize text into spoken audio through the viewer's configured OpenAI-compatible `/audio/speech` endpoint | yes: `{"tts": true}` or `{"tts": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
 | `dictation` | capture speech from the viewer's microphone (owned by the viewer shell with a live **Listening…** bar) or transcribe audio blobs via `/audio/transcriptions` | yes: `{"dictation": true}` or `{"dictation": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
+| `camera`, `screen`, `location`, `motion` | capture camera photos/frames, screen frames, geolocation, or device motion through the viewer shell with a live indicator and **Stop** button | yes: `true` or `{}` per sensor | signed-in people who allow each sensor in the page's consent prompt (excluded on exports and agent tokens) |
 | `localStorage`, `sessionStorage` | the browser's own storage, kept by TraceFolio per person (see Limits) | no | everyone who can open it |
 
 Access follows the share level at the moment of the call. If a share is removed while a page is

@@ -83,7 +83,8 @@ Every call is described in [The page API](docs/page-api.md).
 | `sample` | ask the viewer's configured AI model (with per-page consent, streaming, tiers, and vision) |
 | `tts` | turn text into spoken audio via a configured speech endpoint (with per-page consent and 4-voice mapping) |
 | `dictation` | capture speech via the viewer shell's microphone or transcribe audio blobs via a configured transcription endpoint (with per-page consent) |
-| `permissions` | check, request, and manage page permissions (such as `sample`, `tts`, and `dictation` consent) |
+| `camera`, `screen`, `location`, `motion` | capture camera photos/frames, screen frames, geolocation, or device motion through the viewer shell (with per-page consent and live Stop bar) |
+| `permissions` | check, request, and manage page permissions (`sample`, `tts`, `dictation`, and device sensors) |
 | `localStorage`, `sessionStorage` | the browser's storage, kept on the server per person |
 
 `comments`, `files` and `mcp` are not available on TraceFolio:

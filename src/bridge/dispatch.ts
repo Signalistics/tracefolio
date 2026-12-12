@@ -41,6 +41,10 @@ const SERVED: [name: string, when: (caps: Capabilities | null, level: Level | nu
   ["sample", (caps, _level, current) => declares(caps, "sample") && declares(current, "sample")],
   ["tts", (caps, _level, current) => declares(caps, "tts") && declares(current, "tts")],
   ["dictation", (caps, _level, current) => declares(caps, "dictation") && declares(current, "dictation")],
+  ["camera", (caps, _level, current) => declares(caps, "camera") && declares(current, "camera")],
+  ["location", (caps, _level, current) => declares(caps, "location") && declares(current, "location")],
+  ["screen", (caps, _level, current) => declares(caps, "screen") && declares(current, "screen")],
+  ["motion", (caps, _level, current) => declares(caps, "motion") && declares(current, "motion")],
 ];
 
 export function serveList(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported?: boolean } = {}): string[] {

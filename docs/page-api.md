@@ -40,6 +40,7 @@ scripts run.
 | `sample` | both the version being shown and the current version declare `sample`, for a signed-in person (excluded in exported copies and for agent tokens) |
 | `tts` | both the version being shown and the current version declare `tts`, for a signed-in person (excluded in exported copies and for agent tokens) |
 | `dictation` | both the version being shown and the current version declare `dictation`, for a signed-in person (excluded in exported copies and for agent tokens) |
+| `camera`, `location`, `screen`, `motion` | both the version being shown and the current version declare that sensor, for a signed-in person (excluded in exported copies and for agent tokens) |
 
 A page declares what it uses when it is published, as a JSON object of name to options: for example
 `{"db": {}, "downloads": true}`. Declaring `permissions`, `desktop`, a name TraceFolio does not know, or both
@@ -421,11 +422,47 @@ the microphone tracks immediately and discards any un-uploaded recording.
 Limits: 25 MiB audio upload, 1,000 prompt characters, 5-minute max live recording duration, 90 s
 transcription timeout, 1 live mic session per view, and 2 concurrent transcription requests per viewer.
 
+## Device sensors (`camera`, `location`, `screen`, `motion`)
+
+All four device sensor capabilities keep the sandboxed iframe isolated from hardware (the content port
+sends `Permissions-Policy: camera=(), microphone=(), geolocation=(), display-capture=(), accelerometer=(), gyroscope=(), magnetometer=()`).
+The viewer shell owns all capture behind per-(viewer, artifact) consent, displays a visible active
+sensor indicator with a **Stop** button in the viewer top bar while any stream or watch is active, and
+releases hardware immediately on stop, reload, version change, tab close, access loss, or consent revocation.
+Declare each as `true` or `{}` (e.g. `{"camera": true, "location": {}}`). Each requires the declaration
+on both the viewed and current versions and resolves `null` on exported copies and for agent tokens.
+
+### `camera`
+- `photo(options?)` captures one frame and releases the camera immediately, resolving `{blob, width, height, contentType, timestamp}`.
+  Options: `{facingMode?: "user" | "environment", maxWidth?: 64..1920, maxHeight?: 64..1920, format?: "jpeg" | "png" | "webp", quality?: 0.1..0.95, signal?}`.
+- `stream(options?)` opens a live camera frame stream (`fps?: 1..15` default `5`, `maxDurationMs?: 1000..600000` default `300000`, plus photo options; at most 1 active stream per view) and resolves `{active, done, onFrame(cb), stop()}`.
+- `stop()` stops any active camera capture or stream immediately.
+
+### `screen`
+- `capture(options?)` asks the viewer to pick a screen, window, or tab, captures one frame, and releases capture immediately, resolving `{blob, width, height, contentType, timestamp}`.
+  Options: `{maxWidth?, maxHeight?, format?, quality?, signal?}`.
+- `stream(options?)` opens a live screen frame stream (`fps?: 1..10` default `2`, `maxDurationMs?: 1000..600000` default `300000`, plus capture options; at most 1 active stream per view) and resolves `{active, done, onFrame(cb), stop()}`. Stops automatically when the viewer clicks **Stop** in the viewer bar or the browser's own **Stop sharing** button.
+- `stop()` stops any active screen capture or stream immediately.
+
+### `location`
+- `current(options?)` reads the viewer's current position once and resolves `{latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed, timestamp}`.
+  Options: `{highAccuracy?: boolean, timeoutMs?: 1000..60000, maximumAgeMs?: 0..300000, signal?}`.
+- `watch(cb, options?)` watches position updates continuously (at most 1 active watch per view; options add `onError?`) and resolves `{active, stop()}`.
+- `stop()` stops any active location watch or pending read immediately.
+
+### `motion`
+- `watch(cb, options?)` watches throttled device motion and orientation updates (`rateHz?: 1..60` default `20`, `onError?`, `signal?`; at most 1 active watch per view), passing `{acceleration, accelerationIncludingGravity, rotationRate, orientation, interval, timestamp}` and resolving `{active, stop()}`.
+- `stop()` stops any active motion watch immediately.
+
+Aborting `options.signal` on an active `camera`/`screen` stream rejects `done` with `aborted`. Sensor
+calls reject with `not_granted` (viewer denied/revoked consent or browser permission),
+`invalid_argument`, `unavailable`, `rate_limited`, `timeout`, `aborted`, or `revoked`.
+
 ## `permissions`
 
-Built in, and never declared. Capabilities that ask the viewer before running (currently `sample`,
-`tts`, and `dictation`) report `"prompt"`, `"granted"`, or `"denied"`; other served capabilities report
-`"granted"`; unserved capabilities report `"unavailable"`.
+Built in, and never declared. Capabilities that ask the viewer before running (`sample`, `tts`,
+`dictation`, `camera`, `location`, `screen`, and `motion`) report `"prompt"`, `"granted"`, or
+`"denied"`; other served capabilities report `"granted"`; unserved capabilities report `"unavailable"`.
 
 - `state()` resolves an object of every served name mapped to its state; `state(name)` resolves that
   name's state.
@@ -480,4 +517,4 @@ setting items as properties), with these differences:
   a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
-  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, `use("tts")`, and `use("dictation")` resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.
+  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, `use("tts")`, `use("dictation")`, and device sensors (`camera`, `location`, `screen`, `motion`) resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.

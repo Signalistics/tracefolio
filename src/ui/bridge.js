@@ -13,6 +13,8 @@
 import { ApiError, api, notifySignedOut } from "./api.js";
 import { fileSize } from "./format.js";
 import { capabilityNotGranted, notGranted } from "./refusals.js";
+import { SENSOR_CAPABILITIES, createSensorController } from "./sensors.js";
+export { SENSOR_CAPABILITIES };
 
 // The directory every file of a view link shares: <content origin>/v/<token>/.
 function underLink(href, src) {
@@ -192,7 +194,7 @@ const REVOKE_AFTER_MS = 1000;
 // After the viewer declines, the page may not ask again for this long: a page cannot keep the viewer under
 // a dialog by asking in a loop. The shell passes it to startBridge as `declineCooldownMs`.
 export const DECLINE_COOLDOWN_MS = 2000;
-export const GATED_CAPABILITIES = ["sample", "tts", "dictation"];
+export const GATED_CAPABILITIES = ["sample", "tts", "dictation", "camera", "location", "screen", "motion"];
 const DICTATION_DEFAULT_MAX_MS = 120_000;
 const DICTATION_MIN_MS = 1_000;
 const DICTATION_MAX_MS = 300_000;
@@ -238,7 +240,7 @@ export function startBridge(
   frame,
   base,
   linkInFrame,
-  { onPublished, onMoveToLive, declineCooldownMs, onComments, onInit, onManagePermissions, onConsentChanged, onDictationState },
+  { onPublished, onMoveToLive, declineCooldownMs, onComments, onInit, onManagePermissions, onConsentChanged, onDictationState, onSensorsChanged },
 ) {
   let session = null; // {port, version, ready, init, base, publishes, revoked, room, samples, ttsCalls, dictation, dictationCalls, consents}: the channel of the document now in the frame
   let loadsSinceHello = 0;
@@ -253,6 +255,12 @@ export function startBridge(
   let manageAgainAt = 0; // cooldown after permissions.manage() closes, stopping modal-spam loops
   let lastFlush = 0;
   const flushing = new Map(); // id of a flush request -> the function that settles it
+  const sensors = createSensorController({
+    base,
+    isCurrentSession: (mine) => session === mine,
+    promptConsent: (mine, cap, signal) => promptConsent(mine, cap, signal),
+    onSensorsChanged,
+  });
 
   function closeSamples(mine) {
     if (!mine?.samples) return;
@@ -536,6 +544,7 @@ export function startBridge(
     closeSamples(session);
     closeTts(session);
     closeDictation(session, { code: "aborted", message: "dictation was cancelled" });
+    sensors.closeAll(session, { code: "aborted", message: "sensor session was cancelled" });
     session?.port.close();
     session = null;
     closeDialog?.();
@@ -587,6 +596,34 @@ export function startBridge(
         remote: false,
       };
     }
+    if (cap === "camera") {
+      return {
+        text: "Uses your browser camera locally.",
+        note: "Frames stay on this device unless the page sends them elsewhere. You can stop or revoke access anytime under Permissions.",
+        remote: false,
+      };
+    }
+    if (cap === "screen") {
+      return {
+        text: "Your browser will also ask which screen, window, or tab to share.",
+        note: "Frames stay on this device unless the page sends them elsewhere. You can stop or revoke access anytime under Permissions.",
+        remote: false,
+      };
+    }
+    if (cap === "location") {
+      return {
+        text: "Uses your browser's geolocation API locally.",
+        note: "Coordinates stay on this device unless the page sends them elsewhere. You can stop or revoke access anytime under Permissions.",
+        remote: false,
+      };
+    }
+    if (cap === "motion") {
+      return {
+        text: "Uses your browser's motion and orientation sensors locally.",
+        note: "You can stop or revoke access anytime under Permissions.",
+        remote: false,
+      };
+    }
     if (cap !== "sample") return { text: `Capability: ${cap}`, note: "", remote: false };
     if (!detail?.configured) {
       return {
@@ -629,14 +666,30 @@ export function startBridge(
         ? "Allow speech synthesis?"
         : cap === "dictation"
           ? "Allow microphone & dictation?"
-          : `Allow ${cap}?`;
+          : cap === "camera"
+            ? "Allow camera access?"
+            : cap === "screen"
+              ? "Allow screen capture?"
+              : cap === "location"
+                ? "Allow location access?"
+                : cap === "motion"
+                  ? "Allow motion sensors?"
+                  : `Allow ${cap}?`;
     lead.textContent = cap === "sample"
       ? "This page wants to send prompts to your configured AI model."
       : cap === "tts"
         ? "This page wants to turn text into spoken audio using your configured speech endpoint."
         : cap === "dictation"
           ? "This page wants to record from your microphone and transcribe speech using your configured transcription endpoint."
-          : `This page wants permission to use ${cap}.`;
+          : cap === "camera"
+            ? "This page wants to take photos or read live frames from your camera."
+            : cap === "screen"
+              ? "This page wants to capture a screenshot or video frames from a screen, window, or tab you choose."
+              : cap === "location"
+                ? "This page wants to read your device's geographic location."
+                : cap === "motion"
+                  ? "This page wants to read your device's motion and orientation sensors."
+                  : `This page wants permission to use ${cap}.`;
     const formatted = formatConsentDetail(cap, detail);
     detailEl.textContent = formatted.text;
     detailEl.classList.toggle("remote", formatted.remote);
@@ -1484,6 +1537,8 @@ export function startBridge(
         reply = { id: msg.id, ...(await ttsCall(mine, msg.method, msg.args)) };
       } else if (msg.cap === "dictation" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await dictationCall(mine, msg.method, msg.args)) };
+      } else if (SENSOR_CAPABILITIES.includes(msg.cap) && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await sensors.handleCall(mine, msg.cap, msg.method, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "request" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await permissionsRequest(mine, version, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "manage" && Array.isArray(msg.args)) {
@@ -1524,6 +1579,7 @@ export function startBridge(
     closeSamples(mine);
     closeTts(mine);
     closeDictation(mine, { code: "revoked", message: "this view's access was withdrawn" });
+    sensors.closeAll(mine, { code: "revoked", message: "this view's access was withdrawn" });
     mine.port.postMessage({ push: "revoked", data: null });
   }
 
@@ -1610,12 +1666,26 @@ export function startBridge(
     if (session) closeDictation(session, reason);
   }
 
+  function stopSensors() {
+    if (session) sensors.stopAllActive(session);
+  }
+
+  function cancelSensors(reason = { code: "aborted", message: "sensor session was cancelled" }) {
+    if (session) sensors.closeAll(session, reason);
+  }
+
+  function cancelSensor(cap, reason = { code: "aborted", message: `${cap} was cancelled` }) {
+    if (session) sensors.closeCapability(session, cap, reason);
+  }
+
   function onConsentEvent(info) {
     if (!session || !info || info.state === "granted") return;
     if (info.capability === "dictation") {
       closeDictation(session, { code: "not_granted", message: "dictation was revoked for this page" });
+    } else if (SENSOR_CAPABILITIES.includes(info.capability)) {
+      sensors.closeCapability(session, info.capability, { code: "not_granted", message: `${info.capability} was revoked for this page` });
     }
   }
 
-  return { push, pushToPage, settled, flush, end, stopDictation, cancelDictation, onConsentEvent };
+  return { push, pushToPage, settled, flush, end, stopDictation, cancelDictation, stopSensors, cancelSensors, cancelSensor, onConsentEvent };
 }

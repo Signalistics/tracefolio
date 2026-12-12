@@ -14,14 +14,18 @@ interface FolioCallError {
 interface FolioCapabilities {
   artifact: FolioArtifact;
   self: FolioArtifact;
+  assets: FolioAssets;
+  camera: FolioCamera;
   db: FolioDb;
   dictation: FolioDictation;
-  user: FolioUser;
-  assets: FolioAssets;
   downloads: FolioDownloads;
+  location: FolioLocation;
+  motion: FolioMotion;
   room: FolioRoom;
   sample: FolioSample;
+  screen: FolioScreen;
   tts: FolioTts;
+  user: FolioUser;
   permissions: FolioPermissions;
 }
 

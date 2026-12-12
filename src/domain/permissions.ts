@@ -1,5 +1,5 @@
 // Domain: persistent per-(viewer, artifact, capability) consent decisions for capabilities that ask
-// the viewer before running (currently `sample`, `tts`, and `dictation`; later device sensors).
+// the viewer before running (`sample`, `tts`, `dictation`, and device sensors: `camera`, `location`, `screen`, `motion`).
 // Owns the `capability_consents` table and the live target summary shown in the consent dialog.
 // An absent row means "prompt" (not yet decided); "granted" and "denied" persist until changed.
 import type { Database } from "bun:sqlite";
@@ -11,7 +11,7 @@ import { ModelError } from "./models/errors";
 import { resolve } from "./models/roles";
 import { ttsTargetInfo, type TtsTargetDetail } from "./tts";
 
-export const CONSENT_REQUIRED = ["sample", "tts", "dictation"] as const;
+export const CONSENT_REQUIRED = ["sample", "tts", "dictation", "camera", "location", "screen", "motion"] as const;
 export type ConsentCapability = (typeof CONSENT_REQUIRED)[number];
 export type StoredConsent = "granted" | "denied";
 export type ConsentState = StoredConsent | "prompt";
