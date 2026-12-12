@@ -967,12 +967,14 @@ export function appHandler(
     return json(initFor(db, viewer, id, v, { exported: false }));
   };
 
-  const runtimeCall = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+  const runtimeCall = async (req: Request, id: string, viewer: Viewer, server?: AddressSource): Promise<Response> => {
     requireLevel(db, viewer, id, "view");
     const body = await readJson(req);
     const rawV = (body as { v?: unknown } | null)?.v;
     const v = runtimeVersion(id, typeof rawV === "number" && Number.isSafeInteger(rawV) && rawV > 0 ? rawV : undefined);
-    const value = await dispatch(db, cfg, viewer, id, v, parseCall(body), { readOnly: false });
+    const call = parseCall(body);
+    if (call.cap === "mcp") server?.timeout?.(req, 0);
+    const value = await dispatch(db, cfg, viewer, id, v, call, { readOnly: false, signal: req.signal });
     return json({ value });
   };
 
@@ -983,7 +985,7 @@ export function appHandler(
     const ver = getVersion(db, id, requested);
     if (!ver) throw notFound();
     const serve = serveList(db, viewer, id, ver.n);
-    return json({ permissions: listConsentPermissions(db, viewer, id, serve) });
+    return json({ permissions: listConsentPermissions(db, viewer, id, serve, cfg, ver.n) });
   };
 
   const setPermissionRoute = async (req: Request, id: string, cap: string, viewer: Viewer): Promise<Response> => {
@@ -1657,7 +1659,7 @@ export function appHandler(
       case "export":
         return byMethod(req, { GET: () => exportRoute(req, url, id, viewer) });
       case "runtime":
-        return byMethod(req, { GET: () => runtimeInit(url, id, viewer), POST: () => runtimeCall(req, id, viewer) });
+        return byMethod(req, { GET: () => runtimeInit(url, id, viewer), POST: () => runtimeCall(req, id, viewer, server) });
       case "view-token":
         return byMethod(req, { POST: () => viewToken(url, id, viewer) });
       case "events":

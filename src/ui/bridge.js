@@ -194,7 +194,7 @@ const REVOKE_AFTER_MS = 1000;
 // After the viewer declines, the page may not ask again for this long: a page cannot keep the viewer under
 // a dialog by asking in a loop. The shell passes it to startBridge as `declineCooldownMs`.
 export const DECLINE_COOLDOWN_MS = 2000;
-export const GATED_CAPABILITIES = ["sample", "tts", "dictation", "camera", "location", "screen", "motion"];
+export const GATED_CAPABILITIES = ["sample", "tts", "dictation", "camera", "location", "screen", "motion", "files", "mcp"];
 const DICTATION_DEFAULT_MAX_MS = 120_000;
 const DICTATION_MIN_MS = 1_000;
 const DICTATION_MAX_MS = 300_000;
@@ -272,6 +272,12 @@ export function startBridge(
     if (!mine?.ttsCalls) return;
     for (const ctrl of mine.ttsCalls.values()) ctrl.abort();
     mine.ttsCalls.clear();
+  }
+
+  function closeMcp(mine) {
+    if (!mine?.mcpCalls) return;
+    for (const ctrl of mine.mcpCalls) ctrl.abort();
+    mine.mcpCalls.clear();
   }
 
   function releaseMic(d) {
@@ -543,6 +549,7 @@ export function startBridge(
     closeRoom(session, false);
     closeSamples(session);
     closeTts(session);
+    closeMcp(session);
     closeDictation(session, { code: "aborted", message: "dictation was cancelled" });
     sensors.closeAll(session, { code: "aborted", message: "sensor session was cancelled" });
     session?.port.close();
@@ -624,6 +631,44 @@ export function startBridge(
         remote: false,
       };
     }
+    if (cap === "files") {
+      const target = detail?.root ? (detail.path ? `${detail.root}/${detail.path}` : detail.root) : "(none)";
+      if (!detail?.configured) {
+        return {
+          text: `Folder alias "${target}" is not currently configured on this server.`,
+          note: "You can still choose Allow or Deny; an admin configures folders via FOLIO_FILES_ROOTS.",
+          remote: false,
+        };
+      }
+      return {
+        text: `Read-only access to folder alias "${target}".`,
+        note: "Sensitive files (.env, .git, keys) are always blocked. You can revoke this anytime under Permissions.",
+        remote: false,
+      };
+    }
+    if (cap === "mcp") {
+      const list = Array.isArray(detail?.servers) ? detail.servers : [];
+      const summary = list.map((s) => `${s.name} (${s.tools.join(", ")})`).join("; ");
+      if (!detail?.configured) {
+        return {
+          text: summary ? `Declared servers: ${summary} — none currently configured on this server.` : "No MCP servers are configured yet.",
+          note: "You can still choose Allow or Deny; an admin configures MCP servers via FOLIO_MCP_SERVERS.",
+          remote: false,
+        };
+      }
+      if (detail.anyRemote) {
+        return {
+          text: `Allowlisted MCP tools: ${summary} (includes remote server).`,
+          note: "Tool arguments sent to remote MCP servers will leave this machine. Only listed tools can be called; revoke anytime under Permissions.",
+          remote: true,
+        };
+      }
+      return {
+        text: `Allowlisted MCP tools: ${summary}.`,
+        note: "Only the listed tools can be called on this server. You can revoke this anytime under Permissions.",
+        remote: false,
+      };
+    }
     if (cap !== "sample") return { text: `Capability: ${cap}`, note: "", remote: false };
     if (!detail?.configured) {
       return {
@@ -674,7 +719,11 @@ export function startBridge(
                 ? "Allow location access?"
                 : cap === "motion"
                   ? "Allow motion sensors?"
-                  : `Allow ${cap}?`;
+                  : cap === "files"
+                    ? "Allow read-only folder access?"
+                    : cap === "mcp"
+                      ? "Allow MCP tool access?"
+                      : `Allow ${cap}?`;
     lead.textContent = cap === "sample"
       ? "This page wants to send prompts to your configured AI model."
       : cap === "tts"
@@ -689,7 +738,11 @@ export function startBridge(
                 ? "This page wants to read your device's geographic location."
                 : cap === "motion"
                   ? "This page wants to read your device's motion and orientation sensors."
-                  : `This page wants permission to use ${cap}.`;
+                  : cap === "files"
+                    ? "This page wants read-only access to list, read, and search files in a server-configured folder."
+                    : cap === "mcp"
+                      ? "This page wants to call tools on admin-configured MCP servers."
+                      : `This page wants permission to use ${cap}.`;
     const formatted = formatConsentDetail(cap, detail);
     detailEl.textContent = formatted.text;
     detailEl.classList.toggle("remote", formatted.remote);
@@ -729,7 +782,8 @@ export function startBridge(
         try {
           const res = await api(`${base}/permissions?v=${mine.version}`);
           info = res.permissions?.find((p) => p.capability === cap) ?? null;
-        } catch {
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) return "revoked";
           return "unavailable";
         }
         if (!info) return "unavailable";
@@ -1537,6 +1591,8 @@ export function startBridge(
         reply = { id: msg.id, ...(await ttsCall(mine, msg.method, msg.args)) };
       } else if (msg.cap === "dictation" && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await dictationCall(mine, msg.method, msg.args)) };
+      } else if ((msg.cap === "files" || msg.cap === "mcp") && Array.isArray(msg.args)) {
+        reply = { id: msg.id, ...(await consentedRuntimeCall(mine, version, msg.cap, msg.method, msg.args)) };
       } else if (SENSOR_CAPABILITIES.includes(msg.cap) && Array.isArray(msg.args)) {
         reply = { id: msg.id, ...(await sensors.handleCall(mine, msg.cap, msg.method, msg.args)) };
       } else if (msg.cap === "permissions" && msg.method === "request" && Array.isArray(msg.args)) {
@@ -1572,12 +1628,45 @@ export function startBridge(
     mine.port.postMessage(reply);
   }
 
+  async function consentedRuntimeCall(mine, version, cap, method, args) {
+    if (!mine.init.serve.includes(cap)) return { ok: false, error: capabilityNotGranted(cap) };
+    if (mine.revoked) return { ok: false, error: { code: "revoked", message: "this view's access was withdrawn" } };
+    if (!mine.grantedConsents.has(cap)) {
+      const consent = await promptConsent(mine, cap);
+      if (session !== mine || mine.revoked || consent === "revoked") {
+        return { ok: false, error: { code: "revoked", message: "this view's access was withdrawn" } };
+      }
+      if (consent === "aborted") return { ok: false, error: { code: "aborted", message: `${cap} call was cancelled` } };
+      if (consent === "unavailable") return { ok: false, error: { code: "unavailable", message: `${cap} is not currently available` } };
+      if (consent !== "granted") return { ok: false, error: capabilityNotGranted(cap) };
+      mine.grantedConsents.add(cap);
+    }
+    const ctrl = cap === "mcp" ? new AbortController() : null;
+    if (ctrl) mine.mcpCalls.add(ctrl);
+    try {
+      const { value } = await api(`${base}/runtime`, {
+        method: "POST",
+        body: { v: version, cap, method, args },
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      return { ok: true, value };
+    } catch (err) {
+      if (ctrl?.signal.aborted) return { ok: false, error: { code: "aborted", message: `${cap} call was cancelled` } };
+      const mapped = relayError(err);
+      if (mapped.code === "not_granted") mine.grantedConsents.delete(cap);
+      return { ok: false, error: mapped };
+    } finally {
+      if (ctrl) mine.mcpCalls.delete(ctrl);
+    }
+  }
+
   function revoke(mine) {
     if (mine.revoked) return;
     mine.revoked = true;
     closeRoom(mine, true);
     closeSamples(mine);
     closeTts(mine);
+    closeMcp(mine);
     closeDictation(mine, { code: "revoked", message: "this view's access was withdrawn" });
     sensors.closeAll(mine, { code: "revoked", message: "this view's access was withdrawn" });
     mine.port.postMessage({ push: "revoked", data: null });
@@ -1596,7 +1685,7 @@ export function startBridge(
     const mine = {
       port: channel.port1, version: link.version, ready: false, init: null, base: link.version,
       publishes: Promise.resolve(), revoked: false, roomRevoked: false, room: null,
-      samples: new Map(), ttsCalls: new Map(), dictation: null, dictationCalls: new Map(), consents: new Map(),
+      samples: new Map(), ttsCalls: new Map(), mcpCalls: new Set(), grantedConsents: new Set(), dictation: null, dictationCalls: new Map(), consents: new Map(),
     };
     session = mine;
     const target = event.source;
@@ -1678,14 +1767,25 @@ export function startBridge(
     if (session) sensors.closeCapability(session, cap, reason);
   }
 
+  function cancelMcp() {
+    if (session) closeMcp(session);
+  }
+
   function onConsentEvent(info) {
-    if (!session || !info || info.state === "granted") return;
+    if (!session || !info) return;
+    if (info.state === "granted") {
+      session.grantedConsents.add(info.capability);
+      return;
+    }
+    session.grantedConsents.delete(info.capability);
     if (info.capability === "dictation") {
       closeDictation(session, { code: "not_granted", message: "dictation was revoked for this page" });
+    } else if (info.capability === "mcp") {
+      closeMcp(session);
     } else if (SENSOR_CAPABILITIES.includes(info.capability)) {
       sensors.closeCapability(session, info.capability, { code: "not_granted", message: `${info.capability} was revoked for this page` });
     }
   }
 
-  return { push, pushToPage, settled, flush, end, stopDictation, cancelDictation, stopSensors, cancelSensors, cancelSensor, onConsentEvent };
+  return { push, pushToPage, settled, flush, end, stopDictation, cancelDictation, cancelMcp, stopSensors, cancelSensors, cancelSensor, onConsentEvent };
 }

@@ -1,8 +1,8 @@
 # TraceFolio
 
-TraceFolio hosts HTML pages, documents, slide decks, spreadsheets, dashboards, video reviews and small web apps on a server you run. You publish a page,
+TraceFolio hosts HTML pages, documents, slide decks, spreadsheets, dashboards, design specs, design systems, video reviews and small web apps on a server you run. You publish a page,
 create a structured document, or upload a video from the browser or the command line. TraceFolio keeps every version, lets you share the page with
-other people on the same server, and exports it as PDF, PNG, Markdown, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, JSON, a single HTML file or a zip.
+other people on the same server, and exports it as PDF, PNG, Markdown, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, JSON, CSS tokens, a single HTML file or a zip.
 
 Each page runs in a sandbox on a second address, so a page cannot act as the person viewing it.
 A page can ask for a few abilities, such as shared records, uploaded files and the viewer's name,
@@ -84,11 +84,13 @@ Every call is described in [The page API](docs/page-api.md).
 | `tts` | turn text into spoken audio via a configured speech endpoint (with per-page consent and 4-voice mapping) |
 | `dictation` | capture speech via the viewer shell's microphone or transcribe audio blobs via a configured transcription endpoint (with per-page consent) |
 | `camera`, `screen`, `location`, `motion` | capture camera photos/frames, screen frames, geolocation, or device motion through the viewer shell (with per-page consent and live Stop bar) |
-| `permissions` | check, request, and manage page permissions (`sample`, `tts`, `dictation`, and device sensors) |
+| `files` | read-only access (`info`, `list`, `stat`, `read`, `search`) to an admin-allowlisted folder (`FOLIO_FILES_ROOTS`, with per-page consent) |
+| `mcp` | brokered calls (`servers`, `listTools`, `call`) to admin-configured MCP servers (`FOLIO_MCP_SERVERS`) restricted to the page's explicit tool allowlist (with per-page consent) |
+| `permissions` | check, request, and manage page permissions (`sample`, `tts`, `dictation`, device sensors, `files`, and `mcp`) |
 | `localStorage`, `sessionStorage` | the browser's storage, kept on the server per person |
 
-`comments`, `files` and `mcp` are not available on TraceFolio:
-they always give `null`. The viewer itself has comments; a page cannot read or post them.
+`comments` is not available to page scripts on TraceFolio:
+it always gives `null`. The viewer itself has comments; a page cannot read or post them.
 
 ## Support
 

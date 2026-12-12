@@ -3,15 +3,18 @@
 // Owns the `capability_consents` table and the live target summary shown in the consent dialog.
 // An absent row means "prompt" (not yet decided); "granted" and "denied" persist until changed.
 import type { Database } from "bun:sqlite";
+import type { Config } from "../config";
 import { emitChange } from "./changes";
 import { dictationTargetInfo, type DictationTargetDetail } from "./dictation";
+import { filesTargetInfo, type FilesTargetDetail } from "./files";
 import type { Viewer } from "./identity";
+import { mcpTargetInfo, type McpTargetDetail } from "./mcp-broker";
 import { isRemote } from "./models/catalog";
 import { ModelError } from "./models/errors";
 import { resolve } from "./models/roles";
 import { ttsTargetInfo, type TtsTargetDetail } from "./tts";
 
-export const CONSENT_REQUIRED = ["sample", "tts", "dictation", "camera", "location", "screen", "motion"] as const;
+export const CONSENT_REQUIRED = ["sample", "tts", "dictation", "camera", "location", "screen", "motion", "files", "mcp"] as const;
 export type ConsentCapability = (typeof CONSENT_REQUIRED)[number];
 export type StoredConsent = "granted" | "denied";
 export type ConsentState = StoredConsent | "prompt";
@@ -87,7 +90,7 @@ export type SampleTargetDetail = {
 export type PermissionEntry = {
   capability: ConsentCapability;
   state: ConsentState;
-  detail?: SampleTargetDetail | TtsTargetDetail | DictationTargetDetail;
+  detail?: SampleTargetDetail | TtsTargetDetail | DictationTargetDetail | FilesTargetDetail | McpTargetDetail;
 };
 
 const SAMPLE_ROLES = ["default", "smol", "think", "vision"] as const;
@@ -121,6 +124,8 @@ export function listConsentPermissions(
   viewer: Viewer,
   artifactId: string,
   serve: readonly string[],
+  cfg?: Config,
+  v?: number,
 ): PermissionEntry[] {
   if (viewer.kind !== "user") return [];
   const entries: PermissionEntry[] = [];
@@ -135,7 +140,11 @@ export function listConsentPermissions(
           ? { detail: ttsTargetInfo(db, viewer.name) }
           : cap === "dictation"
             ? { detail: dictationTargetInfo(db, viewer.name) }
-            : {}),
+            : cap === "files" && cfg !== undefined
+              ? { detail: filesTargetInfo(db, cfg, artifactId, v) }
+              : cap === "mcp" && cfg !== undefined
+                ? { detail: mcpTargetInfo(db, cfg, artifactId, v) }
+                : {}),
     });
   }
   return entries;

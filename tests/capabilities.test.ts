@@ -44,6 +44,8 @@ describe("parseCapabilities", () => {
   test("accepts each served shape", () => {
     const caps = {
       artifact: { publish: false }, assets: { upload: "interact" }, downloads: true,
+      files: { root: "docs", path: "guides" },
+      mcp: { servers: { notes: ["search_notes", "get_note"] } },
       room: { topics: { chat: "interact", clear: "admin" } }, user: { scopes: ["profile", "email"] }, db: { rules: [] },
     };
     expect(parseCapabilities(caps)).toEqual(caps);
@@ -52,7 +54,7 @@ describe("parseCapabilities", () => {
   });
 
   test("later-phase names are accepted and kept", () => {
-    const caps = { sample: {}, comments: {}, dictation: {}, files: { project: "chan_1" }, mcp: {}, tts: {} };
+    const caps = { sample: {}, comments: {}, dictation: {}, files: { root: "docs" }, mcp: { servers: { local: ["ping"] } }, tts: {} };
     expect(parseCapabilities(caps)).toEqual(caps);
   });
 
@@ -84,6 +86,17 @@ describe("parseCapabilities", () => {
     refused({ room: { extra: 1 } });
     refused({ room: { topics: { "bad:name": "interact" } } });
     refused({ room: { topics: { chat: "view" } } });
+    refused({ files: true });
+    refused({ files: {} });
+    refused({ files: { root: "docs", path: "../etc" } });
+    refused({ files: { root: "docs", path: ".env" } });
+    refused({ files: { root: "docs", extra: true } });
+    refused({ mcp: true });
+    refused({ mcp: {} });
+    refused({ mcp: { servers: {} } });
+    refused({ mcp: { servers: { notes: [] } } });
+    refused({ mcp: { servers: { notes: ["*"] } } });
+    refused({ mcp: { servers: { notes: ["search", "search"] } } });
   });
 
   test("self and artifact together refused", () => {
@@ -138,7 +151,9 @@ describe("publishing declarations", () => {
 
   test("a page that declares every name is served exactly the served names and permissions", async () => {
     // `self` and `artifact` are one declaration, so only `artifact` is sent; both names are served.
-    const declared = Object.fromEntries([...SERVED, ...NOT_SERVED].filter((name) => name !== "self").map((name) => [name, {}]));
+    const validConfigFor = (name: string) =>
+      name === "files" ? { root: "docs" } : name === "mcp" ? { servers: { local: ["ping"] } } : {};
+    const declared = Object.fromEntries([...SERVED, ...NOT_SERVED].filter((name) => name !== "self").map((name) => [name, validConfigFor(name)]));
     const res = await publish(declared);
     expect(res.status).toBe(201);
     const { id } = (await res.json()) as { id: string };

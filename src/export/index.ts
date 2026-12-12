@@ -9,7 +9,7 @@ import { ClientGoneError } from "../domain/clientgone";
 import type { Viewer } from "../domain/identity";
 import { exportBundle } from "./bundle";
 import { exportMarkdown } from "./markdown";
-import { exportCsv, exportDocx, exportJson, exportPptx, exportXlsx, UnsupportedFormatError } from "./office";
+import { exportCss, exportCsv, exportDocx, exportJson, exportPptx, exportXlsx, UnsupportedFormatError } from "./office";
 import { exportPdf, exportPng, type Paper } from "./pdf";
 import { enterExportQueue } from "./queue";
 import { renderLink } from "./renderlink";
@@ -18,7 +18,7 @@ import { spoolExport } from "./spool";
 
 export { PAPERS, type Paper } from "./pdf";
 export { UnsupportedFormatError } from "./office";
-export const FORMATS = ["pdf", "png", "md", "html", "zip", "docx", "pptx", "xlsx", "csv", "json"] as const;
+export const FORMATS = ["pdf", "png", "md", "html", "zip", "docx", "pptx", "xlsx", "csv", "json", "css"] as const;
 export type Format = (typeof FORMATS)[number];
 
 export type ExportResult = { file: BunFile; contentType: string; filename: string };
@@ -102,5 +102,7 @@ async function build(db: Database, cfg: Config, { id, version: n, viewer, format
     }
     case "json":
       return { body: exportJson(db, cfg, id, n, viewer, title), contentType: "application/json; charset=utf-8", filename: name("json") };
+    case "css":
+      return { body: exportCss(db, cfg, id, n, title), contentType: "text/css; charset=utf-8", filename: name("css") };
   }
 }

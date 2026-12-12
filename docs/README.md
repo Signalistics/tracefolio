@@ -233,6 +233,8 @@ Every call and what it answers is in [The page API](page-api.md).
 | `tts` | synthesize text into spoken audio through the viewer's configured OpenAI-compatible `/audio/speech` endpoint | yes: `{"tts": true}` or `{"tts": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
 | `dictation` | capture speech from the viewer's microphone (owned by the viewer shell with a live **Listening…** bar) or transcribe audio blobs via `/audio/transcriptions` | yes: `{"dictation": true}` or `{"dictation": {}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
 | `camera`, `screen`, `location`, `motion` | capture camera photos/frames, screen frames, geolocation, or device motion through the viewer shell with a live indicator and **Stop** button | yes: `true` or `{}` per sensor | signed-in people who allow each sensor in the page's consent prompt (excluded on exports and agent tokens) |
+| `files` | read-only `info`, `list`, `stat`, `read`, and `search` inside an admin-allowlisted folder (`FOLIO_FILES_ROOTS`); blocks symlinks outside the root and secret files (`.env`, `.git`, keys) | yes: `{"files": {"root": "<alias>", "path"?: "<subpath>"}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
+| `mcp` | brokered `servers`, `listTools`, and `call` to admin-configured MCP servers (`FOLIO_MCP_SERVERS`), restricted to the page's explicit tool allowlist | yes: `{"mcp": {"servers": {"<name>": ["tool1", ...]}}}` | signed-in people who allow it in the page's consent prompt (excluded on exports and agent tokens) |
 | `localStorage`, `sessionStorage` | the browser's own storage, kept by TraceFolio per person (see Limits) | no | everyone who can open it |
 
 Access follows the share level at the moment of the call. If a share is removed while a page is
@@ -267,9 +269,8 @@ or be allowed to write. The page must declare `db`.
 
 ### Not available on TraceFolio
 
-These always resolve `null`: `comments`, `files` and `mcp`. A
-page may declare them, and the declaration is saved with the page, but they do nothing. The viewer
-itself has comments (see [Comments](#comments)); a page cannot read or post them.
+`comments` always resolves `null`. A page may declare it, and the declaration is saved with the page,
+but it does nothing. The viewer itself has comments (see [Comments](#comments)); a page cannot read or post them.
 
 `desktop` (installing a page as an app) can't be declared: declaring it refuses the publish, and
 `folio import-claude` leaves it out of an imported page, as it does `flags` and `paste`.
@@ -287,9 +288,9 @@ Uploads stream in resumable 8 MiB chunks up to 4 GB and recover automatically if
   adjust playback speed (`0.25x`–`2x`), toggle loop, and click directly on the video in **Comment**
   mode to pin timecode-stamped threads shown as markers on the scrub bar.
 
-## Structured types (Docs, Slides, Spreadsheet, Dashboard)
+## Structured types (Docs, Slides, Spreadsheet, Dashboard, Design, Design System)
 
-Click **New** in the gallery (or run `folio create docs|slides|spreadsheet|dashboard [file]`) to
+Click **New** in the gallery (or run `folio create docs|slides|spreadsheet|dashboard|design|design-system [file]`) to
 create a structured artifact from a starter template or an imported `.md`, `.csv`, or `.json` file:
 
 - **Docs (`docs`):** Editorial Markdown document with automatic table of contents, GFM tables, code
@@ -304,6 +305,11 @@ create a structured artifact from a starter template or an imported `.md`, `.csv
 - **Dashboard (`dashboard`):** KPI cards with sparklines, responsive pure-SVG bar/line/area/donut
   charts, sortable data tables, category filters, optional live `db` collection binding, and
   **Excel (.xlsx)** / **CSV** / **JSON** export.
+- **Design mockup (`design`):** Interactive multi-artboard canvas with zoom (`50%`–`200%`), toggleable
+  8px alignment grid, live hover coordinate inspector, and inline JSON editor.
+- **Design system (`design-system`):** Living token explorer with color swatches, automatic WCAG AA/AAA
+  contrast ratios, click-to-copy CSS variables, typography scale, spacing & radii previews, component
+  showcase, and **CSS tokens (.css)** / **JSON** export.
 
 ## Export
 

@@ -109,6 +109,8 @@ settings file (see [Running as a service](#running-as-a-service)), which the ser
 | `FOLIO_UPDATE_URL` | `https://api.github.com/repos/Signalistics/tracefolio/releases/latest` | Where the weekly update check asks for the latest release (a GitHub-shaped "latest release" address). See [Updating](#updating). |
 | `FOLIO_ADMINS` | none | Gateway mode only: the names that are admins (they see and manage updates, models and webhooks), comma-separated with no spaces. With built-in sign-in, admins are the accounts with the admin role. See [Updating](#updating). |
 | `FOLIO_WEBHOOK_ALLOW_LOCAL` | `0` | Set to `1` to allow outbound webhooks to deliver to loopback and private-network addresses (such as a local webhook router). Off by default so webhooks cannot probe internal services. See [Webhooks](webhooks.md). |
+| `FOLIO_FILES_ROOTS` | none | Read-only directories exposed to artifacts that declare the `files` capability, as JSON (`{"docs":"/srv/docs"}`) or comma-separated `alias=/abs/path` pairs. Viewers must still grant per-artifact consent before a page reads any file. |
+| `FOLIO_MCP_SERVERS` | none | Admin-configured MCP servers reachable by artifacts that declare the `mcp` capability, as JSON mapping server names to `{"command":"...","args":[...]}` (stdio) or `{"url":"https://...","headers":{...}}` (Streamable HTTP). Artifacts must declare explicit tool allowlists and viewers must grant consent. |
 
 Settings are checked at start. A number, mode, address or secret that is not valid stops the server
 with a one-line message that names the setting (`folio: FOLIO_AUTH must be "builtin" or "gateway", got "ldap"`).

@@ -41,6 +41,8 @@ scripts run.
 | `tts` | both the version being shown and the current version declare `tts`, for a signed-in person (excluded in exported copies and for agent tokens) |
 | `dictation` | both the version being shown and the current version declare `dictation`, for a signed-in person (excluded in exported copies and for agent tokens) |
 | `camera`, `location`, `screen`, `motion` | both the version being shown and the current version declare that sensor, for a signed-in person (excluded in exported copies and for agent tokens) |
+| `files` | both the version being shown and the current version declare `files` with matching `root` and `path`, for a signed-in person (excluded in exported copies and for agent tokens) |
+| `mcp` | both the version being shown and the current version declare `mcp`, for a signed-in person (excluded in exported copies and for agent tokens) |
 
 A page declares what it uses when it is published, as a JSON object of name to options: for example
 `{"db": {}, "downloads": true}`. Declaring `permissions`, `desktop`, a name TraceFolio does not know, or both
@@ -474,12 +476,35 @@ Built in, and never declared. Capabilities that ask the viewer before running (`
 - `manage()` opens the viewer shell's **Permissions** dialog for this page and resolves when it closes
   (rejects `unavailable` on exported copies where no viewer dialog exists).
 
+## `files`
+
+Read-only access to a server-configured directory alias (`FOLIO_FILES_ROOTS`), gated by explicit
+per-artifact viewer consent. Declare `{"files": {"root": "<alias>", "path"?: "<relative-subpath>"}}`.
+Host filesystem paths are never revealed; paths are always relative to the declared root/subpath;
+symlinks escaping the root and sensitive files (`.env`, `.git`, `*.key`, `*.pem`, SSH keys) are always
+blocked.
+
+- `info()` resolves `{root, path, readOnly: true}`.
+- `list(path?)` resolves `{path, entries: [{name, path, kind, size, modifiedAt}], truncated}` (up to 200 entries).
+- `stat(path?)` resolves `{path, kind, size, modifiedAt}`.
+- `read(path)` resolves `{path, text, size, modifiedAt}` for UTF-8 text files up to 1 MiB (rejects binary files with `unsupported_type`).
+- `search(query, {path?, maxResults?, caseSensitive?}?)` resolves `{matches: [{path, line, column, preview}], truncated, filesSearched}` (up to 500 files, depth 8, 256 KiB per file, 200 matches).
+
+## `mcp`
+
+Brokered calls to admin-configured MCP servers (`FOLIO_MCP_SERVERS`), gated by explicit per-artifact
+viewer consent. Declare `{"mcp": {"servers": {"<name>": ["toolA", "toolB"]}}}` with explicit,
+non-wildcard tool names.
+
+- `servers()` resolves `{servers: [{name, tools, configured, remote}]}` for the intersection of viewed and current version allowlists.
+- `listTools(server)` resolves `{server, tools: [{name, description, inputSchema}]}` filtered strictly to this page's allowlisted tools.
+- `call(server, tool, args?)` invokes an allowlisted tool and resolves `{content, structuredContent?, isError}` (30s timeout, max 2 concurrent calls per viewer, 128 KiB args cap, 512 KiB result cap).
+
 ## Names TraceFolio does not serve
 
-Each of these resolves `null`: `comments`, `files` and `mcp`. They
-may be declared, and the declaration is kept with the version, but they do nothing. TraceFolio's
-viewer has comments of its own (see [Comments](README.md#comments)), but a page cannot read, post
-or open them.
+`comments` resolves `null`. It may be declared, and the declaration is kept with the version, but it
+does nothing. TraceFolio's viewer has comments of its own (see [Comments](README.md#comments)), but a
+page cannot read, post or open them.
 
 `desktop` may not be declared: declaring it refuses the publish.
 
@@ -520,4 +545,4 @@ setting items as properties), with these differences:
   a comment says or who wrote it.
 - **Exports.** A PDF, PNG or Markdown export runs the page as the person exporting. Reads work and see
   the data as it is at that moment; every write (`db`, assets, publishing, storage) is refused with
-  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, `use("tts")`, `use("dictation")`, and device sensors (`camera`, `location`, `screen`, `motion`) resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.
+  `not_granted`, live listeners hear no changes, and `use("room")`, `use("sample")`, `use("tts")`, `use("dictation")`, `use("files")`, `use("mcp")`, and device sensors (`camera`, `location`, `screen`, `motion`) resolve `null`. `publish`, `edit` and `sync` reject `not_granted`.

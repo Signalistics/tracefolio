@@ -3,9 +3,17 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { SAFE_CAP_ALIAS } from "./domain/files/rules";
 import { isLoopbackHost } from "./domain/hosts";
 import { NAME } from "./domain/tokens"; // FOLIO_ADMINS names follow the same rule as every other name: one home for it
+import { isObject } from "./domain/values";
+
+export { SAFE_CAP_ALIAS };
+
+export type McpServerConfig =
+  | { transport: "stdio"; command: string; args: string[]; env?: Record<string, string>; cwd?: string }
+  | { transport: "http"; url: string; headers?: Record<string, string> };
 
 export type Limits = {
   pageBytes: number;
@@ -39,6 +47,8 @@ export type Config = {
   updateUrl: string; // where the update check asks for the latest release
   gatewayAdmins: string[]; // gateway mode's admins (FOLIO_ADMINS); built-in mode reads the accounts' roles
   webhookAllowLocal: boolean; // FOLIO_WEBHOOK_ALLOW_LOCAL=1 lets webhooks target loopback and private-network hosts
+  filesRoots: Record<string, string>; // FOLIO_FILES_ROOTS: named read-only directories for the `files` capability
+  mcpServers: Record<string, McpServerConfig>; // FOLIO_MCP_SERVERS: named MCP servers for the `mcp` capability
 };
 
 export type Env = Record<string, string | undefined>;
@@ -202,6 +212,150 @@ function webhookAllowLocal(env: Env): boolean {
   throw new SettingError(`FOLIO_WEBHOOK_ALLOW_LOCAL must be "1" or "0", got "${raw}"`);
 }
 
+const HTTP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function checkedStringMap(raw: unknown, label: string, opts: { httpHeaders?: boolean } = {}): Record<string, string> {
+  if (!isObject(raw)) throw new SettingError(`${label} must be a JSON object of string values`);
+  const out: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === "" || k.includes("\0") || typeof v !== "string" || v.includes("\0")) {
+      throw new SettingError(`${label} entries must have non-empty string keys and string values with no NUL bytes`);
+    }
+    if (opts.httpHeaders) {
+      if (!HTTP_HEADER_NAME.test(k)) {
+        throw new SettingError(`${label} has invalid HTTP header name ${JSON.stringify(k)}`);
+      }
+      if (/[\r\n]/.test(v)) {
+        throw new SettingError(`${label}[${k}] cannot contain CR or LF characters`);
+      }
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+// FOLIO_FILES_ROOTS: allowlisted host directories for the read-only `files` capability.
+// Accepts either a JSON object (`{"docs":"/srv/docs"}`) or comma-separated `alias=/abs/path` pairs.
+function filesRoots(env: Env): Record<string, string> {
+  const raw = text(env, "FOLIO_FILES_ROOTS", "").trim();
+  const out: Record<string, string> = Object.create(null);
+  if (raw === "") return out;
+  const add = (alias: string, dir: string) => {
+    if (!SAFE_CAP_ALIAS.test(alias)) {
+      throw new SettingError(`FOLIO_FILES_ROOTS alias ${JSON.stringify(alias)} must match ${SAFE_CAP_ALIAS.source}`);
+    }
+    if (Object.hasOwn(out, alias)) {
+      throw new SettingError(`FOLIO_FILES_ROOTS defines alias ${JSON.stringify(alias)} more than once`);
+    }
+    if (dir === "" || dir.includes("\0") || !isAbsolute(dir)) {
+      throw new SettingError(`FOLIO_FILES_ROOTS[${alias}] must be an absolute path, got ${JSON.stringify(dir)}`);
+    }
+    out[alias] = resolve(dir);
+  };
+  if (raw.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new SettingError("FOLIO_FILES_ROOTS must be valid JSON or comma-separated alias=/abs/path pairs");
+    }
+    if (!isObject(parsed)) throw new SettingError("FOLIO_FILES_ROOTS JSON must be an object mapping alias to absolute path");
+    for (const [alias, value] of Object.entries(parsed)) {
+      if (typeof value !== "string") throw new SettingError(`FOLIO_FILES_ROOTS[${alias}] must be an absolute path string`);
+      add(alias, value);
+    }
+    return out;
+  }
+  for (const part of raw.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) throw new SettingError(`FOLIO_FILES_ROOTS entry ${JSON.stringify(part)} must be alias=/abs/path`);
+    add(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+  }
+  return out;
+}
+
+const STDIO_KEYS = new Set(["transport", "command", "args", "env", "cwd"]);
+const HTTP_KEYS = new Set(["transport", "url", "headers"]);
+
+// FOLIO_MCP_SERVERS: JSON object of named MCP servers reachable through the `mcp` capability broker.
+function mcpServers(env: Env): Record<string, McpServerConfig> {
+  const raw = text(env, "FOLIO_MCP_SERVERS", "").trim();
+  const out: Record<string, McpServerConfig> = Object.create(null);
+  if (raw === "") return out;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new SettingError("FOLIO_MCP_SERVERS must be a JSON object");
+  }
+  if (!isObject(parsed)) throw new SettingError("FOLIO_MCP_SERVERS must be a JSON object");
+  for (const [name, entry] of Object.entries(parsed)) {
+    if (!SAFE_CAP_ALIAS.test(name)) {
+      throw new SettingError(`FOLIO_MCP_SERVERS server name ${JSON.stringify(name)} must match ${SAFE_CAP_ALIAS.source}`);
+    }
+    if (!isObject(entry)) {
+      throw new SettingError(`FOLIO_MCP_SERVERS[${name}] must be a JSON object`);
+    }
+    const label = `FOLIO_MCP_SERVERS[${name}]`;
+    const hasCommand = entry.command !== undefined;
+    const hasUrl = entry.url !== undefined;
+    if (hasCommand === hasUrl) {
+      throw new SettingError(`${label} must specify either "command" (stdio) or "url" (http), not both or neither`);
+    }
+    if (hasCommand) {
+      for (const key of Object.keys(entry)) {
+        if (!STDIO_KEYS.has(key)) throw new SettingError(`${label} has unknown stdio field ${JSON.stringify(key)}`);
+      }
+      if (entry.transport !== undefined && entry.transport !== "stdio") {
+        throw new SettingError(`${label}.transport must be "stdio" when "command" is set`);
+      }
+      if (typeof entry.command !== "string" || entry.command.trim() === "" || entry.command.includes("\0")) {
+        throw new SettingError(`${label}.command must be a non-empty string`);
+      }
+      let args: string[] = [];
+      if (entry.args !== undefined) {
+        if (!Array.isArray(entry.args) || !entry.args.every((a) => typeof a === "string" && !a.includes("\0"))) {
+          throw new SettingError(`${label}.args must be an array of strings`);
+        }
+        args = entry.args;
+      }
+      const envMap = entry.env !== undefined ? checkedStringMap(entry.env, `${label}.env`) : undefined;
+      let cwd: string | undefined;
+      if (entry.cwd !== undefined) {
+        if (typeof entry.cwd !== "string" || entry.cwd === "" || entry.cwd.includes("\0") || !isAbsolute(entry.cwd)) {
+          throw new SettingError(`${label}.cwd must be an absolute path`);
+        }
+        cwd = resolve(entry.cwd);
+      }
+      out[name] = {
+        transport: "stdio",
+        command: entry.command,
+        args,
+        ...(envMap ? { env: envMap } : {}),
+        ...(cwd ? { cwd } : {}),
+      };
+    } else {
+      for (const key of Object.keys(entry)) {
+        if (!HTTP_KEYS.has(key)) throw new SettingError(`${label} has unknown http field ${JSON.stringify(key)}`);
+      }
+      if (entry.transport !== undefined && entry.transport !== "http") {
+        throw new SettingError(`${label}.transport must be "http" when "url" is set`);
+      }
+      if (typeof entry.url !== "string" || entry.url.includes("\0")) {
+        throw new SettingError(`${label}.url must be an http or https URL`);
+      }
+      httpUrl(`${label}.url`, entry.url);
+      const headers = entry.headers !== undefined ? checkedStringMap(entry.headers, `${label}.headers`, { httpHeaders: true }) : undefined;
+      out[name] = {
+        transport: "http",
+        url: entry.url,
+        ...(headers ? { headers } : {}),
+      };
+    }
+  }
+  return out;
+}
+
 // FOLIO_ADMINS: the names that are admins behind a gateway, comma-separated, each a name exactly as the
 // gateway sends it. Nothing is trimmed or folded: an entry that is not a valid name is refused, so a
 // typo never leaves someone quietly without the role (or gives it to the wrong name).
@@ -299,5 +453,7 @@ export function loadConfig(env: Env, opts: { which?: (cmd: string) => string | n
     updateUrl: updateUrl(env),
     gatewayAdmins: gatewayAdmins(env),
     webhookAllowLocal: webhookAllowLocal(env),
+    filesRoots: filesRoots(env),
+    mcpServers: mcpServers(env),
   };
 }

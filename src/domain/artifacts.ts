@@ -6,10 +6,12 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import type { Config } from "../config";
 import { blobPath, putBlob } from "../store/blobs";
-import { parseCapabilities } from "./capabilities";
+import { configOf, parseCapabilities } from "./capabilities";
 import { localize, localizeCss, type Fetcher } from "./cdn";
 import { emitChange } from "./changes";
+import { declaredFilesTarget, filesTargetsEqual } from "./files/rules";
 import { newId } from "./ids";
+import { mcpScopeChangedForConsent, parseAllowlist } from "./mcp/rules";
 import { baseType, inferredType, isBareType, isContentType, isTextType, mediaType } from "./mediatype";
 import { BadPathError, INDEX_FILE, safePath } from "./paths";
 import { isWholeDocument, pageTitle, wrapPage } from "./skeleton";
@@ -561,6 +563,7 @@ export async function publishVersion(
   try {
     const added = await storeFiles(cfg, incoming, held);
     let queued = 0;
+    const resetConsents: { viewer: string; capability: "files" | "mcp" }[] = [];
     const result = db.transaction((): PublishResult => {
       const { live, base } = preconditions(db, id, input, perFile);
       const manifest = nextManifest(base.manifest, remove, added);
@@ -568,7 +571,34 @@ export async function publishVersion(
       const n = live.current_version + 1;
       input.beforeCommit?.(n);
       const now = new Date().toISOString();
-      insertVersion(db, id, n, input.author, input.label, now, manifest, capabilities ?? base.capabilities);
+      const prevCaps = getVersion(db, id, live.current_version)?.capabilities ?? null;
+      const nextCaps = capabilities ?? base.capabilities;
+      insertVersion(db, id, n, input.author, input.label, now, manifest, nextCaps);
+      // Reset previously "granted" consent (preserving "denied") if a new version changes or removes
+      // the declared `files` root/path or widens/removes `mcp` servers/tools, so auto-reload onto v2
+      // can never silently inherit access to a broader target.
+      const prevFiles = declaredFilesTarget(configOf(prevCaps, "files"));
+      const nextFiles = declaredFilesTarget(configOf(nextCaps, "files"));
+      if (prevFiles !== null && !filesTargetsEqual(prevFiles, nextFiles)) {
+        const rows = db
+          .query("SELECT viewer FROM capability_consents WHERE artifact_id = ? AND capability = 'files' AND state = 'granted'")
+          .all(id) as { viewer: string }[];
+        if (rows.length > 0) {
+          db.query("DELETE FROM capability_consents WHERE artifact_id = ? AND capability = 'files' AND state = 'granted'").run(id);
+          for (const row of rows) resetConsents.push({ viewer: row.viewer, capability: "files" });
+        }
+      }
+      const prevMcp = parseAllowlist(configOf(prevCaps, "mcp"));
+      const nextMcp = parseAllowlist(configOf(nextCaps, "mcp"));
+      if (mcpScopeChangedForConsent(prevMcp, nextMcp)) {
+        const rows = db
+          .query("SELECT viewer FROM capability_consents WHERE artifact_id = ? AND capability = 'mcp' AND state = 'granted'")
+          .all(id) as { viewer: string }[];
+        if (rows.length > 0) {
+          db.query("DELETE FROM capability_consents WHERE artifact_id = ? AND capability = 'mcp' AND state = 'granted'").run(id);
+          for (const row of rows) resetConsents.push({ viewer: row.viewer, capability: "mcp" });
+        }
+      }
       const title = input.page ? resolveTitle(input.page, input.title, live.title) : (input.title ?? live.title);
       db.query(
         "UPDATE artifacts SET current_version = ?, updated_at = ?, title = ?, description = ?, icon = ? WHERE id = ?",
@@ -588,6 +618,9 @@ export async function publishVersion(
       const changed = perFile ? changedSince(db, id, input.baseVersion, base.manifest) : null;
       return { version: n, shas, ...(changed ? { changed } : {}) };
     }).immediate(); // the write lock is taken before the preconditions are read, so another process cannot land between them
+    for (const r of resetConsents) {
+      emitChange(id, { type: "consent", viewer: r.viewer, capability: r.capability, state: "prompt" });
+    }
     emitChange(id, { type: "version", n: result.version, author: input.author });
     if (queued > 0) notifyWebhooks();
     return result;

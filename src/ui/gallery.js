@@ -483,6 +483,8 @@ const TYPED_META = {
   slides: { heading: "New slide deck", accept: ".json,application/json", hint: "Starts from a 16:9 starter deck, or import a slides .json file. Exports to PowerPoint (.pptx) and PDF." },
   spreadsheet: { heading: "New spreadsheet", accept: ".csv,.json,text/csv,application/json", hint: "Starts from a formula-enabled workbook, or import a .csv or .json file. Exports to Excel (.xlsx) and CSV." },
   dashboard: { heading: "New dashboard", accept: ".json,application/json", hint: "Starts from a KPI & SVG chart template, or import a dashboard .json file. Exports to Excel, CSV, JSON, and PDF." },
+  design: { heading: "New design mockup", accept: ".json,application/json", hint: "Starts from desktop & mobile artboards with an 8px grid and hover inspector, or import a design .json file." },
+  "design-system": { heading: "New design system", accept: ".json,application/json", hint: "Starts from a token explorer with live WCAG contrast badges and components, or import a .json file. Exports to CSS tokens and JSON." },
 };
 
 let pendingType = "docs";

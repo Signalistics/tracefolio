@@ -170,7 +170,7 @@ export class FolioClient {
   }
 
   createTyped(opts: {
-    type: "docs" | "slides" | "spreadsheet" | "dashboard";
+    type: "docs" | "slides" | "spreadsheet" | "dashboard" | "design" | "design-system";
     title: string;
     description?: string;
     data?: unknown;

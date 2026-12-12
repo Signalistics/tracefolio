@@ -88,12 +88,27 @@ version.
   a visible active-sensor bar with a **Stop** button, enforce FPS/rate/duration caps, and immediately
   stop all media tracks, geolocation watches, and motion listeners on stop, reload, version change,
   tab close, access withdrawal, or live consent revocation.
+- **Read-only folder access (`files`) is strictly allowlisted and contained.** Only directories
+  explicitly named by the server admin in `FOLIO_FILES_ROOTS` can be reached; host filesystem paths
+  are never revealed to browsers. Calls require person-only sign-in, matching viewed and current
+  version declarations, and explicit per-artifact `"granted"` consent. Every path is resolved via
+  `realpath` to block `..` traversal and escaping symlinks, sensitive files and folders (`.git`,
+  `.ssh`, `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, Folio secret files) are always
+  blocked, binary files are refused, and reads/listings/searches enforce strict size and depth caps.
+- **MCP tool access (`mcp`) is brokered server-side with explicit tool allowlists.** Only MCP
+  servers configured by the server admin in `FOLIO_MCP_SERVERS` are reachable; commands, env vars,
+  URLs, and auth headers are never revealed to browsers and are redacted from errors. Artifacts must
+  declare explicit non-wildcard tool allowlists; every call enforces person-only sign-in, the
+  intersection of viewed and current version allowlists, explicit per-artifact `"granted"` consent,
+  isolated default child environments (`getDefaultEnvironment()`), 2 concurrent calls per viewer, a
+  30-second timeout, and a 512 KiB result cap.
 - **Structured artifact types and office exports stay within the same sandbox and rule boundaries.**
-  Built-in `docs`, `slides`, `spreadsheet`, and `dashboard` artifacts run inside the same opaque-origin
-  iframe with zero external CDN dependencies; server-rendered Markdown for `docs` is sanitized through
-  DOMPurify with scripts/forms/inline styles stripped, and client-side live editing renders strictly via
-  plain DOM nodes. Exporting `db`-backed artifacts to `xlsx`, `csv`, or `json` filters every document
-  through the current version's `db` read rules for the exporting viewer (including `{self}` subtrees).
+  Built-in `docs`, `slides`, `spreadsheet`, `dashboard`, `design`, and `design-system` artifacts run
+  inside the same opaque-origin iframe with zero external CDN dependencies; server-rendered Markdown
+  for `docs` is sanitized through DOMPurify with scripts/forms/inline styles stripped, and client-side
+  live editing renders strictly via plain DOM nodes. Exporting `db`-backed artifacts to `xlsx`, `csv`,
+  or `json` filters every document through the current version's `db` read rules for the exporting
+  viewer (including `{self}` subtrees).
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.

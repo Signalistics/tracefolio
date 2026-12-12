@@ -26,8 +26,8 @@ const USAGE = `usage:
   folio pin <id>               folio unpin <id>
   folio asset <id> <file>...
   folio video <file> [--title t] [--description d]
-  folio create docs|slides|spreadsheet|dashboard [file] [--title t] [--description d]
-  folio export <id> --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json [-o out] [--force]
+  folio create docs|slides|spreadsheet|dashboard|design|design-system [file] [--title t] [--description d]
+  folio export <id> --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json|css [-o out] [--force]
   folio share <id> (--user name | --group g | --everyone) --level view|comment|interact|admin|none
   folio import <bundle.zip>
   folio data <id> get|list|set|update|delete <path> [json] [--as-level view|interact|admin]
@@ -215,13 +215,13 @@ async function videoCommand(args: string[], io: Io, client: () => FolioClient): 
   return 0;
 }
 
-const CREATE_KINDS = ["docs", "slides", "spreadsheet", "dashboard"] as const;
+const CREATE_KINDS = ["docs", "slides", "spreadsheet", "dashboard", "design", "design-system"] as const;
 type CreateKind = (typeof CREATE_KINDS)[number];
 
 async function createTypedCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
   const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" } });
   if (positionals.length < 1 || positionals.length > 2) {
-    throw new UsageError("expected create docs|slides|spreadsheet|dashboard [file]");
+    throw new UsageError("expected create docs|slides|spreadsheet|dashboard|design|design-system [file]");
   }
   const kind = positionals[0]!;
   if (!(CREATE_KINDS as readonly string[]).includes(kind)) {
@@ -273,7 +273,7 @@ async function exportCommand(args: string[], io: Io, client: () => FolioClient):
   const { values, positionals } = parse(args, { format: { type: "string" }, o: { type: "string", short: "o" }, force: { type: "boolean" } });
   const id = artifactId(exactly(positionals, 1, "one <id>")[0]!);
   const format = str(values, "format");
-  if (format === undefined) throw new UsageError("export needs --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json");
+  if (format === undefined) throw new UsageError("export needs --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json|css");
   const [out, force] = [str(values, "o"), values.force === true];
   refuseExisting(out, force); // before the config is read, as a usage error is
   const exported = await exportToFile(client(), id, format, { out, force });

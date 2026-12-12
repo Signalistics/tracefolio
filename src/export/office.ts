@@ -15,7 +15,7 @@ import { getVersion, NotFoundError } from "../domain/artifacts";
 import { exportReadableCollections } from "../domain/db";
 import type { Viewer } from "../domain/identity";
 import {
-  DATA_FILE_FOR, evaluateWorkbook, parseDashboardData, parseSlidesData, parseSpreadsheetData,
+  DATA_FILE_FOR, designSystemToCss, evaluateWorkbook, parseDashboardData, parseDesignSystemData, parseSlidesData, parseSpreadsheetData,
   sanitizeExcelSheetName, TypedError,
   type CellFormat, type DashboardData, type SheetData, type SlidesData, type SpreadsheetData,
 } from "../domain/types/schemas";
@@ -527,6 +527,21 @@ export function exportCsv(
   return { kind: "zip", bytes: zipSync(files, { level: 6 }) };
 }
 
+export function exportCss(
+  db: Database,
+  cfg: Config,
+  id: string,
+  version: number,
+  title: string,
+): string {
+  const raw = readManifestJson(db, cfg, id, version, DATA_FILE_FOR["design-system"]);
+  if (raw === undefined) {
+    throw new UnsupportedFormatError("unsupported_format", "CSS token export is available for Design System artifacts");
+  }
+  const data = parseDesignSystemData(raw);
+  return designSystemToCss(title, data);
+}
+
 // ---- JSON (structured type source file or viewer-readable db collections) ----
 
 export function exportJson(
@@ -537,7 +552,13 @@ export function exportJson(
   viewer: Viewer,
   title: string,
 ): string {
-  for (const path of [DATA_FILE_FOR.spreadsheet, DATA_FILE_FOR.slides, DATA_FILE_FOR.dashboard]) {
+  for (const path of [
+    DATA_FILE_FOR.spreadsheet,
+    DATA_FILE_FOR.slides,
+    DATA_FILE_FOR.dashboard,
+    DATA_FILE_FOR.design,
+    DATA_FILE_FOR["design-system"],
+  ]) {
     const json = readManifestJson(db, cfg, id, version, path);
     if (json !== undefined) return JSON.stringify(json, null, 2) + "\n";
   }
@@ -549,5 +570,5 @@ export function exportJson(
   if (collections !== null) {
     return JSON.stringify({ title, collections }, null, 2) + "\n";
   }
-  throw new UnsupportedFormatError("unsupported_format", "JSON export is available for structured types (Docs, Slides, Spreadsheet, Dashboard) or db-backed artifacts");
+  throw new UnsupportedFormatError("unsupported_format", "JSON export is available for structured types (Docs, Slides, Spreadsheet, Dashboard, Design, Design System) or db-backed artifacts");
 }

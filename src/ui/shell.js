@@ -286,12 +286,13 @@ function renderExport(version) {
   const artType = info?.artifact?.type ?? null;
   const hasDb = Boolean(info?.capabilities?.db);
   const tabular = artType === "spreadsheet" || artType === "dashboard" || hasDb;
-  const structured = artType === "docs" || artType === "slides" || tabular;
+  const structured = artType === "docs" || artType === "slides" || artType === "design" || artType === "design-system" || tabular;
   for (const link of exportMenu.querySelectorAll("a[data-format]")) {
     const fmt = link.dataset.format;
     link.href = `${base}/export?format=${fmt}&v=${version}`;
     if (fmt === "pptx") link.hidden = artType !== "slides";
     else if (fmt === "xlsx" || fmt === "csv") link.hidden = !tabular;
+    else if (fmt === "css") link.hidden = artType !== "design-system";
     else if (fmt === "json") link.hidden = !structured;
     else if (fmt === "docx") link.hidden = artType === "video";
   }
@@ -361,6 +362,17 @@ function permissionMeta(entry) {
   if (entry.capability === "screen") return "Local browser screen/window capture";
   if (entry.capability === "location") return "Local browser geolocation";
   if (entry.capability === "motion") return "Local device motion & orientation sensors";
+  if (entry.capability === "files") {
+    const target = d?.root ? (d.path ? `${d.root}/${d.path}` : d.root) : "(none)";
+    if (!d?.configured) return `Folder alias "${target}" not configured (FOLIO_FILES_ROOTS)`;
+    return `Read-only folder "${target}"`;
+  }
+  if (entry.capability === "mcp") {
+    const list = Array.isArray(d?.servers) ? d.servers : [];
+    const summary = list.map((s) => `${s.name} (${s.tools.join(", ")})`).join("; ");
+    if (!d?.configured) return summary ? `${summary} — not configured (FOLIO_MCP_SERVERS)` : "No MCP server configured";
+    return d.anyRemote ? `${summary} (includes remote server)` : summary;
+  }
   return "";
 }
 
@@ -385,7 +397,11 @@ function renderPermissionRow(entry) {
               ? "Location (location)"
               : entry.capability === "motion"
                 ? "Motion & orientation (motion)"
-                : entry.capability;
+                : entry.capability === "files"
+                  ? "Read-only folder access (files)"
+                  : entry.capability === "mcp"
+                    ? "MCP tool broker (mcp)"
+                    : entry.capability;
   const meta = document.createElement("span");
   meta.className = "perm-meta";
   meta.textContent = permissionMeta(entry);
@@ -593,6 +609,9 @@ async function newVersion(heard) {
   versionPicker.value = String(shownVersion ?? frameLink?.version ?? wanted);
   if (!fresh.capabilities?.dictation) {
     bridge.cancelDictation({ code: "unavailable", message: "the current version of this page no longer declares dictation" });
+  }
+  if (!fresh.capabilities?.mcp) {
+    bridge.cancelMcp();
   }
   for (const cap of SENSOR_CAPABILITIES) {
     if (!fresh.capabilities?.[cap]) {

@@ -14,6 +14,8 @@ import { readFileSync, readdirSync, renameSync, writeFileSync, existsSync } from
 import { basename, join } from "node:path";
 import { Marked, type Token } from "marked";
 import { isDeclarable } from "../domain/capabilities";
+import { filesConfigProblem } from "../domain/files/rules";
+import { mcpConfigProblem } from "../domain/mcp/rules";
 import { pathProblem } from "../domain/db/paths";
 import { ARTIFACT_ID } from "../domain/ids";
 import { mediaType } from "../domain/mediatype";
@@ -236,10 +238,17 @@ function loadFolder(root: string, claudeId: string): Folder {
     files.set(path, readFileSync(abs));
   }
   if (kind === "plain" && !files.has(INDEX_FILE)) throw new Error(`no ${INDEX_FILE}`);
-  // claude.ai declares names Folio refuses (flags, paste, desktop...): the page is imported without them.
+  // claude.ai declares names Folio refuses (flags, paste, desktop...) or incompatible shapes for
+  // files/mcp (e.g. `files: true` or `mcp: {}`): the page is imported without them.
   const declared = kind === "plain" ? meta.capabilities : null;
-  const dropped = declared === null ? [] : Object.keys(declared).filter((name) => !isDeclarable(name));
-  const capabilities = declared === null ? null : Object.fromEntries(Object.entries(declared).filter(([name]) => isDeclarable(name)));
+  const keepCapability = (name: string, val: unknown): boolean => {
+    if (!isDeclarable(name)) return false;
+    if (name === "files") return isObject(val) && filesConfigProblem(val) === null;
+    if (name === "mcp") return isObject(val) && mcpConfigProblem(val) === null;
+    return true;
+  };
+  const dropped = declared === null ? [] : Object.entries(declared).filter(([name, val]) => !keepCapability(name, val)).map(([name]) => name);
+  const capabilities = declared === null ? null : Object.fromEntries(Object.entries(declared).filter(([name, val]) => keepCapability(name, val)));
   if (kind === "docs" && !files.has("document.md")) throw new Error("a Docs folder needs document.md");
   if (dbDocs.size > 0) {
     if (kind !== "plain") throw new Error(`typed artifacts cannot import ${DB_FILE} rows`);

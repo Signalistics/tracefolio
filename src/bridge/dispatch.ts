@@ -9,12 +9,16 @@ import {
   AssetError, assetIdOfRef, assetScopeFor, assetUrl, assetUsage, assetsServed, deleteAsset, listAssets, onlyUploader, type AssetRow,
 } from "../domain/assets";
 import { getArtifact, getVersion, type Capabilities } from "../domain/artifacts";
-import { declares, publishesItself } from "../domain/capabilities";
+import { configOf, declares, publishesItself } from "../domain/capabilities";
 import * as dbDomain from "../domain/db";
 import { pathProblem } from "../domain/db/paths";
 import { checkQuery, type Query } from "../domain/db/query";
+import { FilesError, runFilesCall } from "../domain/files";
+import { declaredFilesTarget, filesTargetsEqual } from "../domain/files/rules";
 import type { Viewer } from "../domain/identity";
 import { artifactIdFrom } from "../domain/ids";
+import { McpBrokerError, runMcpCall } from "../domain/mcp-broker";
+import { intersectAllowlists, parseAllowlist } from "../domain/mcp/rules";
 import { meFor, profilesFor, scopesFor, searchPeople } from "../domain/people";
 import { requiresConsent } from "../domain/permissions";
 import { StorageError, applyStorageOps, isTabId, parseStorageOps, type StorageArea } from "../domain/storage";
@@ -45,6 +49,16 @@ const SERVED: [name: string, when: (caps: Capabilities | null, level: Level | nu
   ["location", (caps, _level, current) => declares(caps, "location") && declares(current, "location")],
   ["screen", (caps, _level, current) => declares(caps, "screen") && declares(current, "screen")],
   ["motion", (caps, _level, current) => declares(caps, "motion") && declares(current, "motion")],
+  [
+    "files",
+    (caps, _level, current) =>
+      filesTargetsEqual(declaredFilesTarget(configOf(caps, "files")), declaredFilesTarget(configOf(current, "files"))),
+  ],
+  [
+    "mcp",
+    (caps, _level, current) =>
+      intersectAllowlists(parseAllowlist(configOf(caps, "mcp")), parseAllowlist(configOf(current, "mcp"))).size > 0,
+  ],
 ];
 
 export function serveList(db: Database, viewer: Viewer, artifactId: string, v: number, opts: { exported?: boolean } = {}): string[] {
@@ -88,7 +102,7 @@ const cannotChange = (what: string) => new CallError("not_granted", `this copy o
 // `readOnly` is for callers that may not change anything (an exported copy of a page); the
 // capabilities that write honour it.
 export async function dispatch(
-  db: Database, cfg: Config, viewer: Viewer, artifactId: string, v: number, call: Call, opts: { readOnly: boolean },
+  db: Database, cfg: Config, viewer: Viewer, artifactId: string, v: number, call: Call, opts: { readOnly: boolean; signal?: AbortSignal },
 ): Promise<unknown> {
   // A browser's storage is not a capability: no declaration, no grant, nothing for a page to use().
   if (call.cap === "storage") return storageCall(db, viewer, artifactId, call, opts.readOnly);
@@ -106,8 +120,32 @@ export async function dispatch(
       return artifactCall(db, viewer, call, opts.readOnly);
     case "assets":
       return assetsCall(db, cfg, viewer, artifactId, call, opts.readOnly);
+    case "files":
+      return filesCall(db, cfg, viewer, artifactId, v, call);
+    case "mcp":
+      return mcpCall(db, cfg, viewer, artifactId, v, call, opts.signal);
     default:
       throw new CallError("unavailable", `${JSON.stringify(call.cap)} is not available yet`);
+  }
+}
+
+function filesCall(db: Database, cfg: Config, viewer: Viewer, artifactId: string, v: number, { method, args }: Call): unknown {
+  try {
+    return runFilesCall(db, cfg, viewer, artifactId, v, method, args);
+  } catch (err) {
+    if (err instanceof FilesError) throw new CallError(err.code, err.message);
+    throw err;
+  }
+}
+
+async function mcpCall(
+  db: Database, cfg: Config, viewer: Viewer, artifactId: string, v: number, { method, args }: Call, signal?: AbortSignal,
+): Promise<unknown> {
+  try {
+    return await runMcpCall(db, cfg, viewer, artifactId, v, method, args, { signal });
+  } catch (err) {
+    if (err instanceof McpBrokerError) throw new CallError(err.code, err.message);
+    throw err;
   }
 }
 

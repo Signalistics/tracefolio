@@ -2,10 +2,12 @@
 // renders the self-contained HTML viewer/editor, and prepares the data file + capabilities to store.
 import type { FileIn } from "../artifacts";
 import { renderDashboardPage } from "./dashboard";
+import { renderDesignPage } from "./design";
+import { renderDesignSystemPage } from "./design-system";
 import { renderDocsPage } from "./docs";
 import {
-  DATA_FILE_FOR, defaultTypedData, parseDashboardData, parseDocsData, parseSlidesData, parseSpreadsheetData,
-  type DashboardData, type DocsData, type SlidesData, type SpreadsheetData, type TypedArtifactKind,
+  DATA_FILE_FOR, defaultTypedData, parseDashboardData, parseDesignData, parseDesignSystemData, parseDocsData, parseSlidesData, parseSpreadsheetData,
+  type DashboardData, type DesignData, type DesignSystemData, type DocsData, type SlidesData, type SpreadsheetData, type TypedArtifactKind,
 } from "./schemas";
 import { renderSlidesPage } from "./slides";
 import { renderSpreadsheetPage } from "./spreadsheet";
@@ -71,6 +73,28 @@ export function buildTypedArtifact(
         page: enc.encode(html),
         files: [{ path: dataPath, contentType: "application/json", data: enc.encode(JSON.stringify(data, null, 2)) }],
         capabilities,
+        dataPath,
+      };
+    }
+    case "design": {
+      const data: DesignData = rawData === undefined ? (defaultTypedData("design", title) as DesignData) : parseDesignData(rawData);
+      const html = renderDesignPage(title, data);
+      return {
+        type: "design",
+        page: enc.encode(html),
+        files: [{ path: dataPath, contentType: "application/json", data: enc.encode(JSON.stringify(data, null, 2)) }],
+        capabilities: baseCaps,
+        dataPath,
+      };
+    }
+    case "design-system": {
+      const data: DesignSystemData = rawData === undefined ? (defaultTypedData("design-system", title) as DesignSystemData) : parseDesignSystemData(rawData);
+      const html = renderDesignSystemPage(title, data);
+      return {
+        type: "design-system",
+        page: enc.encode(html),
+        files: [{ path: dataPath, contentType: "application/json", data: enc.encode(JSON.stringify(data, null, 2)) }],
+        capabilities: baseCaps,
         dataPath,
       };
     }
