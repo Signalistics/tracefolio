@@ -144,3 +144,37 @@ export function canWriteShared(db: Database, cfg: Config, viewer: Viewer, artifa
     throw err;
   }
 }
+
+// Every db document this viewer may read, grouped by collection path. Returns null if the current version declares no db.
+export function exportReadableCollections(
+  db: Database,
+  cfg: Config,
+  viewer: Viewer,
+  artifactId: string,
+): Record<string, RowView[]> | null {
+  const rules = storedRules(db, artifactId);
+  if (rules === null) return null;
+  const level = levelFor(db, viewer, artifactId);
+  if (level === null) return null;
+  const subject = dbSubject(cfg, artifactId, viewer, level);
+  const rows = db
+    .query("SELECT path, body FROM db_docs WHERE artifact_id = ? ORDER BY path")
+    .all(artifactId) as { path: string; body: string }[];
+  const out: Record<string, RowView[]> = Object.create(null);
+  for (const r of rows) {
+    if (!canRead(rules, subject, r.path)) continue;
+    const slash = r.path.lastIndexOf("/");
+    if (slash <= 0) continue;
+    const col = r.path.slice(0, slash);
+    const id = r.path.slice(slash + 1);
+    let data: Body;
+    try {
+      data = JSON.parse(r.body) as Body;
+    } catch {
+      continue;
+    }
+    if (!Object.hasOwn(out, col)) out[col] = [];
+    out[col]!.push({ id, data });
+  }
+  return out;
+}

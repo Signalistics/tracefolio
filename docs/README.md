@@ -287,6 +287,24 @@ Uploads stream in resumable 8 MiB chunks up to 4 GB and recover automatically if
   adjust playback speed (`0.25x`–`2x`), toggle loop, and click directly on the video in **Comment**
   mode to pin timecode-stamped threads shown as markers on the scrub bar.
 
+## Structured types (Docs, Slides, Spreadsheet, Dashboard)
+
+Click **New** in the gallery (or run `folio create docs|slides|spreadsheet|dashboard [file]`) to
+create a structured artifact from a starter template or an imported `.md`, `.csv`, or `.json` file:
+
+- **Docs (`docs`):** Editorial Markdown document with automatic table of contents, GFM tables, code
+  blocks, inline split-pane editor for Editors/Owners, and **Word (.docx)** export.
+- **Slides (`slides`):** 16:9 presentation deck with keyboard navigation (`←`/`→`/`Space`), grid
+  overview (`G`), speaker notes (`N`), fullscreen (`F`), inline slide editor, print-per-slide PDF,
+  and **PowerPoint (.pptx)** export.
+- **Spreadsheet (`spreadsheet`):** Multi-sheet interactive workbook with formula bar, offline
+  formula evaluation (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `IF`,
+  ranges and cross-sheet references), CSV import, and **Excel (.xlsx)** / **CSV** export (live Excel
+  formulas preserved).
+- **Dashboard (`dashboard`):** KPI cards with sparklines, responsive pure-SVG bar/line/area/donut
+  charts, sortable data tables, category filters, optional live `db` collection binding, and
+  **Excel (.xlsx)** / **CSV** / **JSON** export.
+
 ## Export
 
 In the viewer, open **Export** and choose a format. You get the version you are looking at.
@@ -296,6 +314,11 @@ In the viewer, open **Export** and choose a format. You get the version you are 
 | PDF | the page as it renders, ready to print |
 | PNG image | a full-page screenshot |
 | Markdown | the page's text and tables; a zip if it has images (`-o notes.md` then writes `notes.zip`) |
+| Word (`.docx`) | a formatted Word document (from `data/doc.md` on Docs, or rendered Markdown on any page) |
+| PowerPoint (`.pptx`) | a 16:9 PowerPoint presentation (on Slides artifacts, including speaker notes) |
+| Excel (`.xlsx`) | a multi-sheet Excel workbook with live formulas (on Spreadsheet, Dashboard, or `db` artifacts) |
+| CSV | RFC 4180 CSV (or a `.zip` of CSVs when there are multiple sheets/tables) |
+| JSON | structured source JSON for typed artifacts, or viewer-readable `db` collections |
 | Single HTML file | one file with the scripts, styles, images and fonts its markup names |
 | Zip bundle | the version's files, which `folio import` can bring back in |
 
@@ -316,6 +339,9 @@ folio read <id> -o copy.html
 folio share <id> --user carol --level view
 folio share <id> --everyone --level none                # take a share back
 folio export <id> --format pdf -o numbers.pdf
+folio create docs notes.md --title "Architecture Notes" # create Docs, Slides, Spreadsheet, or Dashboard
+folio create spreadsheet budget.csv --title "Q4 Budget" # import CSV into a formula-enabled workbook
+folio export <id> --format xlsx -o budget.xlsx          # export to docx, pptx, xlsx, csv, or json
 folio asset <id> clip.mp4                               # upload an image or video for the page (resumable > 8 MiB)
 folio video clip.mov --title "Cut v2"                   # upload a video and create a Video Review artifact
 folio delete <id>                                       # to the trash for 30 days; folio restore <id> undoes it

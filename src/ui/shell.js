@@ -109,8 +109,12 @@ let comments = null; // the Comments button and panel (comments.js), once the ar
 // news does not reload it.
 const publishedHere = new Set();
 
+let exportVersion = null; // the version Export links target (tracks frameLink + inline publishes)
+
 function publishedByThisView(n) {
   publishedHere.add(n);
+  exportVersion = n;
+  if (info) renderExport(n);
 }
 
 function showStatus(text) {
@@ -219,6 +223,7 @@ function load(link) {
     });
   }
   shownEpoch = link.epoch;
+  exportVersion = link.version;
   versionPicker.value = String(link.version);
   renderExport(link.version);
   follow(link.version);
@@ -278,8 +283,17 @@ window.addEventListener("storage", (event) => {
 // ---- export (plain download links for the version on screen; the server does the work) ----
 
 function renderExport(version) {
+  const artType = info?.artifact?.type ?? null;
+  const hasDb = Boolean(info?.capabilities?.db);
+  const tabular = artType === "spreadsheet" || artType === "dashboard" || hasDb;
+  const structured = artType === "docs" || artType === "slides" || tabular;
   for (const link of exportMenu.querySelectorAll("a[data-format]")) {
-    link.href = `${base}/export?format=${link.dataset.format}&v=${version}`;
+    const fmt = link.dataset.format;
+    link.href = `${base}/export?format=${fmt}&v=${version}`;
+    if (fmt === "pptx") link.hidden = artType !== "slides";
+    else if (fmt === "xlsx" || fmt === "csv") link.hidden = !tabular;
+    else if (fmt === "json") link.hidden = !structured;
+    else if (fmt === "docx") link.hidden = artType === "video";
   }
   exportMenu.hidden = false;
 }
@@ -570,10 +584,13 @@ async function newVersion(heard) {
   const n = heard ?? fresh.artifact.currentVersion;
   info.artifact = fresh.artifact;
   info.versions = fresh.versions;
+  info.capabilities = fresh.capabilities;
   comments?.infoChanged(fresh);
   renderTitle();
   renderVersions();
-  versionPicker.value = String(frameLink?.version ?? wanted);
+  const shownVersion = publishedHere.has(n) ? n : (exportVersion ?? frameLink?.version ?? wanted);
+  if (shownVersion !== undefined && shownVersion !== null) renderExport(shownVersion);
+  versionPicker.value = String(shownVersion ?? frameLink?.version ?? wanted);
   if (!fresh.capabilities?.dictation) {
     bridge.cancelDictation({ code: "unavailable", message: "the current version of this page no longer declares dictation" });
   }

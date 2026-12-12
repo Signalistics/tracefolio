@@ -169,6 +169,18 @@ export class FolioClient {
     });
   }
 
+  createTyped(opts: {
+    type: "docs" | "slides" | "spreadsheet" | "dashboard";
+    title: string;
+    description?: string;
+    data?: unknown;
+  }): Promise<Created & { type: string }> {
+    return this.json("POST", "/api/artifacts/typed", {
+      body: JSON.stringify(opts),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   async startUpload(id: string, opts: { filename: string; contentType: string; size: number }): Promise<UploadSessionInfo> {
     const res = await this.json<{ upload: UploadSessionInfo }>("POST", `/api/artifacts/${id}/uploads`, {
       body: JSON.stringify(opts),

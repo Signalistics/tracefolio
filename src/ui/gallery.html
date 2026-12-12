@@ -21,6 +21,15 @@
       <h1 class="wordmark">TraceFolio</h1>
     </a>
     <div class="topbar-right">
+      <details id="folio-new-menu" class="menu">
+        <summary class="button small primary">New</summary>
+        <div class="menu-list">
+          <button type="button" class="menu-item" data-new-type="docs">Document (Docs)</button>
+          <button type="button" class="menu-item" data-new-type="slides">Slide deck (Slides)</button>
+          <button type="button" class="menu-item" data-new-type="spreadsheet">Spreadsheet</button>
+          <button type="button" class="menu-item" data-new-type="dashboard">Dashboard</button>
+        </div>
+      </details>
       <button id="folio-upload-video" class="button small" type="button">Upload video</button>
       <details id="folio-settings-menu" class="menu settings-menu">
         <summary id="folio-settings-toggle" class="button plain icon-only" title="Settings" aria-label="Settings">
@@ -92,6 +101,31 @@
       <div class="video-actions">
         <button id="folio-video-cancel" class="button" type="button">Cancel</button>
         <button id="folio-video-submit" class="button primary" type="submit">Upload</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="folio-typed-dialog" class="dialog" aria-labelledby="folio-typed-heading">
+  <form id="folio-typed-form" class="video-form">
+    <h2 id="folio-typed-heading">New document</h2>
+    <p id="folio-typed-hint" class="muted">Starts from a clean template, or import a file below.</p>
+    <label class="video-field">
+      <span>Title</span>
+      <input id="folio-typed-title" class="field" type="text" placeholder="Untitled" maxlength="120" required autocomplete="off">
+    </label>
+    <label class="video-field">
+      <span>Description <span class="muted">(optional)</span></span>
+      <input id="folio-typed-description" class="field" type="text" placeholder="Short summary" maxlength="500" autocomplete="off">
+    </label>
+    <label class="video-field">
+      <span>Import file <span class="muted">(optional)</span></span>
+      <input id="folio-typed-file" class="field" type="file">
+    </label>
+    <div class="dialog-foot">
+      <p id="folio-typed-status" class="muted" role="status"></p>
+      <div class="video-actions">
+        <button id="folio-typed-cancel" class="button" type="button">Cancel</button>
+        <button id="folio-typed-submit" class="button primary" type="submit">Create</button>
       </div>
     </div>
   </form>

@@ -132,13 +132,13 @@ describe("viewer shell", () => {
       try {
         await page.goto(`${main.app}${path}`);
         await page.waitForSelector("#folio-export:not([hidden])", { timeout: WAIT_MS });
-        return await page.$$eval("#folio-export a[data-format]", (els) =>
+        return await page.$$eval("#folio-export a[data-format]:not([hidden])", (els) =>
           els.map((e) => [e.textContent, e.getAttribute("href"), e.hasAttribute("download")]));
       } finally {
         await page.close();
       }
     };
-    const formats: [string, string][] = [["PDF", "pdf"], ["PNG image", "png"], ["Markdown", "md"], ["Single HTML file", "html"], ["Zip bundle", "zip"]];
+    const formats: [string, string][] = [["PDF", "pdf"], ["PNG image", "png"], ["Markdown", "md"], ["Word (.docx)", "docx"], ["Single HTML file", "html"], ["Zip bundle", "zip"]];
     const want = (n: number) => formats.map(([label, format]) => [label, `/api/artifacts/${id}/export?format=${format}&v=${n}`, true]);
     expect(await menu(`/a/${id}`)).toEqual(want(2));
     expect(await menu(`/a/${id}?v=1`)).toEqual(want(1));

@@ -9,6 +9,7 @@ import { ClientGoneError } from "../domain/clientgone";
 import type { Viewer } from "../domain/identity";
 import { exportBundle } from "./bundle";
 import { exportMarkdown } from "./markdown";
+import { exportCsv, exportDocx, exportJson, exportPptx, exportXlsx, UnsupportedFormatError } from "./office";
 import { exportPdf, exportPng, type Paper } from "./pdf";
 import { enterExportQueue } from "./queue";
 import { renderLink } from "./renderlink";
@@ -16,7 +17,8 @@ import { exportSingleFile } from "./singlefile";
 import { spoolExport } from "./spool";
 
 export { PAPERS, type Paper } from "./pdf";
-export const FORMATS = ["pdf", "png", "md", "html", "zip"] as const;
+export { UnsupportedFormatError } from "./office";
+export const FORMATS = ["pdf", "png", "md", "html", "zip", "docx", "pptx", "xlsx", "csv", "json"] as const;
 export type Format = (typeof FORMATS)[number];
 
 export type ExportResult = { file: BunFile; contentType: string; filename: string };
@@ -74,5 +76,31 @@ async function build(db: Database, cfg: Config, { id, version: n, viewer, format
       return { body: await exportSingleFile(db, cfg, id, n), contentType: "text/html; charset=utf-8", filename: name("html") };
     case "zip":
       return { body: await exportBundle(db, cfg, id, n), contentType: "application/zip", filename: name("zip") };
+    case "docx":
+      return {
+        body: await exportDocx(db, cfg, id, n, renderSrc, live, title),
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename: name("docx"),
+      };
+    case "pptx":
+      return {
+        body: await exportPptx(db, cfg, id, n, title),
+        contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        filename: name("pptx"),
+      };
+    case "xlsx":
+      return {
+        body: await exportXlsx(db, cfg, id, n, viewer, title),
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename: name("xlsx"),
+      };
+    case "csv": {
+      const out = exportCsv(db, cfg, id, n, viewer);
+      return out.kind === "csv"
+        ? { body: out.text, contentType: "text/csv; charset=utf-8", filename: name("csv") }
+        : { body: out.bytes, contentType: "application/zip", filename: name("zip") };
+    }
+    case "json":
+      return { body: exportJson(db, cfg, id, n, viewer, title), contentType: "application/json; charset=utf-8", filename: name("json") };
   }
 }

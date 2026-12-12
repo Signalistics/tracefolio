@@ -88,6 +88,12 @@ version.
   a visible active-sensor bar with a **Stop** button, enforce FPS/rate/duration caps, and immediately
   stop all media tracks, geolocation watches, and motion listeners on stop, reload, version change,
   tab close, access withdrawal, or live consent revocation.
+- **Structured artifact types and office exports stay within the same sandbox and rule boundaries.**
+  Built-in `docs`, `slides`, `spreadsheet`, and `dashboard` artifacts run inside the same opaque-origin
+  iframe with zero external CDN dependencies; server-rendered Markdown for `docs` is sanitized through
+  DOMPurify with scripts/forms/inline styles stripped, and client-side live editing renders strictly via
+  plain DOM nodes. Exporting `db`-backed artifacts to `xlsx`, `csv`, or `json` filters every document
+  through the current version's `db` read rules for the exporting viewer (including `{self}` subtrees).
 - **Comment text is never shown as HTML.** Comments, names and a model's answers are drawn as text,
   with a few Markdown marks (bold, italic, struck, code, code blocks, lists, quotes) built as plain
   elements. Text written as HTML, a link or a script shows as typed.

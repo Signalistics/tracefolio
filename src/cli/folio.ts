@@ -2,7 +2,7 @@
 // through FolioClient, and prints; the rules live on the server. It is compiled to a single binary,
 // so it imports no server code (only the pure path and media-type rules).
 // Exit codes: 0 ok, 1 failure, 2 usage error, 3 conflict (live files saved for a merge).
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { mediaType } from "../domain/mediatype";
@@ -26,7 +26,8 @@ const USAGE = `usage:
   folio pin <id>               folio unpin <id>
   folio asset <id> <file>...
   folio video <file> [--title t] [--description d]
-  folio export <id> --format pdf|png|md|html|zip [-o out] [--force]
+  folio create docs|slides|spreadsheet|dashboard [file] [--title t] [--description d]
+  folio export <id> --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json [-o out] [--force]
   folio share <id> (--user name | --group g | --everyone) --level view|comment|interact|admin|none
   folio import <bundle.zip>
   folio data <id> get|list|set|update|delete <path> [json] [--as-level view|interact|admin]
@@ -214,11 +215,65 @@ async function videoCommand(args: string[], io: Io, client: () => FolioClient): 
   return 0;
 }
 
+const CREATE_KINDS = ["docs", "slides", "spreadsheet", "dashboard"] as const;
+type CreateKind = (typeof CREATE_KINDS)[number];
+
+async function createTypedCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
+  const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" } });
+  if (positionals.length < 1 || positionals.length > 2) {
+    throw new UsageError("expected create docs|slides|spreadsheet|dashboard [file]");
+  }
+  const kind = positionals[0]!;
+  if (!(CREATE_KINDS as readonly string[]).includes(kind)) {
+    throw new UsageError(`type must be one of ${CREATE_KINDS.join(", ")}`);
+  }
+  const rawTitle = str(values, "title");
+  if (rawTitle !== undefined && rawTitle.trim() === "") {
+    throw new UsageError("--title must not be empty");
+  }
+  const fileArg = positionals[1];
+  let data: unknown;
+  let defaultTitle = `Untitled ${kind}`;
+  if (fileArg !== undefined) {
+    const filePath = requireFile(fileArg);
+    const size = statSync(filePath).size;
+    if (size > 5 * 1024 * 1024) throw new UsageError(`${filePath} is too large (max 5 MB)`);
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(filePath));
+    } catch {
+      throw new UsageError(`${filePath} must be UTF-8 text`);
+    }
+    const base = basename(filePath).replace(/\.[^.]+$/, "");
+    if (base) defaultTitle = base;
+    if (kind === "docs") {
+      data = { markdown: text };
+    } else if (kind === "spreadsheet" && /\.csv$/i.test(filePath)) {
+      data = { csv: text, name: base || "Sheet1" };
+    } else {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new UsageError(`${filePath} must be valid JSON`);
+      }
+    }
+  }
+  const title = rawTitle?.trim() ?? defaultTitle;
+  const created = await client().createTyped({
+    type: kind as CreateKind,
+    title,
+    description: str(values, "description"),
+    ...(data !== undefined ? { data } : {}),
+  });
+  io.out(created.url + "\n");
+  return 0;
+}
+
 async function exportCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
   const { values, positionals } = parse(args, { format: { type: "string" }, o: { type: "string", short: "o" }, force: { type: "boolean" } });
   const id = artifactId(exactly(positionals, 1, "one <id>")[0]!);
   const format = str(values, "format");
-  if (format === undefined) throw new UsageError("export needs --format pdf|png|md|html|zip");
+  if (format === undefined) throw new UsageError("export needs --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json");
   const [out, force] = [str(values, "o"), values.force === true];
   refuseExisting(out, force); // before the config is read, as a usage error is
   const exported = await exportToFile(client(), id, format, { out, force });
@@ -385,6 +440,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
       case "unpin": return await byId(args, io, "unpin", client);
       case "asset": return await asset(args, io, client);
       case "video": return await videoCommand(args, io, client);
+      case "create": return await createTypedCommand(args, io, client);
       case "export": return await exportCommand(args, io, client);
       case "share": return await share(args, io, client);
       case "import": return await importCommand(args, io, client);

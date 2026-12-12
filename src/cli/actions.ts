@@ -197,15 +197,25 @@ export async function exportToFile(
   const given = opts.out;
   refuseExisting(given, opts.force);
   const exported = await api.exportArtifact(id, format);
-  const zipped = format === "md" && given !== undefined && /\.md$/i.test(given) && exported.contentType.startsWith("application/zip");
-  const path = zipped ? given.replace(/\.md$/i, ".zip") : given ?? safeFilename(exported.contentDisposition) ?? `${id}.${format}`;
+  const zippedMd = format === "md" && given !== undefined && /\.md$/i.test(given) && exported.contentType.startsWith("application/zip");
+  const zippedCsv = format === "csv" && given !== undefined && /\.csv$/i.test(given) && exported.contentType.startsWith("application/zip");
+  const zipped = zippedMd || zippedCsv;
+  const path = zippedMd
+    ? given.replace(/\.md$/i, ".zip")
+    : zippedCsv
+      ? given.replace(/\.csv$/i, ".zip")
+      : given ?? safeFilename(exported.contentDisposition) ?? `${id}.${format}`;
   writeNew(path, exported.bytes, opts.force);
   return zipped ? { path, zippedInsteadOf: given } : { path };
 }
 
-// What was said when the export is a zip because the page has media, and a .md name was asked for.
+// What was said when the export is a zip (Markdown with media, or multi-sheet CSV), and a single-file name was asked for.
 export const zipNote = (exported: { path: string; zippedInsteadOf?: string }): string | undefined =>
-  exported.zippedInsteadOf === undefined ? undefined : `this page has media, so the export is a zip with index.md and its files: wrote ${exported.path}, not ${exported.zippedInsteadOf}`;
+  exported.zippedInsteadOf === undefined
+    ? undefined
+    : /\.csv$/i.test(exported.zippedInsteadOf)
+      ? `this artifact has multiple sheets/tables, so the CSV export is a zip: wrote ${exported.path}, not ${exported.zippedInsteadOf}`
+      : `this page has media, so the export is a zip with index.md and its files: wrote ${exported.path}, not ${exported.zippedInsteadOf}`;
 
 // ---- share ----
 

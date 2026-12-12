@@ -16,7 +16,7 @@ import { FolioApiError, FolioClient } from "./client";
 import { loadConfig, type Env } from "./state";
 
 // What the server says it is. Not read from package.json, which would put the whole file in the binary; tests/mcp.test.ts checks they agree.
-export const MCP_SERVER_VERSION = "0.14.0";
+export const MCP_SERVER_VERSION = "0.15.0";
 const MAX_TEXT_BYTES = 1024 * 1024;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -139,8 +139,8 @@ export function folioMcpServer(env: Env): McpServer {
     tool(name, ID_DESCRIPTIONS[name]!, { url }, async (a) => actOnArtifact(client(), name, artifactId(a.url)));
   }
 
-  tool("export", "Export an artifact to a file and return its path. A Markdown export of a page with media is a zip.", {
-    url, format: z.string().describe("pdf, png, md, html or zip"),
+  tool("export", "Export an artifact to a file and return its path. A Markdown export with media, or a multi-sheet CSV export, is a zip.", {
+    url, format: z.string().describe("pdf, png, md, html, zip, docx, pptx, xlsx, csv or json"),
     out: z.string().optional().describe("where to write it (default: the server's file name, in the current directory)"),
     force: z.boolean().optional().describe("overwrite out if it exists"),
   }, async (a) => {

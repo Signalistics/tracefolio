@@ -15,10 +15,12 @@ import { ConsentError } from "../domain/permissions";
 import { SampleError } from "../domain/sample";
 import { TtsError } from "../domain/tts";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
+import { TypedError } from "../domain/types/schemas";
 import { UpdateError } from "../domain/updates";
 import { UploadError, type UploadErrorCode } from "../domain/uploads";
 import { WebhookError, type WebhookErrorCode } from "../domain/webhooks/errors";
 import { BadBundleError } from "../export/bundle";
+import { UnsupportedFormatError } from "../export/office";
 import { ExportBusyError } from "../export/queue";
 import { NoBrowserError, RenderFailedError } from "../export/render";
 
@@ -102,7 +104,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof CdnError) return errorResponse(400, e.code, e.message, {}, { url: e.url });
   if (e instanceof AssetError) return errorResponse(e.code === "not_uploader" ? 403 : 400, e.code, e.message);
   if (e instanceof NotFoundError) return errorResponse(404, e.code, NOT_FOUND_MESSAGE);
-  if (e instanceof BadPathError || e instanceof ContentError || e instanceof NotUtf8Error || e instanceof BadCursorError || e instanceof GrantError || e instanceof CapabilityError || e instanceof BadBundleError) {
+  if (e instanceof BadPathError || e instanceof ContentError || e instanceof NotUtf8Error || e instanceof BadCursorError || e instanceof GrantError || e instanceof CapabilityError || e instanceof BadBundleError || e instanceof TypedError || e instanceof UnsupportedFormatError) {
     return errorResponse(400, e.code, e.message);
   }
   console.error("internal error:", e);

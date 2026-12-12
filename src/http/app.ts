@@ -38,6 +38,8 @@ import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
 import { baseType } from "../domain/mediatype";
 import { SampleError, prepareSample } from "../domain/sample";
 import type { VideoTranscoder } from "../domain/transcode";
+import { buildTypedArtifact } from "../domain/types";
+import { isTypedArtifactKind, TYPED_ARTIFACTS } from "../domain/types/schemas";
 import { renderVideoReviewPage, renderVideoUploadingPage } from "../domain/types/video";
 import { appendUploadChunk, cancelUpload, getUpload, startUpload } from "../domain/uploads";
 import { runTts, setDefaultTtsChoice, setTtsChoice, testTts, ttsSettingsView, type TtsChoiceInput } from "../domain/tts";
@@ -1382,6 +1384,31 @@ export function appHandler(
     return json({ artifact: { id: created.id, version: created.version, url: artifactUrl(created.id) }, upload }, 201);
   };
 
+  // Creates a built-in structured artifact (docs, slides, spreadsheet, dashboard) with its viewer + data file.
+  const createTypedArtifactRoute = async (req: Request, viewer: Viewer): Promise<Response> => {
+    const usage = `send {"type": "${TYPED_ARTIFACTS.join('" | "')}", "title": "...", "description"?: "...", "data"?: ...}`;
+    const raw = await readJson(req, MAX_JSON_BYTES);
+    const { type, title, description, data } = fieldsOf(raw, ["type", "title", "description", "data"], usage);
+    if (!isTypedArtifactKind(type) || typeof title !== "string" || title.trim() === "" || !optionalString(description)) {
+      throw badRequest(usage);
+    }
+    const cleanTitle = [...title.trim()].slice(0, 120).join("");
+    const built = buildTypedArtifact(type, cleanTitle, data);
+    const created = await createArtifact(db, cfg, {
+      owner: actingUser(viewer),
+      author: actor(viewer),
+      type: built.type,
+      title: cleanTitle,
+      description,
+      page: built.page,
+      files: built.files,
+      capabilities: built.capabilities,
+      label: `Created ${built.type}`,
+    });
+    thumbnails.wake();
+    return json({ id: created.id, version: created.version, type: built.type, url: artifactUrl(created.id) }, 201);
+  };
+
   const startUploadRoute = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
     assetScopeOf(id, viewer);
     const usage = 'send {"filename": "...", "contentType": "...", "size": <bytes>}';
@@ -1545,6 +1572,7 @@ export function appHandler(
     if (path === "/api/default-scope") return byMethod(req, { GET: () => json({ scope: defaultScope(db, viewer) }) });
     if (path === "/api/artifacts/import") return byMethod(req, { POST: () => importZip(req, viewer) });
     if (path === "/api/artifacts/video") return byMethod(req, { POST: () => createVideoArtifactRoute(req, viewer) });
+    if (path === "/api/artifacts/typed") return byMethod(req, { POST: () => createTypedArtifactRoute(req, viewer) });
     const m = /^\/api\/artifacts\/([^/]+)(?:\/(.*))?$/.exec(path);
     if (!m) throw notFound();
     const id = m[1]!;
