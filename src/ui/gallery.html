@@ -21,6 +21,7 @@
       <h1 class="wordmark">TraceFolio</h1>
     </a>
     <div class="topbar-right">
+      <button id="folio-upload-video" class="button small" type="button">Upload video</button>
       <details id="folio-settings-menu" class="menu settings-menu">
         <summary id="folio-settings-toggle" class="button plain icon-only" title="Settings" aria-label="Settings">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -66,5 +67,34 @@
   <div id="folio-cards" class="cards"></div>
   <div class="more"><button id="folio-more" class="button" hidden>Load more</button></div>
 </main>
+<dialog id="folio-video-dialog" class="dialog" aria-labelledby="folio-video-heading">
+  <form id="folio-video-form" class="video-form">
+    <h2 id="folio-video-heading">Upload video for review</h2>
+    <p class="muted">Resumable chunked upload up to 4&nbsp;GB. Non-H.264 recordings convert automatically in the background while keeping your original file intact.</p>
+    <label class="video-field">
+      <span>Video file</span>
+      <input id="folio-video-file" class="field" type="file" accept="video/*,.mp4,.webm,.mov,.mkv,.avi,.m4v,.ogv,.3gp" required>
+    </label>
+    <label class="video-field">
+      <span>Title <span class="muted">(optional)</span></span>
+      <input id="folio-video-title" class="field" type="text" placeholder="Derived from filename" maxlength="120" autocomplete="off">
+    </label>
+    <label class="video-field">
+      <span>Description <span class="muted">(optional)</span></span>
+      <input id="folio-video-description" class="field" type="text" placeholder="What should reviewers look for?" maxlength="500" autocomplete="off">
+    </label>
+    <div id="folio-video-progress-wrap" class="video-progress" hidden>
+      <progress id="folio-video-progress" max="100" value="0"></progress>
+      <span id="folio-video-progress-text" class="muted">0%</span>
+    </div>
+    <div class="dialog-foot">
+      <p id="folio-video-status" class="muted" role="status"></p>
+      <div class="video-actions">
+        <button id="folio-video-cancel" class="button" type="button">Cancel</button>
+        <button id="folio-video-submit" class="button primary" type="submit">Upload</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

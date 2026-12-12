@@ -110,7 +110,7 @@ export function contentHandler(db: Database, cfg: Config, opts: { anonymous?: bo
           res = await pageFile(db, cfg, req, path.slice(PAGE_PREFIX.length), route, anonymous);
         } else if (path.startsWith("/_blob/")) {
           route = { cache: IMMUTABLE, cors: true };
-          res = asset(db, cfg, req, path.slice("/_blob/".length));
+          res = asset(db, cfg, req, path.slice("/_blob/".length), route);
         } else if (path.startsWith("/_cdn/")) {
           route = { cache: IMMUTABLE, cors: true };
           res = cdnFile(db, cfg, req, path.slice("/_cdn/".length));
@@ -285,16 +285,50 @@ function withScriptsInBytes(bytes: Uint8Array<ArrayBuffer>, scripts: string): Ui
   return out;
 }
 
-// rest is "<asset id>" (the stored file, possibly remuxed for streaming) or "<asset id>/poster".
-function asset(db: Database, cfg: Config, req: Request, rest: string): Response {
+// rest is "<asset id>" (the stored file, possibly remuxed or converted for streaming),
+// "<asset id>/poster", or "<asset id>/original" (the untouched uploaded master).
+function asset(db: Database, cfg: Config, req: Request, rest: string, route: Route): Response {
   const m = ASSET_PATH.exec(rest);
   if (!m) return notFound();
   const found = findAsset(db, m[1]!);
   if (!found) return notFound();
   const owner = getArtifact(db, found.artifactId);
   if (!owner || owner.deletedAt !== null) return notFound();
-  if (m[2] === undefined) return blob(cfg, req, found.sha, found.contentType);
-  return found.posterSha === null ? notFound() : blob(cfg, req, found.posterSha, POSTER_TYPE);
+  if (m[2] === "info") {
+    route.cache = "no-store";
+    return Response.json({
+      playable: found.playable,
+      transcodeStatus: found.transcodeStatus,
+      transcodeError: found.transcodeError,
+      durationSec: found.durationSec,
+      vcodec: found.vcodec,
+      acodec: found.acodec,
+      width: found.width,
+      height: found.height,
+      fps: found.fps,
+      size: found.size,
+      filename: found.filename,
+      hasPoster: found.posterSha !== null,
+      hasOriginal: found.originalSha !== null,
+    });
+  }
+  if (m[2] === "poster") {
+    return found.posterSha === null ? notFound() : blob(cfg, req, found.posterSha, POSTER_TYPE);
+  }
+  if (m[2] === "original") {
+    const sha = found.originalSha ?? found.sha;
+    const res = blob(cfg, req, sha, found.originalSha ? "application/octet-stream" : found.contentType);
+    if (res.status >= 400) return res;
+    const asciiFallback = found.filename.replace(/[^\x20-\x7e]|["\\]/g, "_") || "download";
+    const utf8Encoded = encodeURIComponent(found.filename).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    res.headers.set("Content-Disposition", `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`);
+    return res;
+  }
+  // While background conversion is running, sha will switch to the playable MP4 once ready: do not cache immutable.
+  if (found.transcodeStatus === "pending" || found.transcodeStatus === "converting") {
+    route.cache = "no-store";
+  }
+  return blob(cfg, req, found.sha, found.contentType);
 }
 
 function cdnFile(db: Database, cfg: Config, req: Request, sha: string): Response {

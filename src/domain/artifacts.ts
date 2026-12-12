@@ -661,6 +661,7 @@ export function purgeTrash(db: Database, cfg: Config, now: Date): { artifacts: n
   collect("SELECT thumb_sha AS sha FROM versions");
   collect("SELECT sha FROM assets");
   collect("SELECT poster_sha AS sha FROM assets");
+  collect("SELECT original_sha AS sha FROM assets");
   collect("SELECT sha FROM cdn_cache");
 
   const graceCutoff = now.getTime() - ORPHAN_GRACE_MS;

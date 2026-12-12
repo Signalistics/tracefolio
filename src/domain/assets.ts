@@ -6,14 +6,33 @@ import { JSDOM, type DOMWindow } from "jsdom";
 import type { Config } from "../config";
 import { blobPath, putBlob } from "../store/blobs";
 import { ACTION_LEVELS, actingUser, atLeast, levelFor, type Level } from "./access";
-import { getVersion, holdBlob, releaseBlobs, type Capabilities } from "./artifacts";
+import { getVersion, holdBlob, NotFoundError, releaseBlobs, type Capabilities } from "./artifacts";
 import { configOf, declares } from "./capabilities";
 import type { Viewer } from "./identity";
 import { newAssetId } from "./ids";
 import { baseType, isContentType, isTextType } from "./mediatype";
-import { prepareVideo, probeVideo, type VideoFacts } from "./video";
+import { extractPoster, ffmpegPath, prepareVideo, probeVideo, type VideoFacts } from "./video";
 
-export type AssetRef = { sha: string; contentType: string; artifactId: string; posterSha: string | null };
+export type TranscodeStatus = "pending" | "converting" | "ready" | "failed";
+
+export type AssetRef = {
+  sha: string;
+  contentType: string;
+  artifactId: string;
+  size: number;
+  playable: boolean | null;
+  durationSec: number | null;
+  vcodec: string | null;
+  acodec: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  posterSha: string | null;
+  originalSha: string | null;
+  transcodeStatus: TranscodeStatus | null;
+  transcodeError: string | null;
+  filename: string;
+};
 
 export type AssetRow = {
   id: string;
@@ -30,7 +49,11 @@ export type AssetRow = {
   acodec: string | null;
   width: number | null;
   height: number | null;
+  fps: number | null;
   posterSha: string | null;
+  originalSha: string | null;
+  transcodeStatus: TranscodeStatus | null;
+  transcodeError: string | null;
 };
 
 function quotaError(usage: AssetUsage): AssetError {
@@ -47,31 +70,31 @@ export class AssetError extends Error {
   }
 }
 
-// What follows /_blob/ in an asset's address: its id, then /poster for a video's poster.
-export const ASSET_PATH = /^([0-9a-f]{32})(\/poster)?$/;
+// What follows /_blob/ in an asset's address: its id, then /poster, /original, or /info for a video.
+export const ASSET_PATH = /^([0-9a-f]{32})(?:\/(poster|original|info))?$/;
 export const POSTER_TYPE = "image/webp";
 
 const SVG_BYTES = 2 * 2 ** 20;
 const MAX_FILENAME = 255;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
-function checkContentType(contentType: string): string {
+export function checkAssetContentType(contentType: string): string {
   const trimmed = contentType.trim();
   if (!isContentType(trimmed)) throw new AssetError("bad_content_type", "Content-Type must be a media type such as image/png");
   return trimmed;
 }
 
-function checkFilename(filename: string): string {
-  if (filename === "") throw new AssetError("bad_request", "X-Filename is required");
-  if (filename.length > MAX_FILENAME) throw new AssetError("bad_request", `X-Filename is at most ${MAX_FILENAME} characters`);
-  if (CONTROL.test(filename)) throw new AssetError("bad_request", "X-Filename must not contain control characters");
+export function checkAssetFilename(filename: string): string {
+  if (filename === "") throw new AssetError("bad_request", "filename is required");
+  if (filename.length > MAX_FILENAME) throw new AssetError("bad_request", `filename is at most ${MAX_FILENAME} characters`);
+  if (CONTROL.test(filename)) throw new AssetError("bad_request", "filename must not contain control characters");
   if (/[/\\]/.test(filename) || filename === "." || filename === "..") {
-    throw new AssetError("bad_request", "X-Filename must be a file name, not a path");
+    throw new AssetError("bad_request", "filename must be a file name, not a path");
   }
   return filename;
 }
 
-// A file name a page's own File carries (whatever the viewer's disk allows) made into one `checkFilename`
+// A file name a page's own File carries (whatever the viewer's disk allows) made into one `checkAssetFilename`
 // accepts: the part after the last `/` or `\`, control characters replaced by `_`, cut to the limit on a
 // character boundary (a surrogate pair is never split), and "upload" when nothing is left.
 export function filenameFromPage(raw: string): string {
@@ -85,7 +108,7 @@ export function filenameFromPage(raw: string): string {
 }
 
 // The size limit that applies to a media type, and what to call it when it is exceeded.
-function sizeClass(cfg: Config, type: string): { max: number; label: string } {
+export function assetSizeClass(cfg: Config, type: string): { max: number; label: string } {
   const base = baseType(type);
   if (base.startsWith("video/")) return { max: cfg.limits.videoBytes, label: "video" };
   if (base === "image/svg+xml") return { max: SVG_BYTES, label: "SVG" };
@@ -224,7 +247,9 @@ export const onlyUploader = (scope: AssetScope, viewer: Viewer): string | undefi
 type DbRow = {
   id: string; artifact_id: string; sha: string; content_type: string; size: number; uploader: string;
   filename: string; created_at: string; playable: number | null; duration_sec: number | null;
-  vcodec: string | null; acodec: string | null; width: number | null; height: number | null; poster_sha: string | null;
+  vcodec: string | null; acodec: string | null; width: number | null; height: number | null;
+  fps: number | null; poster_sha: string | null; original_sha: string | null;
+  transcode_status: TranscodeStatus | null; transcode_error: string | null;
 };
 
 function toRow(r: DbRow): AssetRow {
@@ -233,20 +258,46 @@ function toRow(r: DbRow): AssetRow {
     uploader: r.uploader, filename: r.filename, createdAt: r.created_at,
     playable: r.playable === null ? null : r.playable === 1,
     durationSec: r.duration_sec, vcodec: r.vcodec, acodec: r.acodec, width: r.width, height: r.height,
-    posterSha: r.poster_sha,
+    fps: r.fps ?? null, posterSha: r.poster_sha, originalSha: r.original_sha ?? null,
+    transcodeStatus: r.transcode_status ?? null, transcodeError: r.transcode_error ?? null,
   };
 }
 
-export function findAsset(db: Database, id: string): AssetRef | null {
-  const row = db.query("SELECT sha, content_type, artifact_id, poster_sha FROM assets WHERE id = ?").get(id) as
-    | { sha: string; content_type: string; artifact_id: string; poster_sha: string | null }
-    | null;
-  return row ? { sha: row.sha, contentType: row.content_type, artifactId: row.artifact_id, posterSha: row.poster_sha } : null;
+export function getAsset(db: Database, artifactId: string, assetId: string): AssetRow | null {
+  const row = db.query("SELECT * FROM assets WHERE id = ? AND artifact_id = ?").get(assetId, artifactId) as DbRow | null;
+  return row ? toRow(row) : null;
 }
 
-// The public address of an asset (its poster, for a video that has one) on the content origin.
-export function assetUrl(cfg: Pick<Config, "publicContentOrigin">, id: string, poster = false): string {
-  return `${cfg.publicContentOrigin}/_blob/${id}${poster ? "/poster" : ""}`;
+export function findAsset(db: Database, id: string): AssetRef | null {
+  const row = db
+    .query(
+      `SELECT sha, content_type, artifact_id, size, playable, duration_sec, vcodec, acodec, width, height, fps,
+              poster_sha, original_sha, transcode_status, transcode_error, filename
+       FROM assets WHERE id = ?`,
+    )
+    .get(id) as
+    | {
+        sha: string; content_type: string; artifact_id: string; size: number; playable: number | null;
+        duration_sec: number | null; vcodec: string | null; acodec: string | null; width: number | null;
+        height: number | null; fps: number | null; poster_sha: string | null; original_sha: string | null;
+        transcode_status: TranscodeStatus | null; transcode_error: string | null; filename: string;
+      }
+    | null;
+  return row
+    ? {
+        sha: row.sha, contentType: row.content_type, artifactId: row.artifact_id, size: row.size,
+        playable: row.playable === null ? null : row.playable === 1,
+        durationSec: row.duration_sec, vcodec: row.vcodec, acodec: row.acodec, width: row.width, height: row.height,
+        fps: row.fps ?? null, posterSha: row.poster_sha, originalSha: row.original_sha,
+        transcodeStatus: row.transcode_status, transcodeError: row.transcode_error ?? null, filename: row.filename,
+      }
+    : null;
+}
+
+// The public address of an asset (its poster or original master, for a video) on the content origin.
+export function assetUrl(cfg: Pick<Config, "publicContentOrigin">, id: string, variant: boolean | "poster" | "original" = false): string {
+  const suffix = variant === true || variant === "poster" ? "/poster" : variant === "original" ? "/original" : "";
+  return `${cfg.publicContentOrigin}/_blob/${id}${suffix}`;
 }
 
 // The asset id an address names (a content-origin URL or a /_blob/ path, not a poster's), or null.
@@ -304,36 +355,43 @@ export function assetUsage(db: Database, cfg: Pick<Config, "limits">, artifactId
   return { files, bytes, maxFiles: cfg.limits.assetFiles, maxBytes: cfg.limits.assetBytes };
 }
 
+// Bytes and files currently reserved by non-expired resumable chunked uploads on this artifact.
+export function reservedUploadUsage(db: Database, artifactId: string, nowIso: string = new Date().toISOString()): { files: number; bytes: number } {
+  return db
+    .query("SELECT COUNT(*) AS files, COALESCE(SUM(total_bytes), 0) AS bytes FROM asset_uploads WHERE artifact_id = ? AND expires_at > ?")
+    .get(artifactId, nowIso) as { files: number; bytes: number };
+}
+
 // ---- upload ----
 
-export async function uploadAsset(
+export type UploadHooks = {
+  onTranscodeNeeded?: (assetId: string) => void;
+  // When finalizing a resumable upload, atomically verify and delete this upload row in the same transaction.
+  consumeUploadId?: string;
+};
+
+// Shared finalization for both direct POST /assets uploads and completed resumable chunked uploads.
+export async function finalizeStoredAsset(
   db: Database,
   cfg: Config,
   artifactId: string,
   uploader: string,
-  input: AssetIn,
+  stored: { sha: string; size: number },
+  meta: { contentType: string; filename: string },
+  hooks: UploadHooks = {},
 ): Promise<AssetRow> {
-  const contentType = checkContentType(input.contentType);
-  const filename = checkFilename(input.filename);
-  const { max, label } = sizeClass(cfg, contentType);
-  // Refused before a byte is read when the artifact is already full, and cut off if the body would fill it.
+  const contentType = checkAssetContentType(meta.contentType);
+  const filename = checkAssetFilename(meta.filename);
   const usage = assetUsage(db, cfg, artifactId);
-  const room = usage.maxBytes - usage.bytes;
-  if (usage.files >= usage.maxFiles || room <= 0) throw quotaError(usage);
-  const body = limited(
-    limited(input.stream, room, () => quotaError(usage)),
-    max, () => new AssetError("asset_too_large", `a ${label} asset is at most ${max} bytes`),
-  );
   const isVideo = baseType(contentType).startsWith("video/");
-
-  const stored = await putBlob(cfg.dataDir, baseType(contentType) === "image/svg+xml" ? await readSvg(body) : body);
-  if (stored.size === 0) throw new AssetError("bad_request", "the upload body is empty");
   const held = [stored.sha];
   holdBlob(stored.sha);
   try {
     let sha = stored.sha;
     let facts: VideoFacts | null = null;
     let posterSha: string | null = null;
+    let originalSha: string | null = null;
+    let transcodeStatus: TranscodeStatus | null = null;
     if (isVideo) {
       facts = await probeVideo(blobPath(cfg.dataDir, sha));
       if (facts.playable) {
@@ -341,6 +399,11 @@ export async function uploadAsset(
         sha = prepared.sha;
         posterSha = prepared.posterSha ?? null;
         for (const s of [sha, posterSha]) if (s !== null && !held.includes(s)) { held.push(s); holdBlob(s); }
+      } else if (facts.hasVideoStream && ffmpegPath() !== null) {
+        originalSha = stored.sha;
+        transcodeStatus = "pending";
+        posterSha = await extractPoster(cfg, sha, facts.durationSec);
+        if (posterSha !== null && !held.includes(posterSha)) { held.push(posterSha); holdBlob(posterSha); }
       }
     }
     const row: AssetRow = {
@@ -349,24 +412,67 @@ export async function uploadAsset(
       uploader, filename, createdAt: new Date().toISOString(),
       playable: facts ? facts.playable : null,
       durationSec: facts?.durationSec ?? null, vcodec: facts?.vcodec ?? null, acodec: facts?.acodec ?? null,
-      width: facts?.width ?? null, height: facts?.height ?? null, posterSha,
+      width: facts?.width ?? null, height: facts?.height ?? null, fps: facts?.fps ?? null,
+      posterSha, originalSha, transcodeStatus, transcodeError: null,
     };
-    // The room is checked by the insert itself, so two uploads that both found room cannot both take it.
-    const inserted = db.query(
-      `INSERT INTO assets (id, artifact_id, sha, content_type, size, uploader, filename, created_at,
-         playable, duration_sec, vcodec, acodec, width, height, poster_sha)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE (SELECT COUNT(*) FROM assets WHERE artifact_id = ?) < ?
-         AND (SELECT COALESCE(SUM(size), 0) FROM assets WHERE artifact_id = ?) + ? <= ?`,
-    ).run(
-      row.id, row.artifactId, row.sha, row.contentType, row.size, row.uploader, row.filename, row.createdAt,
-      row.playable === null ? null : row.playable ? 1 : 0,
-      row.durationSec, row.vcodec, row.acodec, row.width, row.height, row.posterSha,
-      artifactId, usage.maxFiles, artifactId, row.size, usage.maxBytes,
-    );
-    if (inserted.changes === 0) throw quotaError(usage);
+    // Atomic check & commit: ensure artifact isn't trashed, consume any resumable upload row, and enforce quota.
+    const outcome = db.transaction(() => {
+      if (hooks.consumeUploadId !== undefined) {
+        const consumed = db.query("DELETE FROM asset_uploads WHERE id = ? AND artifact_id = ?")
+          .run(hooks.consumeUploadId, artifactId);
+        if (consumed.changes === 0) return "cancelled" as const;
+      }
+      const alive = db.query("SELECT 1 FROM artifacts WHERE id = ? AND deleted_at IS NULL").get(artifactId);
+      if (!alive) return "trashed" as const;
+      const nowIso = new Date().toISOString();
+      const reserved = reservedUploadUsage(db, artifactId, nowIso);
+      const current = assetUsage(db, cfg, artifactId);
+      if (current.files + reserved.files >= current.maxFiles || current.bytes + reserved.bytes + row.size > current.maxBytes) {
+        return "quota" as const;
+      }
+      db.query(
+        `INSERT INTO assets (id, artifact_id, sha, content_type, size, uploader, filename, created_at,
+           playable, duration_sec, vcodec, acodec, width, height, fps, poster_sha, original_sha, transcode_status, transcode_error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        row.id, row.artifactId, row.sha, row.contentType, row.size, row.uploader, row.filename, row.createdAt,
+        row.playable === null ? null : row.playable ? 1 : 0,
+        row.durationSec, row.vcodec, row.acodec, row.width, row.height, row.fps, row.posterSha,
+        row.originalSha, row.transcodeStatus, row.transcodeError,
+      );
+      return "ok" as const;
+    }).immediate();
+    if (outcome === "cancelled" || outcome === "trashed") throw new NotFoundError(artifactId);
+    if (outcome === "quota") throw quotaError(usage);
+    if (row.transcodeStatus === "pending") hooks.onTranscodeNeeded?.(row.id);
     return row;
   } finally {
     releaseBlobs(held);
   }
+}
+
+export async function uploadAsset(
+  db: Database,
+  cfg: Config,
+  artifactId: string,
+  uploader: string,
+  input: AssetIn,
+  hooks: UploadHooks = {},
+): Promise<AssetRow> {
+  const contentType = checkAssetContentType(input.contentType);
+  const filename = checkAssetFilename(input.filename);
+  const { max, label } = assetSizeClass(cfg, contentType);
+  // Refused before a byte is read when the artifact is already full, and cut off if the body would fill it.
+  const usage = assetUsage(db, cfg, artifactId);
+  const reserved = reservedUploadUsage(db, artifactId);
+  const room = usage.maxBytes - usage.bytes - reserved.bytes;
+  if (usage.files + reserved.files >= usage.maxFiles || room <= 0) throw quotaError(usage);
+  const body = limited(
+    limited(input.stream, room, () => quotaError(usage)),
+    max, () => new AssetError("asset_too_large", `a ${label} asset is at most ${max} bytes`),
+  );
+
+  const stored = await putBlob(cfg.dataDir, baseType(contentType) === "image/svg+xml" ? await readSvg(body) : body);
+  if (stored.size === 0) throw new AssetError("bad_request", "the upload body is empty");
+  return finalizeStoredAsset(db, cfg, artifactId, uploader, stored, { contentType, filename }, hooks);
 }

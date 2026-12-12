@@ -25,6 +25,7 @@ const USAGE = `usage:
   folio delete <id>            folio restore <id>
   folio pin <id>               folio unpin <id>
   folio asset <id> <file>...
+  folio video <file> [--title t] [--description d]
   folio export <id> --format pdf|png|md|html|zip [-o out] [--force]
   folio share <id> (--user name | --group g | --everyone) --level view|comment|interact|admin|none
   folio import <bundle.zip>
@@ -42,6 +43,7 @@ exit: 0 ok, 1 failure, 2 usage, 3 conflict`;
 const EXIT_FAILURE = 1;
 const EXIT_USAGE = 2;
 const EXIT_CONFLICT = 3;
+const RESUMABLE_THRESHOLD_BYTES = 8 * 1024 * 1024; // files above 8 MiB use resumable chunked upload automatically
 
 // `stdin` reads all of standard input; a caller that has none leaves it out.
 export type Io = { out: (text: string) => void; err: (text: string) => void; bytes: (data: Uint8Array) => void; stdin?: () => Promise<string> };
@@ -166,11 +168,49 @@ async function asset(args: string[], io: Io, client: () => FolioClient): Promise
   const api = client();
   for (const path of paths) {
     const name = basename(path);
-    // Bun.file is read from disk as it is sent, never loaded whole.
-    const uploaded = await api.uploadAsset(id, { data: Bun.file(path), filename: name, contentType: mediaType(name, undefined) });
+    const size = statSync(path).size;
+    const contentType = mediaType(name, undefined);
+    // Bun.file is read from disk as it is sent, never loaded whole; large files use resumable chunks.
+    const uploaded = size > RESUMABLE_THRESHOLD_BYTES
+      ? (await api.uploadFileResumable(id, { data: Bun.file(path), filename: name, contentType, size })).asset
+      : await api.uploadAsset(id, { data: Bun.file(path), filename: name, contentType });
     io.out(uploaded.url + "\n");
     if (uploaded.posterUrl !== null) io.out(uploaded.posterUrl + "\n");
   }
+  return 0;
+}
+
+async function videoCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
+  const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" } });
+  const filePath = requireFile(exactly(positionals, 1, "one <video-file>")[0]!);
+  const size = statSync(filePath).size;
+  if (size <= 0) throw new UsageError(`video file is empty: ${filePath}`);
+  const filename = basename(filePath);
+  const contentType = mediaType(filename, undefined);
+  const api = client();
+  const created = await api.createVideoArtifact({
+    filename,
+    contentType,
+    size,
+    title: str(values, "title"),
+    description: str(values, "description"),
+  });
+  let uploaded;
+  try {
+    ({ asset: uploaded } = await api.uploadFileResumable(
+      created.artifact.id,
+      { data: Bun.file(filePath), filename, contentType, size },
+      created.upload,
+    ));
+  } catch (err) {
+    await api.cancelUpload(created.artifact.id, created.upload.id).catch(() => {});
+    await api.trash(created.artifact.id).catch(() => {});
+    throw err;
+  }
+  if (uploaded.transcodeStatus === "pending" || uploaded.transcodeStatus === "converting") {
+    io.err("folio: converting video to H.264/AAC in the background (original kept intact)\n");
+  }
+  io.out(created.artifact.url + "\n");
   return 0;
 }
 
@@ -344,6 +384,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
       case "pin": return await byId(args, io, "pin", client);
       case "unpin": return await byId(args, io, "unpin", client);
       case "asset": return await asset(args, io, client);
+      case "video": return await videoCommand(args, io, client);
       case "export": return await exportCommand(args, io, client);
       case "share": return await share(args, io, client);
       case "import": return await importCommand(args, io, client);

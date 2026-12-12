@@ -5,14 +5,14 @@ import { INDEX_FILE } from "../paths";
 import { CommentError } from "./errors";
 
 export type Quote = { exact: string; prefix: string; suffix: string };
-export type Anchor = { file: string; path?: string; x?: number; y?: number; quote?: Quote; label: string };
+export type Anchor = { file: string; path?: string; x?: number; y?: number; timeSec?: number; quote?: Quote; label: string };
 
 // Bytes as UTF-8 for what is stored as given; characters (code points) for a quote, which is cut from
 // the page's text, so a slice of it by string length always fits. `labelChars` is not a limit on what
 // is sent: it is how much of a quote names its spot when no label was sent (see labelFor).
-export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128, labelChars: 60 };
+export const ANCHOR_LIMITS = { fileBytes: 512, pathBytes: 1024, exactChars: 256, contextChars: 64, labelBytes: 128, labelChars: 60, maxTimeSec: 864_000 };
 
-const ANCHOR_KEYS = new Set(["file", "path", "x", "y", "quote", "label"]);
+const ANCHOR_KEYS = new Set(["file", "path", "x", "y", "timeSec", "quote", "label"]);
 const QUOTE_KEYS = new Set(["exact", "prefix", "suffix"]);
 
 const encoder = new TextEncoder();
@@ -62,6 +62,28 @@ function fraction(value: unknown, field: string): number | undefined {
   return value;
 }
 
+function timeSeconds(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > ANCHOR_LIMITS.maxTimeSec) {
+    invalid(`an anchor's timeSec must be a number from 0 to ${ANCHOR_LIMITS.maxTimeSec}`);
+  }
+  return Math.round(value * 1000) / 1000;
+}
+
+// Formats a non-negative time in seconds as MM:SS.cc (or HH:MM:SS.cc for >= 1 hour).
+export function formatTimecode(sec: number): string {
+  const safe = Number.isFinite(sec) && sec >= 0 ? sec : 0;
+  const totalCs = Math.round(safe * 100);
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const s = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const m = totalMin % 60;
+  const h = Math.floor(totalMin / 60);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}.${pad(cs)}` : `${pad(m)}:${pad(s)}.${pad(cs)}`;
+}
+
 function checkedQuote(raw: unknown): Quote | undefined {
   if (raw === undefined) return undefined;
   const q = plainObject(raw, "an anchor's quote");
@@ -103,16 +125,18 @@ export function checkedAnchor(raw: unknown): Anchor {
   const path = text(a.path, "path", L.pathBytes, bytes, "bytes", true);
   const x = fraction(a.x, "x");
   const y = fraction(a.y, "y");
+  const timeSec = timeSeconds(a.timeSec);
   const quote = checkedQuote(a.quote);
   const sent = text(a.label, "label", L.labelBytes, bytes, "bytes", false);
   if (sent !== undefined && holdsControl(sent, false)) invalid("an anchor's label is one line, and may not hold control characters, tabs or newlines");
-  const label = sent ?? (quote === undefined ? "" : labelFor(quote.exact));
-  if (path === undefined && quote === undefined) invalid("an anchor needs a path or a quote");
+  const label = sent ?? (quote !== undefined ? labelFor(quote.exact) : timeSec !== undefined ? formatTimecode(timeSec) : "");
+  if (path === undefined && quote === undefined && timeSec === undefined) invalid("an anchor needs a path, a quote, or a timeSec");
   return {
     file,
     ...(path !== undefined ? { path } : {}),
     ...(x !== undefined ? { x } : {}),
     ...(y !== undefined ? { y } : {}),
+    ...(timeSec !== undefined ? { timeSec } : {}),
     ...(quote !== undefined ? { quote } : {}),
     label,
   };

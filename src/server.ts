@@ -11,7 +11,9 @@ import { failUnfinished, stopAnswers } from "./domain/comments/answers";
 import { createRoomHub } from "./domain/room/hub";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
+import { startTranscoder, type VideoTranscoder } from "./domain/transcode";
 import { checkIfDue, clearInstalledVersion, currentVersion } from "./domain/updates";
+import { purgeUploads } from "./domain/uploads";
 import { startWebhooks, type WebhookWorker } from "./domain/webhooks/worker";
 import { appHandler } from "./http/app";
 import { roomWebSocket } from "./http/room";
@@ -40,6 +42,7 @@ export type RunningServer = {
   setupLink: string | null;
   thumbnails: ThumbnailMaker;
   webhooks: WebhookWorker;
+  transcoder: VideoTranscoder;
   stop: () => Promise<void>;
 };
 
@@ -128,6 +131,7 @@ export function startServer(cfg: Config): RunningServer {
       ["trash", () => purgeTrash(db, cfg, new Date())],
       ["sessions", () => purgeSessions(db, new Date())],
       ["sign-ins", () => purgeSignins(db, new Date())],
+      ["uploads", () => purgeUploads(db, cfg, new Date())],
     ] as const;
     for (const [what, run] of purges) {
       try {
@@ -143,6 +147,7 @@ export function startServer(cfg: Config): RunningServer {
 
   const thumbnails = startThumbnails(db, cfg);
   const webhooks = startWebhooks(db, cfg);
+  const transcoder = startTranscoder(db, cfg);
   const rooms = createRoomHub(db, cfg);
 
   const app = Bun.serve({
@@ -150,7 +155,7 @@ export function startServer(cfg: Config): RunningServer {
     port: cfg.appPort,
     idleTimeout: MAX_IDLE_SECONDS,
     maxRequestBodySize: cfg.limits.videoBytes + BODY_SLACK_BYTES,
-    fetch: appHandler(db, cfg, (to) => restart(to), thumbnails),
+    fetch: appHandler(db, cfg, (to) => restart(to), thumbnails, transcoder),
     websocket: roomWebSocket(rooms),
   });
   const content = Bun.serve({
@@ -172,6 +177,7 @@ export function startServer(cfg: Config): RunningServer {
     setupLink,
     thumbnails,
     webhooks,
+    transcoder,
     // Stops taking requests at once, then ends the update check, ends every model answer still running
     // (each saved as failed, with what had arrived), and closes Chrome as the thumbnail maker stops, so a
     // render in progress ends at once (and records nothing); then the database. Safe to call twice.
@@ -182,7 +188,7 @@ export function startServer(cfg: Config): RunningServer {
         const checksStopped = stopUpdateChecks();
         void app.stop(true);
         void content.stop(true);
-        stopping = Promise.all([checksStopped, stopAnswers(db), thumbnails.stop(), webhooks.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
+        stopping = Promise.all([checksStopped, stopAnswers(db), thumbnails.stop(), webhooks.stop(), transcoder.stop(), closeRenderer()]).then(() => undefined).finally(() => db.close());
       }
       return stopping;
     },

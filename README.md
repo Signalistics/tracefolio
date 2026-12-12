@@ -1,7 +1,7 @@
 # TraceFolio
 
-TraceFolio hosts HTML pages, documents and small web apps on a server you run. You publish a page
-from the browser or the command line. TraceFolio keeps every version, lets you share the page with
+TraceFolio hosts HTML pages, documents, video reviews and small web apps on a server you run. You publish a page
+or upload a video from the browser or the command line. TraceFolio keeps every version, lets you share the page with
 other people on the same server, and exports it as PDF, PNG, Markdown, a single HTML file or a zip.
 
 Each page runs in a sandbox on a second address, so a page cannot act as the person viewing it.
@@ -27,7 +27,7 @@ abilities listed here. TraceFolio implements that interface independently.
 ## Quickstart
 
 You need [Bun](https://bun.sh) (tested with 1.3.14). Chrome or Chromium is needed for PDF, PNG and
-Markdown exports, and ffmpeg for video posters; without them the rest works.
+Markdown exports, and ffmpeg for video posters and background H.264/AAC conversion; without them the rest works.
 
 ```
 git clone https://github.com/Signalistics/tracefolio.git

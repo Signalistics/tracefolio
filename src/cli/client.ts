@@ -16,8 +16,18 @@ export type ArtifactSummary = {
 };
 export type Grant = { principal: string; level: string };
 export type AssetInfo = {
-  id: string; url: string; posterUrl: string | null; contentType: string; size: number; filename: string; playable: boolean;
+  id: string; url: string; posterUrl: string | null; originalUrl?: string | null;
+  contentType: string; size: number; filename: string; playable: boolean | null;
+  fps?: number | null; transcodeStatus?: string | null; transcodeError?: string | null;
 };
+export type UploadSessionInfo = {
+  id: string; artifactId: string; filename: string; contentType: string;
+  size: number; offset: number; chunkBytes: number; autoVideoPage: boolean;
+  createdAt: string; updatedAt: string; expiresAt: string;
+};
+export type ChunkUploadResult =
+  | { done: false; upload: UploadSessionInfo }
+  | { done: true; asset: AssetInfo; version?: number };
 export type Shown = {
   artifact: Omit<ArtifactSummary, "url">; versions: { n: number; author: string; label: string | null; createdAt: string }[];
   manifestVersion: number; manifest: Record<string, ManifestEntry>;
@@ -148,6 +158,80 @@ export class FolioClient {
       body: file.data,
       headers: { "Content-Type": file.contentType, "X-Filename": encodeURIComponent(file.filename) },
     });
+  }
+
+  createVideoArtifact(opts: {
+    filename: string; contentType: string; size: number; title?: string; description?: string;
+  }): Promise<{ artifact: Created; upload: UploadSessionInfo }> {
+    return this.json("POST", "/api/artifacts/video", {
+      body: JSON.stringify(opts),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async startUpload(id: string, opts: { filename: string; contentType: string; size: number }): Promise<UploadSessionInfo> {
+    const res = await this.json<{ upload: UploadSessionInfo }>("POST", `/api/artifacts/${id}/uploads`, {
+      body: JSON.stringify(opts),
+      headers: { "Content-Type": "application/json" },
+    });
+    return res.upload;
+  }
+
+  async uploadStatus(id: string, uploadId: string): Promise<{ offset: number; size: number }> {
+    const res = await this.request("HEAD", `/api/artifacts/${id}/uploads/${uploadId}`);
+    const offset = Number(res.headers.get("upload-offset") ?? "0");
+    const size = Number(res.headers.get("upload-length") ?? "0");
+    return { offset, size };
+  }
+
+  uploadChunk(id: string, uploadId: string, offset: number, chunk: Blob): Promise<ChunkUploadResult> {
+    return this.json("PUT", `/api/artifacts/${id}/uploads/${uploadId}?offset=${offset}`, {
+      body: chunk,
+      headers: { "Content-Type": "application/octet-stream" },
+    });
+  }
+
+  async cancelUpload(id: string, uploadId: string): Promise<void> {
+    await this.request("DELETE", `/api/artifacts/${id}/uploads/${uploadId}`);
+  }
+
+  // Uploads a Blob/BunFile in resumable chunks, querying HEAD offset on transient network/5xx errors.
+  async uploadFileResumable(
+    id: string,
+    file: { data: Blob; filename: string; contentType: string; size: number },
+    existing?: UploadSessionInfo,
+  ): Promise<{ asset: AssetInfo; version?: number }> {
+    const session = existing ?? await this.startUpload(id, {
+      filename: file.filename, contentType: file.contentType, size: file.size,
+    });
+    const chunkBytes = session.chunkBytes > 0 ? session.chunkBytes : 8 * 1024 * 1024;
+    let offset = session.offset;
+    let retries = 0;
+
+    while (offset < file.size) {
+      const end = Math.min(offset + chunkBytes, file.size);
+      const chunk = file.data.slice(offset, end);
+      try {
+        const res = await this.uploadChunk(id, session.id, offset, chunk);
+        retries = 0;
+        if (res.done) return { asset: res.asset, version: res.version };
+        offset = res.upload.offset;
+      } catch (err) {
+        const retryable = err instanceof FolioApiError
+          ? err.status === 0 || err.status >= 500 || err.code === "offset_mismatch" || err.code === "busy"
+          : true;
+        if (!retryable || retries >= 5) throw err;
+        retries++;
+        await new Promise((r) => setTimeout(r, Math.min(500 * retries, 3000)));
+        try {
+          const status = await this.uploadStatus(id, session.id);
+          offset = status.offset;
+        } catch {
+          // Network may still be recovering; let the loop retry up to the cap.
+        }
+      }
+    }
+    throw new FolioApiError(0, "upload_incomplete", "upload ended before the server finalized the asset");
   }
 
   async exportArtifact(id: string, format: string, opts: { paper?: string; version?: number } = {}): Promise<Exported> {

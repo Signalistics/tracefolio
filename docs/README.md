@@ -74,7 +74,9 @@ to the artifact, not to one version, and they appear in every open view as they 
   comments it has when it has more; open it to read them all.
 - **Pins.** Each open thread on a spot has a numbered pin there on the page, for everyone who can
   comment, with the panel open or closed, until the thread is resolved. Click a pin to open its
-  thread; open a thread in the panel to bring its spot into view.
+  thread; open a thread in the panel to bring its spot into view. On a `<video>` element, clicking
+  in comment mode pauses playback and records the exact timecode (`@ MM:SS.cc`); opening the thread
+  seeks the player straight back to that frame.
 - **Later versions.** A comment keeps its spot on a later version when the words it was on are still
   there. When they are not, the thread stays in the list and says
   `The spot this was on is not on this version.`
@@ -272,6 +274,19 @@ itself has comments (see [Comments](#comments)); a page cannot read or post them
 `desktop` (installing a page as an app) can't be declared: declaring it refuses the publish, and
 `folio import-claude` leaves it out of an imported page, as it does `flags` and `paste`.
 
+## Video review
+
+Click **Upload video** in the gallery (or run `folio video <file>`) to create a Video Review artifact.
+Uploads stream in resumable 8 MiB chunks up to 4 GB and recover automatically if your connection drops.
+
+- **Background codec conversion.** Browser-ready H.264/AAC MP4 and WebM files play immediately.
+  Other formats (HEVC/H.265, ProRes, QuickTime `.mov`, MKV, AVI) play once background `ffmpeg`
+  conversion finishes; the review player updates live when conversion completes, and your untouched
+  original file stays available via **Download original**.
+- **Frame-accurate review.** Step frame-by-frame (`-1f` / `+1f` using the video's probed frame rate),
+  adjust playback speed (`0.25x`–`2x`), toggle loop, and click directly on the video in **Comment**
+  mode to pin timecode-stamped threads shown as markers on the scrub bar.
+
 ## Export
 
 In the viewer, open **Export** and choose a format. You get the version you are looking at.
@@ -301,7 +316,8 @@ folio read <id> -o copy.html
 folio share <id> --user carol --level view
 folio share <id> --everyone --level none                # take a share back
 folio export <id> --format pdf -o numbers.pdf
-folio asset <id> clip.mp4                               # upload an image or video for the page
+folio asset <id> clip.mp4                               # upload an image or video for the page (resumable > 8 MiB)
+folio video clip.mov --title "Cut v2"                   # upload a video and create a Video Review artifact
 folio delete <id>                                       # to the trash for 30 days; folio restore <id> undoes it
 folio pin <id>
 folio data <id> set tasks/t1 '{"done":false}'           # seed a page's db (it must declare db)

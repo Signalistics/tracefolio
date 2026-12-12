@@ -256,7 +256,10 @@ a Contributor may upload too, and reaches only the files they uploaded.
 - `upload(blob, {type}?)` stores a non-empty `Blob` or `File`. Its type is `type`, else the Blob's own,
   and must be a bare media type with no parameters. An SVG is cleaned of anything that runs, and one
   that is not a well-formed SVG document is refused. Resolves `{id, url, sizeBytes, contentType}`;
-  `url` is where the page can load it. Rejects `invalid_request`, `unsupported_type`, `too_large`,
+  `url` is where the page can load it. For videos that need background H.264/AAC conversion, the server
+  emits a `folio:asset-updated` custom event on `window` (`detail: {assetId, status}`) when conversion
+  finishes, and serves read-only status/metadata at `/_blob/<id>/info` and the untouched master at
+  `/_blob/<id>/original`. Rejects `invalid_request`, `unsupported_type`, `too_large`,
   `quota_or_state` (the artifact is full, or gone), `not_granted`, `upstream_auth` (the viewer's sign-in
   lapsed) or `upstream_error`.
 - `list()` resolves `{assets, usage}`. `assets` is the reachable files, oldest first, each `{id, url,

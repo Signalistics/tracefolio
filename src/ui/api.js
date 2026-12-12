@@ -41,8 +41,9 @@ export function notifySignedOut() {
 // Returns the parsed body and the response, so a caller can read a header such as Date.
 // A FormData body goes as multipart, as the browser encodes it; a Blob goes as it is, under the
 // `headers` given (its Content-Type among them); any other body as JSON.
-export async function apiResponse(path, { method = "GET", body, headers = {} } = {}) {
+export async function apiResponse(path, { method = "GET", body, headers = {}, signal } = {}) {
   const init = { method, credentials: "same-origin", redirect: "manual", headers: { Accept: "application/json" } };
+  if (signal) init.signal = signal;
   if (body instanceof FormData) {
     init.body = body;
   } else if (body instanceof Blob) {

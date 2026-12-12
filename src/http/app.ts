@@ -17,7 +17,7 @@ import {
   trashArtifact, type FileIn,
 } from "../domain/artifacts";
 import {
-  assetScopeFor, assetUrl, deleteAsset, filenameFromPage, listAssets, onlyUploader, uploadAsset, uploaderOf, type AssetRow, type AssetScope,
+  assetScopeFor, assetUrl, checkAssetContentType, checkAssetFilename, deleteAsset, filenameFromPage, listAssets, onlyUploader, uploadAsset, uploaderOf, type AssetRow, type AssetScope,
 } from "../domain/assets";
 import {
   changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
@@ -35,7 +35,11 @@ import { recordPerson } from "../domain/people";
 import { listConsentPermissions, setConsent } from "../domain/permissions";
 import { isPinned, pin, unpin } from "../domain/pins";
 import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
+import { baseType } from "../domain/mediatype";
 import { SampleError, prepareSample } from "../domain/sample";
+import type { VideoTranscoder } from "../domain/transcode";
+import { renderVideoReviewPage, renderVideoUploadingPage } from "../domain/types/video";
+import { appendUploadChunk, cancelUpload, getUpload, startUpload } from "../domain/uploads";
 import { runTts, setDefaultTtsChoice, setTtsChoice, testTts, ttsSettingsView, type TtsChoiceInput } from "../domain/tts";
 import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
 import { endSession, endSessionOf, listSessions } from "../domain/signins";
@@ -68,6 +72,7 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const POSITIVE_INT = /^[1-9]\d{0,15}$/;
+const NON_NEG_INT = /^(0|[1-9]\d{0,15})$/;
 // The multipart publish routes and the zip import read a whole body into memory, so a body of
 // unknown or excessive length is refused before it is read (assets stream and have their own limits).
 const MAX_BUFFERED_BYTES = 256 * 2 ** 20;
@@ -176,6 +181,13 @@ async function readJson(req: Request, max = MAX_JSON_BYTES): Promise<unknown> {
 function integerParam(value: string | null, name: string): number | undefined {
   if (value === null) return undefined;
   if (!POSITIVE_INT.test(value)) throw badRequest(`${name} must be a positive integer, got ${JSON.stringify(value)}`);
+  return Number(value);
+}
+
+function nonNegIntParam(value: string | null, name: string): number {
+  if (value === null || !NON_NEG_INT.test(value)) {
+    throw badRequest(`${name} must be a non-negative integer, got ${JSON.stringify(value)}`);
+  }
   return Number(value);
 }
 
@@ -340,6 +352,7 @@ function noContent(headers: Record<string, string> = {}): Response {
 export function appHandler(
   db: Database, cfg: Config, restartForUpdate: (to: string) => boolean = () => false,
   thumbnails: Pick<ThumbnailMaker, "wake" | "available"> = { wake() {}, available: () => false },
+  transcoder?: Pick<VideoTranscoder, "enqueue">,
 ): (req: Request, server: AddressSource) => Promise<Response> {
   const ui = uiPages(cfg);
   const builtin = cfg.auth === "builtin";
@@ -1276,10 +1289,14 @@ export function appHandler(
   const assetJson = (a: AssetRow) => ({
     id: a.id,
     url: assetUrl(cfg, a.id),
-    posterUrl: a.posterSha === null ? null : assetUrl(cfg, a.id, true),
+    posterUrl: a.posterSha === null ? null : assetUrl(cfg, a.id, "poster"),
+    originalUrl: a.originalSha === null ? null : assetUrl(cfg, a.id, "original"),
     contentType: a.contentType, size: a.size, filename: a.filename, playable: a.playable,
     durationSec: a.durationSec, vcodec: a.vcodec, acodec: a.acodec, width: a.width, height: a.height,
+    fps: a.fps, transcodeStatus: a.transcodeStatus, transcodeError: a.transcodeError,
   });
+
+  const transcodeHooks = transcoder ? { onTranscodeNeeded: (assetId: string) => transcoder.enqueue(assetId) } : undefined;
 
   // What the viewer may do with the artifact's assets now (the current version's declaration, never one a
   // request names): the domain's scope, or the refusal. A viewer who cannot open it is told it is not there.
@@ -1293,7 +1310,7 @@ export function appHandler(
   };
 
   // The body goes straight from the socket to disk; the domain counts bytes and cuts off at the limit.
-  const uploadAssetRoute = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+  const uploadAssetRoute = async (req: Request, id: string, viewer: Viewer, server?: AddressSource): Promise<Response> => {
     assetScopeOf(id, viewer);
     let filename: string;
     try {
@@ -1301,13 +1318,138 @@ export function appHandler(
     } catch {
       throw badRequest("X-Filename must be percent-encoded UTF-8");
     }
+    server?.timeout?.(req, 0);
     // The shell sends the name of a File the page made as it is; the CLI's names are held to the rule instead.
     const asset = await uploadAsset(db, cfg, id, uploaderOf(viewer), {
       stream: req.body ?? new Blob([]).stream(),
       contentType: req.headers.get("content-type") ?? "",
       filename: req.headers.get("x-filename-untrusted") === "1" ? filenameFromPage(filename) : filename,
-    });
+    }, transcodeHooks);
     return json(assetJson(asset), 201);
+  };
+
+  // Creates a type: "video" artifact with a placeholder page and starts a resumable upload that
+  // automatically publishes the Video Review player as v2 once the final chunk arrives.
+  const createVideoArtifactRoute = async (req: Request, viewer: Viewer): Promise<Response> => {
+    const usage = 'send {"filename": "...", "contentType": "video/...", "size": <bytes>, "title"?: "...", "description"?: "..."}';
+    const { title, description, filename, contentType, size } = await readFields(
+      req, ["title", "description", "filename", "contentType", "size"], usage,
+    );
+    if (typeof filename !== "string" || typeof contentType !== "string" || typeof size !== "number" || !optionalString(title) || !optionalString(description)) {
+      throw badRequest(usage);
+    }
+    const cleanFilename = checkAssetFilename(filename);
+    const cleanType = checkAssetContentType(contentType);
+    if (!baseType(cleanType).startsWith("video/")) {
+      throw new HttpError(400, "bad_content_type", `video review requires a video/* content type, got ${JSON.stringify(contentType)}`);
+    }
+    if (!Number.isInteger(size) || size <= 0) {
+      throw badRequest("size must be a positive integer");
+    }
+    if (size > cfg.limits.videoBytes) {
+      throw new HttpError(413, "asset_too_large", `a video asset is at most ${cfg.limits.videoBytes} bytes`);
+    }
+    if (cfg.limits.assetFiles < 1 || size > cfg.limits.assetBytes) {
+      throw new HttpError(413, "quota_exceeded", `this artifact stores at most ${cfg.limits.assetFiles} assets and ${cfg.limits.assetBytes} bytes`);
+    }
+    const rawTitle = title && title.trim() !== "" ? title.trim() : cleanFilename.replace(/\.[^.]+$/, "") || cleanFilename;
+    const derivedTitle = [...rawTitle].slice(0, 120).join("");
+    const page = new TextEncoder().encode(renderVideoUploadingPage(derivedTitle, cleanFilename));
+    const created = await createArtifact(db, cfg, {
+      owner: actingUser(viewer),
+      author: actor(viewer),
+      type: "video",
+      title: derivedTitle,
+      description,
+      page,
+      files: [],
+      label: "Uploading video",
+    });
+    let upload;
+    try {
+      upload = startUpload(db, cfg, created.id, uploaderOf(viewer), {
+        filename: cleanFilename,
+        contentType: cleanType,
+        size,
+        autoVideoPage: true,
+      });
+    } catch (err) {
+      try {
+        trashArtifact(db, created.id, { publicAppOrigin: cfg.publicAppOrigin, by: actor(viewer) });
+      } catch {}
+      throw err;
+    }
+    return json({ artifact: { id: created.id, version: created.version, url: artifactUrl(created.id) }, upload }, 201);
+  };
+
+  const startUploadRoute = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    assetScopeOf(id, viewer);
+    const usage = 'send {"filename": "...", "contentType": "...", "size": <bytes>}';
+    const { filename, contentType, size } = await readFields(req, ["filename", "contentType", "size"], usage);
+    if (typeof filename !== "string" || typeof contentType !== "string" || typeof size !== "number") {
+      throw badRequest(usage);
+    }
+    const session = startUpload(db, cfg, id, uploaderOf(viewer), { filename, contentType, size });
+    return json({ upload: session }, 201);
+  };
+
+  const uploadStatusRoute = (req: Request, id: string, uploadId: string, viewer: Viewer): Response => {
+    assetScopeOf(id, viewer);
+    const session = getUpload(db, id, uploadId, uploaderOf(viewer));
+    const headers = {
+      "Upload-Offset": String(session.offset),
+      "Upload-Length": String(session.size),
+      "Cache-Control": "no-store",
+    };
+    if (req.method === "HEAD") return new Response(null, { status: 200, headers });
+    return Response.json({ upload: session }, { status: 200, headers });
+  };
+
+  const putUploadChunkRoute = async (req: Request, url: URL, id: string, uploadId: string, viewer: Viewer, server?: AddressSource): Promise<Response> => {
+    assetScopeOf(id, viewer);
+    const offset = nonNegIntParam(url.searchParams.get("offset"), "offset");
+    server?.timeout?.(req, 0);
+    const result = await appendUploadChunk(db, cfg, id, uploadId, offset, req.body, {
+      onlyBy: uploaderOf(viewer),
+      hooks: transcodeHooks,
+    });
+    if (!result.done) {
+      return Response.json({ done: false, upload: result.upload }, {
+        status: 200,
+        headers: {
+          "Upload-Offset": String(result.upload.offset),
+          "Upload-Length": String(result.upload.size),
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    let version: number | undefined;
+    if (result.autoVideoPage) {
+      const artifact = getArtifact(db, id);
+      if (artifact && artifact.deletedAt === null) {
+        const page = new TextEncoder().encode(renderVideoReviewPage(cfg, artifact.title, result.asset));
+        const published = await publishVersion(db, cfg, id, {
+          author: actor(viewer),
+          baseVersion: artifact.currentVersion,
+          page,
+          files: [],
+          label: "Video ready",
+        });
+        version = published.version;
+        thumbnails.wake();
+      }
+    }
+    return json({
+      done: true,
+      asset: assetJson(result.asset),
+      ...(version !== undefined ? { version } : {}),
+    }, 201);
+  };
+
+  const deleteUploadRoute = (id: string, uploadId: string, viewer: Viewer): Response => {
+    const scope = assetScopeOf(id, viewer);
+    if (!cancelUpload(db, cfg, id, uploadId, onlyUploader(scope, viewer))) throw notFound();
+    return json({ cancelled: true });
   };
 
   const listAssetsRoute = (id: string, viewer: Viewer): Response => {
@@ -1402,6 +1544,7 @@ export function appHandler(
     }
     if (path === "/api/default-scope") return byMethod(req, { GET: () => json({ scope: defaultScope(db, viewer) }) });
     if (path === "/api/artifacts/import") return byMethod(req, { POST: () => importZip(req, viewer) });
+    if (path === "/api/artifacts/video") return byMethod(req, { POST: () => createVideoArtifactRoute(req, viewer) });
     const m = /^\/api\/artifacts\/([^/]+)(?:\/(.*))?$/.exec(path);
     if (!m) throw notFound();
     const id = m[1]!;
@@ -1429,6 +1572,15 @@ export function appHandler(
     if (assetId !== undefined) {
       return byMethod(req, {
         DELETE: () => deleteAssetRoute(id, assetId, viewer),
+      });
+    }
+    const uploadId = /^uploads\/([0-9a-f]{32})$/.exec(rest)?.[1];
+    if (uploadId !== undefined) {
+      return byMethod(req, {
+        HEAD: () => uploadStatusRoute(req, id, uploadId, viewer),
+        GET: () => uploadStatusRoute(req, id, uploadId, viewer),
+        PUT: () => putUploadChunkRoute(req, url, id, uploadId, viewer, server),
+        DELETE: () => deleteUploadRoute(id, uploadId, viewer),
       });
     }
     const permCap = /^permissions\/([a-z0-9_-]{1,32})$/.exec(rest)?.[1];
@@ -1466,7 +1618,11 @@ export function appHandler(
       case "assets":
         return byMethod(req, {
           GET: () => listAssetsRoute(id, viewer),
-          POST: () => uploadAssetRoute(req, id, viewer),
+          POST: () => uploadAssetRoute(req, id, viewer, server),
+        });
+      case "uploads":
+        return byMethod(req, {
+          POST: () => startUploadRoute(req, id, viewer),
         });
       case "downloads/check":
         return byMethod(req, { POST: () => downloadCheck(req, url, id, viewer) });

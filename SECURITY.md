@@ -44,7 +44,7 @@ version.
   provider, so it cannot be a hash; see [Model keys and providers](#model-keys-and-providers).
 - **A page never receives the comments.** Comments are shown by the viewer, outside the page's
   frame. To draw the pins, the page is told only each open thread's id, number and spot (the file,
-  the path to the element, the position in it and the quoted words; the quoted words are normally
+  the path to the element, the position in it, the video timecode when pinned on a `<video>`, and the quoted words; the quoted words are normally
   the page's own, but a person who makes a comment through the API can set them), whether it was
   made on the version shown, which thread is open in the panel, which spot to bring into view, and
   whether comment mode is on; it never receives comment text, authors, or a way to post,
@@ -104,8 +104,14 @@ version.
   data from the page. After the viewer clicks inside a page, the page's script can open a popup or
   submit a form without the bar, and that can carry data out too.
 - **Uploaded files have permanent addresses.** A file uploaded to an artifact is served at
-  `/_blob/<id>` on the content site with no sign-in. Anyone who has that address can load it until
-  the file or its artifact is deleted.
+  `/_blob/<id>` on the content site with no sign-in (with `/_blob/<id>/poster`, `/_blob/<id>/original`,
+  and read-only technical metadata at `/_blob/<id>/info`). Anyone who has that 128-bit random address
+  can load it until the file or its artifact is deleted.
+- **Resumable chunked uploads enforce ownership, exact offsets, and quotas.** Active upload sessions
+  (`POST/HEAD/GET/PUT/DELETE /api/artifacts/:id/uploads`) reserve their declared bytes against the
+  artifact's asset quota, stream directly to disk (`<dataDir>/uploads/`), require matching `uploader`
+  ownership and exact byte offsets, cap individual chunks at 64 MiB, and expire unused sessions after
+  24 hours.
 - **A page link works for whoever holds it.** Until it expires (12 hours by default), the link works
   for anyone who has it, even after its owner signs out. Revoking an agent token does not end the
   page links that agent already opened either; they last until they expire, or until the person the

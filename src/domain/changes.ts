@@ -13,7 +13,8 @@ export type ChangeEvent =
   | { type: "access" }
   | { type: "comments"; thread: string; gone?: true }
   | { type: "comment-text"; thread: string; comment: string; at: number; text: string }
-  | { type: "consent"; viewer: string; capability: string; state: "granted" | "denied" | "prompt" };
+  | { type: "consent"; viewer: string; capability: string; state: "granted" | "denied" | "prompt" }
+  | { type: "asset"; assetId: string; status: "ready" | "failed"; uploader: string };
 
 // One set of listeners and the way an event reaches them. The write has already committed, so one
 // broken listener must not fail it or starve the others.

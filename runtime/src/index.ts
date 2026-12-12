@@ -1,6 +1,7 @@
 // Folio page runtime 0.2.99, bundled by `buildRuntime` (src/http/content.ts) into the one script the
 // content port serves at /_runtime/0.2.99.js. Each concern below runs as the page loads, before its own
 // scripts. `window.claude.use()` and its bridge to the viewer shell come from ./use.
+import { onPush } from "./bridge";
 import { installComments } from "./comments";
 import { installStorage } from "./storage";
 import { installTheme } from "./theme";
@@ -10,6 +11,11 @@ installStorage(); // before anything of the page runs: its scripts expect a work
 installTheme();
 // Comment mode's listeners go first of all, so while it is on the page's own never hear a pick.
 installComments();
+if (window.parent !== window) {
+  onPush("asset", (data) => {
+    window.dispatchEvent(new CustomEvent("folio:asset-updated", { detail: data }));
+  });
+}
 
 // A page has no business opening peer connections (their STUN/ICE traffic is UDP, which the page's
 // CSP does not cover), so WebRTC is taken off its window before its own scripts run. This is best

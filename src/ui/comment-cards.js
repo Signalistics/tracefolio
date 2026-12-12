@@ -53,10 +53,28 @@ export function syncChildren(parent, nodes) {
   });
 }
 
+function formatTimecode(sec) {
+  const safe = Number.isFinite(sec) && sec >= 0 ? sec : 0;
+  const totalCs = Math.round(safe * 100);
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const s = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const m = totalMin % 60;
+  const h = Math.floor(totalMin / 60);
+  const pad = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}.${pad(cs)}` : `${pad(m)}:${pad(s)}.${pad(cs)}`;
+}
+
 // The spot a thread is on, as a card names it. The label is the page's or an agent's words, so it is
 // only ever text.
 function whereOf(anchor) {
   if (anchor === null) return "The whole page";
+  if (typeof anchor.timeSec === "number") {
+    const tc = formatTimecode(anchor.timeSec);
+    const lbl = typeof anchor.label === "string" && anchor.label !== "" && anchor.label !== tc ? ` · ${anchor.label}` : "";
+    return `@ ${tc}${lbl}`;
+  }
   return `“${typeof anchor.label === "string" ? anchor.label : ""}”`;
 }
 
@@ -259,6 +277,9 @@ export function threadCard(act) {
   const error = el("p", "box-error error");
   node.addEventListener("click", () => {
     if (!state.active) act.open();
+  });
+  head.addEventListener("click", (event) => {
+    if (state.active && !(event.target instanceof Element && event.target.closest("button"))) act.open();
   });
 
   function update(next) {

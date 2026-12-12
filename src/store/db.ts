@@ -101,6 +101,25 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE dictation_settings (owner TEXT PRIMARY KEY,
     provider_id TEXT NOT NULL REFERENCES model_providers (id) ON DELETE CASCADE,
     model TEXT NOT NULL, language TEXT NOT NULL DEFAULT '');`,
+  // 19: video review — background codec conversion columns on assets (preserving untouched original_sha) plus resumable chunked uploads.
+  `ALTER TABLE assets ADD COLUMN original_sha TEXT;
+  ALTER TABLE assets ADD COLUMN transcode_status TEXT CHECK (transcode_status IN ('pending','converting','ready','failed'));
+  ALTER TABLE assets ADD COLUMN transcode_error TEXT;
+  ALTER TABLE assets ADD COLUMN fps REAL;
+  CREATE TABLE asset_uploads (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    uploader TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    total_bytes INTEGER NOT NULL,
+    received_bytes INTEGER NOT NULL DEFAULT 0,
+    auto_video_page INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX asset_uploads_artifact ON asset_uploads (artifact_id);`,
 ];
 
 const BUSY_MS = 5000;

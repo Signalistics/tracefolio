@@ -10,7 +10,9 @@
 // account it acts as was disabled, or the sign-in session it was opened under ended.
 import type { Database } from "bun:sqlite";
 import type { Config } from "../config";
-import { actingUser, levelFor, type Level } from "../domain/access";
+import { ACTION_LEVELS, actingUser, atLeast, levelFor, ownerOf, type Level } from "../domain/access";
+import { getVersion } from "../domain/artifacts";
+import { configOf } from "../domain/capabilities";
 import { onChange, onPersonChange, type ChangeEvent, type PersonEvent } from "../domain/changes";
 import { mayReadComments } from "../domain/comments";
 import { checkStoredRules, readableInForce } from "../domain/db";
@@ -98,6 +100,20 @@ export function eventStream(db: Database, cfg: Config, subject: StreamSubject, s
               send(frame("consent", { capability: e.capability, state: e.state }));
             }
             return;
+          case "asset": {
+            // If interact upload is enabled, isolate contributor-uploaded asset IDs to the uploader,
+            // editors/owner, or assets uploaded by the artifact owner (never leaking another contributor's ID).
+            const interactUpload = configOf(getVersion(db, artifactId, undefined)?.capabilities ?? null, "assets")?.upload === "interact";
+            if (
+              !interactUpload ||
+              atLeast(level, ACTION_LEVELS["assets.write"]) ||
+              actingUser(viewer) === e.uploader ||
+              e.uploader === ownerOf(db, artifactId)
+            ) {
+              send(frame("asset", { assetId: e.assetId, status: e.status }));
+            }
+            return;
+          }
         }
       };
 

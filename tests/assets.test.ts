@@ -75,8 +75,9 @@ const post = (body: BodyInit | null, type: string, filename: string, headers = b
   fetch(`${base}/api/artifacts/${id}/assets`, { method: "POST", headers: { ...headers, "Content-Type": type, "X-Filename": encodeURIComponent(filename) }, body });
 
 type AssetJson = {
-  id: string; url: string; posterUrl: string | null; contentType: string; size: number; filename: string;
+  id: string; url: string; posterUrl: string | null; originalUrl: string | null; contentType: string; size: number; filename: string;
   playable: boolean | null; durationSec: number | null; vcodec: string | null; acodec: string | null; width: number | null; height: number | null;
+  fps: number | null; transcodeStatus: string | null; transcodeError: string | null;
 };
 async function ok(res: Response): Promise<AssetJson> {
   expect(res.status).toBe(201);
@@ -150,7 +151,9 @@ describe("video", () => {
 
     const hevcBytes = await Bun.file(fixture("hevc.mp4")).bytes();
     const hevc = await ok(await post(hevcBytes, "video/mp4", "hevc.mp4"));
-    expect(hevc).toMatchObject({ playable: false, vcodec: "hevc", posterUrl: null });
+    expect(hevc).toMatchObject({ playable: false, vcodec: "hevc", transcodeStatus: "pending" });
+    expect(hevc.posterUrl).not.toBeNull();
+    expect(hevc.originalUrl).toContain("/original");
     expect(storedSha(hevc.id)).toBe(sha256(hevcBytes));
   });
 
@@ -161,7 +164,9 @@ describe("video", () => {
 
     const mkvBytes = await Bun.file(fixture("h264.mkv")).bytes();
     const mkv = await ok(await post(mkvBytes, "video/x-matroska", "clip.mkv"));
-    expect(mkv).toMatchObject({ playable: false, vcodec: "h264", posterUrl: null });
+    expect(mkv).toMatchObject({ playable: false, vcodec: "h264", transcodeStatus: "pending" });
+    expect(mkv.posterUrl).not.toBeNull();
+    expect(mkv.originalUrl).toContain("/original");
     expect(storedSha(mkv.id)).toBe(sha256(mkvBytes));
   });
 

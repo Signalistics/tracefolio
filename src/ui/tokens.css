@@ -2284,3 +2284,32 @@ a.wordmark {
 @media (prefers-reduced-motion: reduce) {
   .dictation-dot { animation: none; }
 }
+
+/* ---- video upload modal ---- */
+.video-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.video-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.video-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.video-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.video-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}

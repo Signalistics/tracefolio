@@ -106,8 +106,8 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
 
   // ---- what the page is told ----
 
-  // An anchor as the page is told it: where the spot is (file, path, point, quote), never its label.
-  const SPOT_KEYS = ["file", "path", "x", "y", "quote"];
+  // An anchor as the page is told it: where the spot is (file, path, point, timecode, quote), never its label.
+  const SPOT_KEYS = ["file", "path", "x", "y", "timeSec", "quote"];
   const spotOf = (anchor) => Object.fromEntries(SPOT_KEYS.filter((key) => Object.hasOwn(anchor, key)).map((key) => [key, anchor[key]]));
 
   // The open threads with a spot, each saying whether it was made on the version shown (where the page
@@ -428,7 +428,8 @@ export function mountComments({ base, pushToPage, versionOnScreen, latestVersion
     const view = viewOf(id);
     if (!view) return;
     if (isKept(id)) {
-      // Open already: its card is brought into view, and nothing is drawn again.
+      // Open already: its card and its spot (or video timecode) are brought back into view, and nothing is drawn again.
+      if (fromPanel) pushToPage("comments.reveal", { id });
       cards.get(id)?.node.scrollIntoView({ block: "nearest" });
       return;
     }

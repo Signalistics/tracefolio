@@ -16,7 +16,7 @@ import { FolioApiError, FolioClient } from "./client";
 import { loadConfig, type Env } from "./state";
 
 // What the server says it is. Not read from package.json, which would put the whole file in the binary; tests/mcp.test.ts checks they agree.
-export const MCP_SERVER_VERSION = "0.13.0";
+export const MCP_SERVER_VERSION = "0.14.0";
 const MAX_TEXT_BYTES = 1024 * 1024;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };

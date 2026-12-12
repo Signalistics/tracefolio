@@ -10,9 +10,12 @@
 //
 // The runtime adds one element to the page, the pins' host, on the root element (so a page that rebuilds
 // its body keeps it, and it is put back if the page removes it), drawn inside a closed shadow root.
-import type { Anchor } from "../../src/domain/comments/anchor";
+import { formatTimecode, type Anchor } from "../../src/domain/comments/anchor";
 import { describe, fileOf, finder } from "./anchor";
 import { call, onPush } from "./bridge";
+
+// Timecode tolerance (seconds): a pin anchored to a video frame shows while the playhead is within this window.
+const TIMECODE_PIN_WINDOW_SEC = 0.5;
 
 // `anchor`: the thread's anchor less its label, which the page is never told. `made`: the thread was
 // made on the version of the page shown (see FindOptions in ./anchor).
@@ -126,6 +129,14 @@ export function installComments(): void {
         pin.hidden = true;
         continue;
       }
+      // Timecode-anchored pins on a <video> show only when the playhead is near the pinned frame (or active).
+      if (typeof spot.thread.anchor.timeSec === "number" && element instanceof HTMLVideoElement) {
+        const near = Math.abs(element.currentTime - spot.thread.anchor.timeSec) <= TIMECODE_PIN_WINDOW_SEC;
+        if (!near && spot.thread.id !== active) {
+          pin.hidden = true;
+          continue;
+        }
+      }
       pin.hidden = false;
       // The pin's tip, its bottom left corner, stands on the anchor's point in the element's box.
       pin.style.left = `${box.left - origin.left + box.width * (spot.thread.anchor.x ?? 0)}px`;
@@ -165,6 +176,9 @@ export function installComments(): void {
         found = find(spot.thread.anchor, { made: spot.thread.made })?.element ?? null;
       } catch {
         // an anchor that cannot be read finds nothing
+      }
+      if (found === null && typeof spot.thread.anchor.timeSec === "number") {
+        found = document.querySelector("video");
       }
       spot.element = found;
       spot.unfoundSince = found !== null ? null : spot.unfoundSince ?? now;
@@ -223,11 +237,50 @@ export function installComments(): void {
     }
     watch(spots.size > 0 || mode);
     relocate();
+    emitTimecodePins();
+  }
+
+  // Tells a video-review player only the timecode pins' ids, numbers, timestamps and active flag (never comment text or authors).
+  function emitTimecodePins(): void {
+    const pins: { id: string; n: number; timeSec: number; active: boolean }[] = [];
+    for (const spot of spots.values()) {
+      if (typeof spot.thread.anchor.timeSec === "number") {
+        pins.push({
+          id: spot.thread.id,
+          n: spot.thread.n,
+          timeSec: spot.thread.anchor.timeSec,
+          active: spot.thread.id === active,
+        });
+      }
+    }
+    pins.sort((a, b) => a.timeSec - b.timeSec || a.n - b.n);
+    window.dispatchEvent(new CustomEvent("folio:timecode-pins", { detail: { pins } }));
   }
 
   function reveal(data: unknown): void {
     const id = (data as { id?: unknown } | null)?.id;
-    const element = typeof id === "string" ? spots.get(id)?.element : null;
+    const spot = typeof id === "string" ? spots.get(id) : undefined;
+    const element = spot?.element ?? null;
+    if (typeof spot?.thread.anchor.timeSec === "number") {
+      const targetTime = spot.thread.anchor.timeSec;
+      const video = element instanceof HTMLVideoElement ? element : document.querySelector("video");
+      if (video) {
+        const applySeek = () => {
+          try {
+            video.pause();
+            video.currentTime = targetTime;
+          } catch {
+            // ignore if playback state refuses seeking
+          }
+          video.dispatchEvent(new CustomEvent("folio:seek", { detail: { timeSec: targetTime } }));
+          requestPlace();
+        };
+        if (video.readyState >= 1) applySeek();
+        else video.addEventListener("loadedmetadata", applySeek, { once: true });
+        video.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
     if (element?.isConnected) element.scrollIntoView({ block: "center" });
   }
 
@@ -287,7 +340,20 @@ export function installComments(): void {
       }
     } else if (event.type === "click" && event.isTrusted && target !== null) {
       const { clientX, clientY } = event as MouseEvent;
-      picked(describe(target, { clientX, clientY }));
+      const baseAnchor = describe(target, { clientX, clientY });
+      if (target instanceof HTMLVideoElement) {
+        try {
+          target.pause();
+        } catch {
+          // ignore
+        }
+        const timeSec = Number.isFinite(target.currentTime) && target.currentTime >= 0
+          ? Math.round(target.currentTime * 1000) / 1000
+          : 0;
+        picked({ ...baseAnchor, timeSec, label: formatTimecode(timeSec) });
+      } else {
+        picked(baseAnchor);
+      }
     }
   }
 
@@ -327,8 +393,19 @@ export function installComments(): void {
     observeSizes();
     scheduleLocate();
   };
-  // What moves a pin without changing the DOM. `load` in the capture phase hears an image's too.
-  const MOVES = ["scroll", "resize", "load", "transitionend", "animationend"];
+  // What moves a pin without changing the DOM. `load` in the capture phase hears an image's too;
+  // `timeupdate` and `seeked` keep timecode-pinned video markers in sync with playback.
+  const MOVES = ["scroll", "resize", "load", "transitionend", "animationend", "timeupdate", "seeked"];
+
+  // Video review timeline markers open their comment thread through the same trusted pin path.
+  // Restricted to timecode-anchored pins and active user gestures so hostile pages cannot spam the panel.
+  window.addEventListener("folio:open-pin", (event) => {
+    const id = (event as CustomEvent<{ id?: unknown }>).detail?.id;
+    const spot = typeof id === "string" ? spots.get(id) : undefined;
+    if (!spot || typeof spot.thread.anchor.timeSec !== "number") return;
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    tell("pin", [id]);
+  });
 
   // A page with nothing drawn (no pins, comment mode off) pays for none of this.
   let watching = false;

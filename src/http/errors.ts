@@ -16,6 +16,7 @@ import { SampleError } from "../domain/sample";
 import { TtsError } from "../domain/tts";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
 import { UpdateError } from "../domain/updates";
+import { UploadError, type UploadErrorCode } from "../domain/uploads";
 import { WebhookError, type WebhookErrorCode } from "../domain/webhooks/errors";
 import { BadBundleError } from "../export/bundle";
 import { ExportBusyError } from "../export/queue";
@@ -68,6 +69,11 @@ const WEBHOOK_STATUS: Record<WebhookErrorCode, number> = {
   bad_request: 400, not_found: 404, conflict: 409, limit: 409, secret_unreadable: 409,
 };
 
+const UPLOAD_STATUS: Record<UploadErrorCode, number> = {
+  not_found: 404, bad_request: 400, bad_content_type: 400, asset_too_large: 413,
+  quota_exceeded: 413, not_uploader: 403, offset_mismatch: 409, busy: 409, chunk_too_large: 413,
+};
+
 export function toResponse(e: unknown): Response {
   if (e instanceof HttpError) return errorResponse(e.status, e.code, e.message, e.headers);
   if (e instanceof CallError) return errorResponse(400, e.code, e.message, {}, e.extra); // the page reads the code, not the status
@@ -86,6 +92,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof CommentError) return errorResponse(COMMENT_STATUS[e.code], e.code, e.code === "not_found" ? NOT_FOUND_MESSAGE : e.message);
   if (e instanceof WebhookError) return errorResponse(WEBHOOK_STATUS[e.code], e.code, e.message);
   if (e instanceof DuplicateTokenError) return errorResponse(409, e.code, e.message);
+  if (e instanceof UploadError) return errorResponse(UPLOAD_STATUS[e.code], e.code, e.message, {}, e.extra);
   if (e instanceof UpdateError) return errorResponse(e.code === "update_running" ? 409 : 400, e.code, e.message);
   if (e instanceof InvalidNameError) return errorResponse(400, e.code, e.message);
   if (e instanceof RenderFailedError) return errorResponse(502, e.code, e.message);
