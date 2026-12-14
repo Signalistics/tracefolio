@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signal UI — Component Board</title>
+<link rel="stylesheet" href="signal.css">
+</head>
+<body>
+<div class="top-stripe"></div>
+
+<header class="page-header">
+  <div class="wrap header-row">
+    <div>
+      <span class="eyebrow"><span class="dot"></span>Signal UI · Light Framework</span>
+      <h1>Component Board</h1>
+      <p class="lead">Every component in the framework, rendered from the Signalistics logomark
+      exploration language: vermillion on warm paper, mono micro-labels, hairline rules, 2 px corners.</p>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:.45rem;align-items:flex-end">
+      <div class="swatches">
+      <span class="swatch tip" data-tip="#E54521"><i style="background:#E54521"></i>Signal Vermillion</span>
+      <span class="swatch tip" data-tip="#F4F3F2"><i style="background:#F4F3F2"></i>Parchment</span>
+      <span class="swatch tip" data-tip="#FFFFFF"><i style="background:#FFFFFF"></i>Pure White</span>
+      <span class="swatch tip" data-tip="#111214"><i style="background:#111214"></i>Carbon Ink</span>
+      <span class="swatch tip" data-tip="#000000"><i style="background:#000000"></i>True Black</span>
+      </div>
+      <div class="swatches">
+        <span class="cell-label" style="margin-right:.1rem">Text ramp</span>
+      <span class="swatch tip" data-tip="#111214"><i style="background:#111214"></i>Ink — headings / body</span>
+      <span class="swatch tip" data-tip="#4E5157"><i style="background:#4E5157"></i>Graphite — secondary</span>
+      <span class="swatch tip" data-tip="#72757C"><i style="background:#72757C"></i>Muted — captions</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section">
+    <div class="section-bar"><span class="section-label">Typography — full specimen</span></div>
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <div>
+            <h2 style="margin-bottom:.2rem">Type Specimen <span class="muted" style="font-weight:400">— HTML &amp; Markdown</span></h2>
+            <p class="small graphite" style="margin:0">Every text style the framework defines, with its computed spec. Inter for structure, IBM Plex Mono for labels and data.</p>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:.45rem;align-items:flex-end">
+          <input id="spec-field" class="input" type="text" placeholder="Type to replace the lorem ipsum…" style="width:280px">
+          <div class="tag-row"><span class="tag">Sans · Inter</span><span class="tag">Mono · IBM Plex</span></div>
+        </div>
+      </div>
+      <div class="panel-body">
+
+        <div class="spec-row">
+          <div class="spec-side">
+            <h1>h1</h1>
+            <div class="spec-meta">clamp(1.7, 3vw, 2.35rem) · 700 · −0.04em · lh 1.08 · ink 16.9:1</div>
+          </div>
+          <div class="spec-sample"><h1>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.</h1></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <h2>h2</h2>
+            <div class="spec-meta">md # · 1.18rem · 700 · −0.025em · lh 1.15</div>
+          </div>
+          <div class="spec-sample"><h2>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.</h2></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <h3>h3</h3>
+            <div class="spec-meta">md ## · 1rem · 600</div>
+          </div>
+          <div class="spec-sample"><h3>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.</h3></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <h4>h4</h4>
+            <div class="spec-meta">md ### · 0.92rem · 600</div>
+          </div>
+          <div class="spec-sample"><h4>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.</h4></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <h5>h5</h5>
+            <div class="spec-meta">md #### · 0.85rem · 600</div>
+          </div>
+          <div class="spec-sample"><h5>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.</h5></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <h6>h6</h6>
+            <div class="spec-meta">md ##### · 0.78rem · 600 · UC · +0.06em · muted</div>
+          </div>
+          <div class="spec-sample"><h6>Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.</h6></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p class="lead" style="margin:0">.lead</p>
+            <div class="spec-meta">md intro · 0.92rem · graphite · max 68ch · 7.2:1</div>
+          </div>
+          <div class="spec-sample"><p class="lead" style="margin:0">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore.</p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0">p</p>
+            <div class="spec-meta">md paragraph · 15px · lh 1.5 · ink</div>
+          </div>
+          <div class="spec-sample"><p style="margin:0">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation.</p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p class="small muted" style="margin:0">.small .muted</p>
+            <div class="spec-meta">0.82rem · 4.2:1 · captions only, never body</div>
+          </div>
+          <div class="spec-sample"><p class="small muted" style="margin:0">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore.</p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0"><span class="eyebrow"><span class="dot"></span>mono</span></p>
+            <div class="spec-meta">UC · eyebrow 0.72rem +0.09em · section 0.72 +0.08 · cell 0.66 +0.07</div>
+          </div>
+          <div class="spec-sample"><p style="margin:0"><span class="eyebrow"><span class="dot"></span>Lorem</span> &nbsp;<span class="section-label">ipsum</span> &nbsp;<span class="cell-label">dolor</span></p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0"><a href="#">a</a></p>
+            <div class="spec-meta">md link · vermillion · accent only, 3.6:1</div>
+          </div>
+          <div class="spec-sample"><p style="margin:0">Lorem <a href="#">ipsum dolor</a> sit amet, consectetur adipiscing elit sed do.</p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0"><strong>strong</strong></p>
+            <div class="spec-meta">md ** · 600 ink · em italic · del muted strike</div>
+          </div>
+          <div class="spec-sample"><p style="margin:0">Lorem <strong>ipsum dolor</strong> sit <em>amet consectetur</em> adipiscing <del>elit sed</del> do eiusmod.</p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0"><code>code</code></p>
+            <div class="spec-meta">md ` · mono 0.82em grey chip · kbd white + 2px underline</div>
+          </div>
+          <div class="spec-sample"><p style="margin:0">Lorem <code>ipsum</code> dolor sit amet <span class="kbd">⌘K</span> consectetur.</p></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0">pre</p>
+            <div class="spec-meta">md ``` · ink surface · mono 0.82em · lh 1.55</div>
+          </div>
+          <div class="spec-sample"><pre style="margin:0"><code>lorem ipsum dolor sit amet
+consectetur adipiscing elit sed do</code></pre></div>
+        </div>
+        <div class="spec-row">
+          <div class="spec-side">
+            <p style="margin:0">blockquote</p>
+            <div class="spec-meta">md &gt; · vermillion left rule · graphite</div>
+          </div>
+          <div class="spec-sample">
+            <blockquote style="margin-bottom:.5rem">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor.</blockquote>
+            <ul style="margin-bottom:0">
+              <li>Lorem ipsum dolor sit amet — vermilion markers</li>
+              <li>Consectetur adipiscing elit sed do eiusmod</li>
+            </ul>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-bar">
+      <span class="section-label">Cards &amp; panels</span>
+      <div class="switch"><button class="is-active">Light</button><button>Dark</button></div>
+    </div>
+    <div class="grid cols-2">
+      <div class="card card--hover">
+        <div class="cell-label" style="margin-bottom:.6rem">Hover card</div>
+        <h3 style="margin-bottom:.3rem">Signal Aperture</h3>
+        <p class="small muted" style="margin:0">Calibrated focus reticle · vermilion border, 1 px lift, soft shadow on hover.</p>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="num-chip">07</span>
+            <div>
+              <h2 style="margin-bottom:.2rem">Phase Dial <span class="muted" style="font-weight:400">— Precision gauge</span></h2>
+              <p class="small graphite" style="margin:0">Panel pattern: 3 px ink top edge, numbered chip, hairline header rule.</p>
+            </div>
+          </div>
+          <div class="tag-row">
+            <span class="tag">Gauge</span><span class="tag">Vector</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <blockquote>Quote blocks carry a vermillion left rule.</blockquote>
+          <p style="margin:0"><span class="tag tag--accent">Accent tag</span>&nbsp; <span class="tag">Default</span>&nbsp; <span class="tag">Hairline</span></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-bar"><span class="section-label">Controls</span></div>
+    <div class="grid cols-2">
+      <div class="card">
+        <span class="cell-label" style="display:block;margin-bottom:.7rem">Buttons &amp; switch</span>
+        <p style="margin:0 0 .8rem">
+          <button class="btn">Download SVG</button>
+          <button class="btn btn--solid">Primary</button>
+          <button class="btn" disabled>Disabled</button>
+        </p>
+        <div class="switch">
+          <button>Vermilion Disc</button><button class="is-active">Inverse</button><button>White on Ink</button>
+        </div>
+      </div>
+      <div class="card">
+        <span class="cell-label" style="display:block;margin-bottom:.7rem">Inputs</span>
+        <div class="field">
+          <label for="prompt">Prompt</label>
+          <input id="prompt" class="input" type="text" value="a red cube on a white table">
+        </div>
+        <div class="field">
+          <label for="ckpt">Checkpoint</label>
+          <select id="ckpt" class="input"><option>sdxl_lightning_4step</option><option>SDXL-TURBO</option></select>
+        </div>
+        <label class="checkbox"><input type="checkbox" checked> Upscale output 2×</label>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-bar"><span class="section-label">Data</span></div>
+    <div class="grid cols-2">
+      <div>
+        <table class="table">
+          <thead><tr><th>Option</th><th>Physics</th><th>Formats</th></tr></thead>
+          <tbody>
+            <tr><td>01 · Phase Lens</td><td>Bilateral</td><td>Disc / Inverse / Square</td></tr>
+            <tr><td>04 · Harmonic Spectrum</td><td>Quantized</td><td>Disc / Inverse</td></tr>
+            <tr><td>08 · Carrier Impulse</td><td>Angular</td><td>Disc / Inverse / Square</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card dark">
+        <span class="cell-label" style="display:block;margin-bottom:.7rem">Dark surface</span>
+        <pre><code>curl -X POST http://127.0.0.1:8188/prompt \
+  -H 'Content-Type: application/json'</code></pre>
+        <p class="small" style="margin:0">Ink panels for code, banners, and lockups on dark.</p>
+      </div>
+    </div>
+  </section>
+
+<script>
+(() => {
+  // Wrap every lorem text run in each specimen sample so the field can swap them.
+  document.querySelectorAll(".spec-sample").forEach(sample => {
+    const walker = document.createTreeWalker(sample, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (!n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        for (let el = n.parentElement; el && el !== sample; el = el.parentElement) {
+          if (el.classList.contains("kbd")) return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const runs = [];
+    for (let n; (n = walker.nextNode());) runs.push(n);
+    runs.forEach(n => {
+      const sp = document.createElement("span");
+      sp.dataset.lorem = n.nodeValue;
+      sp.textContent = n.nodeValue;
+      n.replaceWith(sp);
+    });
+  });
+  const field = document.getElementById("spec-field");
+  field.addEventListener("input", () => {
+    const v = field.value;
+    document.querySelectorAll(".spec-sample span[data-lorem]").forEach(sp => {
+      sp.textContent = v.trim() ? v : sp.dataset.lorem;
+    });
+  });
+})();
+</script>
+</main>
+
+<footer style="border-top:1px solid var(--rule);padding:1.2rem 0 2rem">
+  <div class="wrap divider-row">Signal UI · signal.css</div>
+</footer>
+</body>
+</html>
