@@ -19,7 +19,8 @@ const ID = /[0-9A-Za-z]{22}/;
 // A 1x1 PNG.
 const PNG = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
 const COMMENT_TOOLS = ["add_comment", "read_comments", "reply_comment", "resolve_comment"];
-const TOOLS = ["data", "delete", "export", "list", "pin", "publish", "read", "restore", "share", "unpin", ...COMMENT_TOOLS].sort();
+const COLLECTION_TOOLS = ["collections", "manage_collection", "move_artifact", "share_collection"];
+const TOOLS = ["data", "delete", "export", "list", "pin", "publish", "read", "restore", "share", "unpin", ...COMMENT_TOOLS, ...COLLECTION_TOOLS].sort();
 
 let r: Running;
 let token: string;
@@ -79,7 +80,7 @@ describe("the tools", () => {
     expect((await connect()).getServerVersion()).toMatchObject({ name: "folio", version: pkg.version });
   });
 
-  test("listTools returns exactly the fourteen tools", async () => {
+  test("listTools returns the registered tools", async () => {
     const tools = (await (await connect()).listTools()).tools.map((t) => t.name);
     expect(tools.sort()).toEqual(TOOLS);
   });

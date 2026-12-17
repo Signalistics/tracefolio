@@ -6,7 +6,7 @@ import type { Database } from "bun:sqlite";
 import { dispatch, initFor, parseCall, serveList } from "../bridge/dispatch";
 import type { Config } from "../config";
 import {
-  ACTION_LEVELS, GRANT_LEVELS, actingUser, atLeast, levelFor, listGrants, ownerOf, setGrants, type Grant, type Level,
+  ACTION_LEVELS, GRANT_LEVELS, actingUser, atLeast, collectionLevelFor, levelFor, listCollectionGrants, listGrants, ownerOf, setCollectionGrants, setGrants, type Grant, type Level,
 } from "../domain/access";
 import {
   ROLES, WELCOME_PATH, accountView, canManagePeople, changePassword, completeLink, inspectLink, invite, isAdmin, issueLink, listAccounts, personExists,
@@ -19,6 +19,9 @@ import {
 import {
   assetScopeFor, assetUrl, checkAssetContentType, checkAssetFilename, deleteAsset, filenameFromPage, listAssets, onlyUploader, uploadAsset, uploaderOf, type AssetRow, type AssetScope,
 } from "../domain/assets";
+import {
+  assertCanAddToCollection, collectionIdsInScope, createCollection, deleteCollection, describeCollection, getCollection, listCollections, setArtifactCollection, updateCollection, visibleCollectionRefs, type CollectionSummary,
+} from "../domain/collections";
 import {
   changeThread, listThreads, openCounts, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
 } from "../domain/comments";
@@ -213,6 +216,7 @@ type Upload = {
   files: FileIn[];
   details: { title?: string; description?: string; icon?: string; label?: string; capabilities?: unknown };
   type?: string;
+  collectionId?: string;
   baseVersion?: number;
   remove?: string[];
   ifMatch?: Record<string, string | null>;
@@ -261,6 +265,9 @@ async function readUpload(req: Request, republish: boolean): Promise<Upload> {
     } else if (!republish && name === "type") {
       if (!TYPE_NAME.test(part)) throw badRequest("type must be 1-32 characters of a-z, 0-9 and -");
       upload.type = part;
+    } else if (!republish && name === "collection_id") {
+      if (part.trim() === "") throw badRequest("collection_id cannot be empty");
+      upload.collectionId = part;
     } else if (republish && name === "base_version") {
       upload.baseVersion = integerParam(part, name);
     } else if (republish && name === "remove") {
@@ -361,6 +368,23 @@ export function appHandler(
   const throttle = createThrottle(); // this server's own sign-in limits
   // An artifact's link in the app, as every answer that names one gives it.
   const artifactUrl = (id: string): string => `${cfg.publicAppOrigin}/a/${id}`;
+  const collectionUrl = (id: string): string => `${cfg.publicAppOrigin}/c/${id}`;
+
+  const collectionJson = (c: CollectionSummary) => ({
+    id: c.id,
+    owner: c.owner,
+    title: c.title,
+    description: c.description,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    url: collectionUrl(c.id),
+    level: c.level,
+    canManage: c.canManage,
+    canAdd: c.canAdd,
+    artifactCount: c.artifactCount,
+    shared: c.shared,
+    thumbnails: c.previewThumbs.map((t) => `/api/artifacts/${t.artifactId}/thumbnail/${t.version}`),
+  });
 
   // Hands the browser its new session; the one it had (if any) ends.
   const startedSession = (req: Request, cookie: string): Response => {
@@ -858,11 +882,92 @@ export function appHandler(
   const openCommentsOf = (counts: Map<string, number>, id: string): { openComments?: number } =>
     counts.has(id) ? { openComments: counts.get(id)! } : {};
 
+  // ---- collections: shareable folders of artifacts ----
+
+  const collectionsRoute = (req: Request, url: URL, rest: string, viewer: Viewer): Promise<Response> | Response => {
+    if (rest === "") {
+      return byMethod(req, {
+        GET: () => {
+          const scope = url.searchParams.get("scope") ?? "mine";
+          if (!(SCOPES as readonly string[]).includes(scope)) throw badRequest(`scope must be one of ${SCOPES.join(", ")}`);
+          const addableOnly = url.searchParams.get("addable") === "1" || url.searchParams.get("addable") === "true";
+          const items = listCollections(db, viewer, {
+            scope: scope as Scope,
+            q: url.searchParams.get("q") ?? undefined,
+            addableOnly,
+          });
+          return json({ collections: items.map(collectionJson), thumbnails: thumbnails.available() });
+        },
+        POST: async () => {
+          const usage = 'send {"title": "...", "description"?: "..."}';
+          const { title, description } = await readFields(req, ["title", "description"], usage);
+          const created = createCollection(db, viewer, { title, description });
+          const summary = describeCollection(db, viewer, created.id)!;
+          return json({ collection: collectionJson(summary) }, 201);
+        },
+      });
+    }
+    const [, id, sub] = /^\/([^/]+)(?:\/([a-z]+))?$/.exec(rest) ?? [];
+    if (id === undefined) throw notFound();
+    if (sub === undefined) {
+      return byMethod(req, {
+        GET: () => {
+          const summary = describeCollection(db, viewer, id);
+          if (!summary) throw notFound();
+          return json({
+            collection: collectionJson(summary),
+            ...(summary.level === "owner" ? { grants: listCollectionGrants(db, id), grantLevels: GRANT_LEVELS } : {}),
+          });
+        },
+        PATCH: async () => {
+          const usage = 'send {"title"?: "...", "description"?: "..." | null}';
+          const { title, description } = await readFields(req, ["title", "description"], usage);
+          updateCollection(db, viewer, id, { title, description });
+          const summary = describeCollection(db, viewer, id)!;
+          return json({ collection: collectionJson(summary) });
+        },
+        DELETE: () => {
+          const { unfiled } = deleteCollection(db, viewer, id);
+          return json({ deleted: true, unfiled });
+        },
+      });
+    }
+    if (sub === "grants") {
+      return byMethod(req, {
+        PUT: async () => {
+          const level = collectionLevelFor(db, viewer, id);
+          if (level === null) throw notFound();
+          if (level !== "owner") throw new HttpError(403, "not_owner", "only the collection owner can change who it is shared with");
+          const body = await readJson(req);
+          const grants = (body as { grants?: unknown } | null)?.grants;
+          if (!Array.isArray(grants) || !grants.every((g) => typeof g === "object" && g !== null)) {
+            throw badRequest('send {"grants": [{"principal": ..., "level": ...}]}');
+          }
+          setCollectionGrants(db, id, grants as Grant[], personExists(db, cfg.auth));
+          return json({ grants: listCollectionGrants(db, id) });
+        },
+      });
+    }
+    throw notFound();
+  };
+
+  const putArtifactCollection = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    const usage = 'send {"collectionId": "<id>" | null}';
+    const { collectionId } = await readFields(req, ["collectionId"], usage);
+    if (collectionId !== null && (typeof collectionId !== "string" || collectionId.trim() === "")) {
+      throw badRequest(usage);
+    }
+    const result = setArtifactCollection(db, viewer, id, collectionId);
+    return json({ artifactId: id, collection: result.collection });
+  };
+
   const create = async (req: Request, viewer: Viewer): Promise<Response> => {
     const upload = await readUpload(req, false);
     if (upload.page === undefined) throw badRequest("a new artifact needs a `page` part");
+    if (upload.collectionId !== undefined) assertCanAddToCollection(db, viewer, upload.collectionId);
     const { id, version } = await createArtifact(db, cfg, {
-      owner: actingUser(viewer), author: actor(viewer), page: upload.page, files: upload.files, type: upload.type, ...upload.details,
+      owner: actingUser(viewer), author: actor(viewer), page: upload.page, files: upload.files, type: upload.type,
+      collectionId: upload.collectionId ?? null, ...upload.details,
     });
     thumbnails.wake();
     return json({ id, version, url: artifactUrl(id) }, 201);
@@ -883,19 +988,50 @@ export function appHandler(
     if (!(SCOPES as readonly string[]).includes(scope)) throw badRequest(`scope must be one of ${SCOPES.join(", ")}`);
     const limit = integerParam(url.searchParams.get("limit"), "limit") ?? DEFAULT_LIMIT;
     if (limit > MAX_LIMIT) throw badRequest(`limit is at most ${MAX_LIMIT}`);
-    const { items, next } = listArtifacts(db, idsInScope(db, viewer, scope as Scope), {
+    const collectionParam = url.searchParams.get("collection");
+    const unfiled = url.searchParams.get("unfiled") === "1" || url.searchParams.get("unfiled") === "true";
+    let listIds: string[];
+    let collectionId: string | undefined;
+    let excludeCollectionIds: string[] | undefined;
+    let activeCollectionOwner: string | null = null;
+    if (collectionParam !== null && collectionParam !== "") {
+      if (collectionLevelFor(db, viewer, collectionParam) === null) throw notFound();
+      activeCollectionOwner = getCollection(db, collectionParam)?.owner ?? null;
+      listIds = idsInScope(db, viewer, "all");
+      collectionId = collectionParam;
+    } else {
+      listIds = idsInScope(db, viewer, scope as Scope);
+      if (unfiled) excludeCollectionIds = collectionIdsInScope(db, viewer, scope as Scope);
+    }
+    const { items, next } = listArtifacts(db, listIds, {
       q: url.searchParams.get("q") ?? undefined,
       limit,
       cursor: url.searchParams.get("cursor") ?? undefined,
+      collectionId,
+      excludeCollectionIds,
     });
     const thumbs = currentThumbs(db, items.map((a) => a.id));
     const counts = openCounts(db, viewer, items.map((a) => a.id));
+    const colRefs = visibleCollectionRefs(db, viewer, items.map((a) => a.collectionId));
+    const me = actingUser(viewer);
     const thumbnail = (id: string) => {
       const n = thumbs.get(id);
       return n === undefined ? null : `/api/artifacts/${id}/thumbnail/${n}`;
     };
     return json({
-      items: items.map((a) => ({ ...a, url: artifactUrl(a.id), thumbnail: thumbnail(a.id), ...openCommentsOf(counts, a.id) })),
+      items: items.map((a) => {
+        const col = a.collectionId === null ? null : (colRefs.get(a.collectionId) ?? null);
+        return {
+          ...a,
+          collectionId: col?.id ?? null,
+          collection: col ? { id: col.id, title: col.title, url: collectionUrl(col.id) } : null,
+          canMove: a.owner === me,
+          canRemoveFromCollection: col !== null && (a.owner === me || (activeCollectionOwner !== null && activeCollectionOwner === me)),
+          url: artifactUrl(a.id),
+          thumbnail: thumbnail(a.id),
+          ...openCommentsOf(counts, a.id),
+        };
+      }),
       next,
       thumbnails: thumbnails.available(),
     });
@@ -905,15 +1041,30 @@ export function appHandler(
     const level = requireLevel(db, viewer, id, "view");
     const version = getVersion(db, id, integerParam(url.searchParams.get("v"), "v"));
     if (!version) throw notFound();
+    const artifact = getArtifact(db, id)!;
+    const colSummary = artifact.collectionId === null ? null : describeCollection(db, viewer, artifact.collectionId);
+    const me = actingUser(viewer);
+    const sanitizedArtifact = { ...artifact, collectionId: colSummary?.id ?? null };
     return json({
-      artifact: getArtifact(db, id),
+      artifact: sanitizedArtifact,
+      collection: colSummary
+        ? {
+            id: colSummary.id,
+            title: colSummary.title,
+            url: collectionUrl(colSummary.id),
+            shared: colSummary.shared,
+            ...(colSummary.canManage ? { grants: listCollectionGrants(db, colSummary.id) } : {}),
+          }
+        : null,
+      canMove: level === "owner",
+      canRemoveFromCollection: colSummary !== null && (level === "owner" || colSummary.owner === me),
       versions: listVersions(db, id),
       manifestVersion: version.n,
       manifest: version.manifest,
       capabilities: version.capabilities,
       level,
       canEdit: atLeast(level, ACTION_LEVELS["files.write"]),
-      pinned: isPinned(db, actingUser(viewer), id),
+      pinned: isPinned(db, me, id),
       ...openCommentsOf(openCounts(db, viewer, [id]), id),
       ...(level === "owner" ? { grants: listGrants(db, id), grantLevels: GRANT_LEVELS } : {}),
     });
@@ -1335,13 +1486,19 @@ export function appHandler(
   // Creates a type: "video" artifact with a placeholder page and starts a resumable upload that
   // automatically publishes the Video Review player as v2 once the final chunk arrives.
   const createVideoArtifactRoute = async (req: Request, viewer: Viewer): Promise<Response> => {
-    const usage = 'send {"filename": "...", "contentType": "video/...", "size": <bytes>, "title"?: "...", "description"?: "..."}';
-    const { title, description, filename, contentType, size } = await readFields(
-      req, ["title", "description", "filename", "contentType", "size"], usage,
+    const usage = 'send {"filename": "...", "contentType": "video/...", "size": <bytes>, "title"?: "...", "description"?: "...", "collectionId"?: "..."}';
+    const { title, description, filename, contentType, size, collectionId } = await readFields(
+      req, ["title", "description", "filename", "contentType", "size", "collectionId"], usage,
     );
-    if (typeof filename !== "string" || typeof contentType !== "string" || typeof size !== "number" || !optionalString(title) || !optionalString(description)) {
+    if (
+      typeof filename !== "string" || typeof contentType !== "string" || typeof size !== "number"
+      || !optionalString(title) || !optionalString(description)
+      || (collectionId !== undefined && collectionId !== null && typeof collectionId !== "string")
+    ) {
       throw badRequest(usage);
     }
+    const targetColId = typeof collectionId === "string" && collectionId.trim() !== "" ? collectionId : null;
+    if (targetColId !== null) assertCanAddToCollection(db, viewer, targetColId);
     const cleanFilename = checkAssetFilename(filename);
     const cleanType = checkAssetContentType(contentType);
     if (!baseType(cleanType).startsWith("video/")) {
@@ -1365,6 +1522,7 @@ export function appHandler(
       type: "video",
       title: derivedTitle,
       description,
+      collectionId: targetColId,
       page,
       files: [],
       label: "Uploading video",
@@ -1388,12 +1546,17 @@ export function appHandler(
 
   // Creates a built-in structured artifact (docs, slides, spreadsheet, dashboard) with its viewer + data file.
   const createTypedArtifactRoute = async (req: Request, viewer: Viewer): Promise<Response> => {
-    const usage = `send {"type": "${TYPED_ARTIFACTS.join('" | "')}", "title": "...", "description"?: "...", "data"?: ...}`;
+    const usage = `send {"type": "${TYPED_ARTIFACTS.join('" | "')}", "title": "...", "description"?: "...", "data"?: ..., "collectionId"?: "..."}`;
     const raw = await readJson(req, MAX_JSON_BYTES);
-    const { type, title, description, data } = fieldsOf(raw, ["type", "title", "description", "data"], usage);
-    if (!isTypedArtifactKind(type) || typeof title !== "string" || title.trim() === "" || !optionalString(description)) {
+    const { type, title, description, data, collectionId } = fieldsOf(raw, ["type", "title", "description", "data", "collectionId"], usage);
+    if (
+      !isTypedArtifactKind(type) || typeof title !== "string" || title.trim() === "" || !optionalString(description)
+      || (collectionId !== undefined && collectionId !== null && typeof collectionId !== "string")
+    ) {
       throw badRequest(usage);
     }
+    const targetColId = typeof collectionId === "string" && collectionId.trim() !== "" ? collectionId : null;
+    if (targetColId !== null) assertCanAddToCollection(db, viewer, targetColId);
     const cleanTitle = [...title.trim()].slice(0, 120).join("");
     const built = buildTypedArtifact(type, cleanTitle, data);
     const created = await createArtifact(db, cfg, {
@@ -1402,6 +1565,7 @@ export function appHandler(
       type: built.type,
       title: cleanTitle,
       description,
+      collectionId: targetColId,
       page: built.page,
       files: built.files,
       capabilities: built.capabilities,
@@ -1524,7 +1688,7 @@ export function appHandler(
     // The pages are the same for every artifact id: the shell asks the API, so whether an id exists
     // is never told here.
     if (path === "/people") requireBuiltin();
-    const page = path === "/" ? ui.gallery
+    const page = path === "/" || /^\/c\/[^/]+$/.test(path) ? ui.gallery
       : /^\/a\/[^/]+$/.test(path) ? ui.viewer
       : path === "/account" ? ui.account
       : path === "/models" ? ui.models
@@ -1567,6 +1731,7 @@ export function appHandler(
     if (path === "/api/updates" || path.startsWith("/api/updates/")) return updates(req, server, path.slice("/api/updates".length), viewer);
     if (path === "/api/models" || path.startsWith("/api/models/")) return models(req, path.slice("/api/models".length), viewer);
     if (path === "/api/webhooks" || path.startsWith("/api/webhooks/")) return webhooks(req, url, path.slice("/api/webhooks".length), viewer);
+    if (path === "/api/collections" || path.startsWith("/api/collections/")) return collectionsRoute(req, url, path.slice("/api/collections".length), viewer);
     if (path === "/api/comments/waiting") return byMethod(req, { GET: () => waiting(viewer) });
     if (path === "/api/artifacts") {
       return byMethod(req, { GET: () => list(url, viewer), POST: () => create(req, viewer) });
@@ -1624,6 +1789,8 @@ export function appHandler(
         return byMethod(req, { POST: () => restore(id, viewer) });
       case "grants":
         return byMethod(req, { PUT: () => putGrants(req, id, viewer) });
+      case "collection":
+        return byMethod(req, { PUT: () => putArtifactCollection(req, id, viewer) });
       case "permissions":
         return byMethod(req, { GET: () => listPermissionsRoute(url, id, viewer) });
       case "sample":

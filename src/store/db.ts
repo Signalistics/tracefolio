@@ -120,6 +120,25 @@ const MIGRATIONS: string[] = [
     expires_at TEXT NOT NULL
   );
   CREATE INDEX asset_uploads_artifact ON asset_uploads (artifact_id);`,
+  // 20: collections (folders of artifacts) and their share grants, which inherit down to member artifacts.
+  `CREATE TABLE collections (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX collections_owner ON collections (owner);
+  CREATE TABLE collection_grants (
+    collection_id TEXT NOT NULL REFERENCES collections (id) ON DELETE CASCADE,
+    principal TEXT NOT NULL,
+    level TEXT NOT NULL,
+    PRIMARY KEY (collection_id, principal)
+  );
+  CREATE INDEX collection_grants_principal ON collection_grants (principal);
+  ALTER TABLE artifacts ADD COLUMN collection_id TEXT REFERENCES collections (id) ON DELETE SET NULL;
+  CREATE INDEX artifacts_collection ON artifacts (collection_id);`,
 ];
 
 const BUSY_MS = 5000;

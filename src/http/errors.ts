@@ -8,6 +8,7 @@ import { AssetError } from "../domain/assets";
 import { CapabilityError } from "../domain/capabilities";
 import { CdnError } from "../domain/cdn";
 import { ClientGoneError } from "../domain/clientgone";
+import { CollectionError, type CollectionErrorCode } from "../domain/collections";
 import { CommentError, type CommentErrorCode } from "../domain/comments/errors";
 import { DictationError } from "../domain/dictation";
 import { ModelError, type ModelErrorCode } from "../domain/models/errors";
@@ -67,6 +68,10 @@ const COMMENT_STATUS: Record<CommentErrorCode, number> = {
   not_found: 404, forbidden: 403, needs_person: 403, invalid: 400, limit: 409, busy: 409, conflict: 409,
 };
 
+const COLLECTION_STATUS: Record<CollectionErrorCode, number> = {
+  bad_request: 400, not_found: 404, forbidden: 403,
+};
+
 const WEBHOOK_STATUS: Record<WebhookErrorCode, number> = {
   bad_request: 400, not_found: 404, conflict: 409, limit: 409, secret_unreadable: 409,
 };
@@ -92,6 +97,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof TtsError) return errorResponse(e.status, e.code, e.message);
   if (e instanceof DictationError) return errorResponse(e.status, e.code, e.message);
   if (e instanceof CommentError) return errorResponse(COMMENT_STATUS[e.code], e.code, e.code === "not_found" ? NOT_FOUND_MESSAGE : e.message);
+  if (e instanceof CollectionError) return errorResponse(COLLECTION_STATUS[e.code], e.code, e.code === "not_found" ? NOT_FOUND_MESSAGE : e.message);
   if (e instanceof WebhookError) return errorResponse(WEBHOOK_STATUS[e.code], e.code, e.message);
   if (e instanceof DuplicateTokenError) return errorResponse(409, e.code, e.message);
   if (e instanceof UploadError) return errorResponse(UPLOAD_STATUS[e.code], e.code, e.message, {}, e.extra);

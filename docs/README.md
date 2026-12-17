@@ -26,6 +26,26 @@ comment threads it has (`1 comment`, `3 comments`), and nothing when there are n
 Click an artifact to open it in the viewer, where the top bar has its version picker, **Share** and
 **Export**, and **Comment** and **Comments** if you can comment.
 
+## Collections
+
+Collections group related artifacts into folders. Each artifact lives in at most one collection
+(moving it moves it between folders), and deleting a collection moves its artifacts back to the
+library without deleting them.
+
+- **Organize in the gallery or viewer.** Create a collection from **New → New collection** or
+  **+ New collection** in the gallery. Drag an artifact card onto a folder card to file it, or use
+  **File / Move** on any card or the folder button in the viewer's top bar. Click a collection to
+  open it at `/c/<id>`; artifacts created or videos uploaded while inside a collection land there
+  automatically.
+- **Share a whole folder.** A collection's owner can click **Share** to grant access to a person,
+  a group or everyone signed in at `view`, `comment`, `interact` or `admin`. People shared on a
+  collection inherit at least that access level on every artifact inside it (the higher of a direct
+  artifact grant and the collection grant applies). Only an artifact's owner can place it into a
+  collection, and they also need `admin` (Editor) or owner access on the target collection.
+- **CLI and MCP.** Manage collections with `folio collections`, `folio collection create|show|rename|delete|share|add|remove`,
+  `folio move <artifact> <collection|none>`, `folio publish --collection <id>`, `folio list --collection <id>`,
+  and the `collections`, `manage_collection`, `move_artifact`, and `share_collection` MCP tools.
+
 ## Share
 
 Open the artifact and click **Share**. Pick a person, a group or everyone signed in, and a level:
@@ -387,7 +407,8 @@ claude mcp add folio -- folio mcp
 ```
 
 The tools are `publish`, `read`, `list`, `delete`, `restore`, `pin`, `unpin`, `export`, `share`,
-`data`, and for comments `read_comments`, `add_comment`, `reply_comment` and `resolve_comment` (see
+`data`, `collections`, `manage_collection`, `move_artifact`, `share_collection`, and for comments
+`read_comments`, `add_comment`, `reply_comment` and `resolve_comment` (see
 [Leave for an agent](#leave-for-an-agent)). They take the same inputs as the commands (an artifact
 is its id or its link) and act with the rights of the person who made the token. `publish` never
 overwrites a newer version: it saves the live files beside your page and says which version is live.

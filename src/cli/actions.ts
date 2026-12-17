@@ -6,11 +6,11 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { pathProblem } from "../domain/db/paths";
 import { DB_LEVELS } from "../domain/db/rules";
-import { artifactIdFrom } from "../domain/ids";
+import { artifactIdFrom, collectionIdFrom } from "../domain/ids";
 import { safePath } from "../domain/paths";
 import { isObject } from "../domain/values";
 import {
-  FolioApiError, type ArtifactSummary, type CommentView, type Details, type FileUpload, type FolioClient, type Grant, type ThreadView, type WaitingItem,
+  FolioApiError, type ArtifactSummary, type CollectionInfo, type CommentView, type Details, type FileUpload, type FolioClient, type Grant, type ThreadView, type WaitingItem,
 } from "./client";
 import { loadState, recordPublish, type Env, type Published } from "./state";
 
@@ -35,6 +35,13 @@ export const DATA_VERBS: Record<string, { method: string; kind: "document" | "co
 // A bare id, or a link whose path ends /a/<id> (what publish prints and the viewer shows).
 export function artifactId(value: string, what = "an artifact id or a link ending /a/<id>"): string {
   const id = artifactIdFrom(value);
+  if (id === null) throw new UsageError(`expected ${what}, got ${JSON.stringify(value)}`);
+  return id;
+}
+
+// A bare id, or a link whose path ends /c/<id>.
+export function collectionId(value: string, what = "a collection id or a link ending /c/<id>"): string {
+  const id = collectionIdFrom(value);
   if (id === null) throw new UsageError(`expected ${what}, got ${JSON.stringify(value)}`);
   return id;
 }
@@ -151,6 +158,9 @@ export async function publishPage(
   try {
     const result = await api.publish(id, base, pageBlob, details, files);
     recordPublish(env, page, { id, version: result.version });
+    if (details.collectionId !== undefined) {
+      await api.moveArtifact(id, details.collectionId);
+    }
     return { kind: "published", id, version: result.version, url: result.url };
   } catch (err) {
     if (err instanceof FolioApiError && err.code === "conflict") {
@@ -175,6 +185,9 @@ const oneLine = (text: string): string => text.replace(/[\t\r\n]+/g, " ");
 
 // One artifact as one tab-separated line: id, last update, title, link.
 export const artifactLine = (a: ArtifactSummary): string => `${a.id}\t${a.updatedAt}\t${oneLine(a.title)}\t${a.url}`;
+
+// One collection as one tab-separated line: id, artifact count, title, link.
+export const collectionLine = (c: CollectionInfo): string => `${c.id}\t${c.artifactCount}\t${oneLine(c.title)}\t${c.url}`;
 
 export const moreArtifacts = (limitName = "--limit"): string => `more artifacts match; raise ${limitName} (at most 200)`;
 
@@ -245,6 +258,15 @@ export async function shareWith(api: FolioClient, id: string, principal: string,
   if (shown.grants === undefined) throw new FolioApiError(403, "not_owner", "only the owner can change who an artifact is shared with");
   const kept = shown.grants.filter((g) => g.principal !== principal);
   return api.setGrants(id, level === "none" ? kept : [...kept, { principal, level }]);
+}
+
+// Sets one principal's level on a collection (`none` removes it), keeping the other grants.
+export async function shareCollectionWith(api: FolioClient, id: string, principal: string, level: string): Promise<Grant[]> {
+  checkShareLevel(level);
+  const shown = await api.showCollection(id);
+  if (shown.grants === undefined) throw new FolioApiError(403, "not_owner", "only the collection owner can change who it is shared with");
+  const kept = shown.grants.filter((g) => g.principal !== principal);
+  return api.setCollectionGrants(id, level === "none" ? kept : [...kept, { principal, level }]);
 }
 
 // One grant as one tab-separated line: who, level.

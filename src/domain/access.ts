@@ -56,16 +56,53 @@ function principalsOf(viewer: Viewer): string[] {
   return [`user:${name}`, ...groups.map((g) => `group:${g}`), "everyone"];
 }
 
+function higher(a: Level | null, b: Level | null): Level | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return rank(b) > rank(a) ? b : a;
+}
+
 // Null when the viewer has no access, the artifact does not exist, or it is in the trash.
+// Access is the highest of direct grants and any grant inherited from the artifact's collection
+// (a collection's owner gets Editor/`admin` access on another person's artifact filed in their collection).
 export function levelFor(db: Database, viewer: Viewer, artifactId: string): Level | null {
   const artifact = getArtifact(db, artifactId);
   if (!artifact || artifact.deletedAt !== null) return null;
-  if (artifact.owner === subject(viewer).name) return "owner";
+  const user = subject(viewer).name;
+  if (artifact.owner === user) return "owner";
+  const principals = JSON.stringify(principalsOf(viewer));
   const rows = db
     .query("SELECT level FROM grants WHERE artifact_id = ? AND principal IN (SELECT value FROM json_each(?))")
-    .all(artifactId, JSON.stringify(principalsOf(viewer))) as { level: Level }[];
+    .all(artifactId, principals) as { level: Level }[];
   let best: Level | null = null;
-  for (const { level } of rows) if (best === null || rank(level) > rank(best)) best = level;
+  for (const { level } of rows) best = higher(best, level);
+  if (artifact.collectionId !== null) {
+    const col = db.query("SELECT owner FROM collections WHERE id = ?").get(artifact.collectionId) as { owner: string } | null;
+    if (col) {
+      if (col.owner === user) {
+        best = higher(best, "admin");
+      } else {
+        const colRows = db
+          .query("SELECT level FROM collection_grants WHERE collection_id = ? AND principal IN (SELECT value FROM json_each(?))")
+          .all(artifact.collectionId, principals) as { level: Level }[];
+        for (const { level } of colRows) best = higher(best, level);
+      }
+    }
+  }
+  return best;
+}
+
+// Null when the viewer has no access or the collection does not exist.
+export function collectionLevelFor(db: Database, viewer: Viewer, collectionId: string): Level | null {
+  const col = db.query("SELECT owner FROM collections WHERE id = ?").get(collectionId) as { owner: string } | null;
+  if (!col) return null;
+  const user = subject(viewer).name;
+  if (col.owner === user) return "owner";
+  const rows = db
+    .query("SELECT level FROM collection_grants WHERE collection_id = ? AND principal IN (SELECT value FROM json_each(?))")
+    .all(collectionId, JSON.stringify(principalsOf(viewer))) as { level: Level }[];
+  let best: Level | null = null;
+  for (const { level } of rows) best = higher(best, level);
   return best;
 }
 
@@ -76,7 +113,7 @@ export function ownerOf(db: Database, artifactId: string): string | null {
 
 // `kept` are the principals the artifact is shared with now: a user already shared with stays
 // shareable even when `isPerson` no longer knows them (an instance that moved to built-in accounts).
-function checkGrants(owner: string, grants: Grant[], isPerson: (name: string) => boolean, kept: Set<string>): void {
+function checkGrants(owner: string, grants: Grant[], isPerson: (name: string) => boolean, kept: Set<string>, what = "artifact"): void {
   const seen = new Set<string>();
   for (const { principal, level } of grants) {
     if (typeof principal !== "string" || !PRINCIPAL.test(principal)) {
@@ -85,7 +122,7 @@ function checkGrants(owner: string, grants: Grant[], isPerson: (name: string) =>
     if (!(GRANT_LEVELS as readonly string[]).includes(level)) {
       throw new GrantError(`level must be one of ${GRANT_LEVELS.join(", ")}, got ${JSON.stringify(level)}`);
     }
-    if (principal === `user:${owner}`) throw new GrantError(`${principal} owns this artifact and needs no grant`);
+    if (principal === `user:${owner}`) throw new GrantError(`${principal} owns this ${what} and needs no grant`);
     if (seen.has(principal)) throw new GrantError(`${principal} is listed twice`);
     if (principal.startsWith("user:") && !kept.has(principal) && !isPerson(principal.slice("user:".length))) {
       throw new GrantError(`there is no one named "${principal.slice("user:".length)}" to share with`, "unknown_person");
@@ -110,36 +147,77 @@ export function setGrants(db: Database, artifactId: string, grants: Grant[], isP
   emitChange(artifactId, { type: "access" });
 }
 
+// Replaces a collection's whole grant set and advances the access epoch of every artifact inside it,
+// so existing view links and open streams immediately reflect the new inherited permissions.
+export function setCollectionGrants(db: Database, collectionId: string, grants: Grant[], isPerson: (name: string) => boolean): void {
+  const affected = db.transaction(() => {
+    const col = db.query("SELECT owner FROM collections WHERE id = ?").get(collectionId) as { owner: string } | null;
+    if (!col) throw new NotFoundError(collectionId);
+    checkGrants(col.owner, grants, isPerson, new Set(listCollectionGrants(db, collectionId).map((g) => g.principal)), "collection");
+    db.query("DELETE FROM collection_grants WHERE collection_id = ?").run(collectionId);
+    const insert = db.query("INSERT INTO collection_grants (collection_id, principal, level) VALUES (?, ?, ?)");
+    for (const { principal, level } of grants) insert.run(collectionId, principal, level);
+    const rows = db.query("UPDATE artifacts SET access_epoch = access_epoch + 1 WHERE collection_id = ? RETURNING id").all(collectionId) as { id: string }[];
+    return rows.map((r) => r.id);
+  }).immediate();
+  for (const id of affected) emitChange(id, { type: "access" });
+}
+
 // Moves everything `from` owns to `to`, for work a person left behind; returns how many artifacts
 // moved. `to` must be a person (isPerson: accounts.ts personExists, for the instance's mode). A grant
-// to `to` on a moved artifact goes, since an owner holds none; every other grant stays. Ownership is
-// the only way in: an instance admin opens no one else's artifacts, so this is how their work changes hands.
+// to `to` on a moved artifact or collection goes, since an owner holds none; every other grant stays.
+// Ownership is the only way in: an instance admin opens no one else's artifacts, so this is how their work changes hands.
 export function transferArtifacts(db: Database, from: string, to: string, isPerson: (name: string) => boolean): number {
   if (from === to) throw new Error(`"${from}" already owns their artifacts`);
   if (!isPerson(to)) throw new Error(`there is no one named ${JSON.stringify(to)} to receive them`);
-  const moved = db.transaction(() => {
+  const { moved, affected } = db.transaction(() => {
     const ids = reassignOwner(db, from, to);
     const drop = db.query("DELETE FROM grants WHERE artifact_id = ? AND principal = ?");
     for (const id of ids) drop.run(id, `user:${to}`);
-    return ids;
+    const colRows = db.query("UPDATE collections SET owner = ? WHERE owner = ? RETURNING id").all(to, from) as { id: string }[];
+    const colIds = colRows.map((r) => r.id);
+    const dropCol = db.query("DELETE FROM collection_grants WHERE collection_id = ? AND principal = ?");
+    const affectedSet = new Set<string>(ids);
+    for (const colId of colIds) {
+      dropCol.run(colId, `user:${to}`);
+      const bumped = db.query("UPDATE artifacts SET access_epoch = access_epoch + 1 WHERE collection_id = ? RETURNING id").all(colId) as { id: string }[];
+      for (const r of bumped) affectedSet.add(r.id);
+    }
+    return { moved: ids, affected: [...affectedSet] };
   }).immediate();
-  for (const id of moved) emitChange(id, { type: "access" });
+  for (const id of affected) emitChange(id, { type: "access" });
   return moved.length;
 }
 
-// How many grants name the user. Grants to groups and to everyone do not name a person.
+// How many grants (artifact or collection) name the user. Grants to groups and to everyone do not name a person.
 export function countGrantsToUser(db: Database, user: string): number {
-  return (db.query("SELECT count(*) AS n FROM grants WHERE principal = ?").get(`user:${user}`) as { n: number }).n;
+  const principal = `user:${user}`;
+  const a = (db.query("SELECT count(*) AS n FROM grants WHERE principal = ?").get(principal) as { n: number }).n;
+  const c = (db.query("SELECT count(*) AS n FROM collection_grants WHERE principal = ?").get(principal) as { n: number }).n;
+  return a + c;
 }
 
-// Ids of every non-trashed artifact the viewer owns or holds any grant on.
+export function countCollectionsOwnedBy(db: Database, owner: string): number {
+  return (db.query("SELECT count(*) AS n FROM collections WHERE owner = ?").get(owner) as { n: number }).n;
+}
+
+// Ids of every non-trashed artifact the viewer owns, holds a direct grant on, or reaches via a collection.
 export function visibleIds(db: Database, viewer: Viewer): string[] {
+  const user = subject(viewer).name;
+  const principals = JSON.stringify(principalsOf(viewer));
   const rows = db
     .query(
-      `SELECT id FROM artifacts WHERE deleted_at IS NULL AND (owner = ? OR id IN (
-         SELECT artifact_id FROM grants WHERE principal IN (SELECT value FROM json_each(?))))`,
+      `SELECT id FROM artifacts WHERE deleted_at IS NULL AND (
+         owner = ?
+         OR id IN (SELECT artifact_id FROM grants WHERE principal IN (SELECT value FROM json_each(?)))
+         OR collection_id IN (
+           SELECT id FROM collections WHERE owner = ?
+           UNION
+           SELECT collection_id FROM collection_grants WHERE principal IN (SELECT value FROM json_each(?))
+         )
+       )`,
     )
-    .all(subject(viewer).name, JSON.stringify(principalsOf(viewer))) as { id: string }[];
+    .all(user, principals, user, principals) as { id: string }[];
   return rows.map((r) => r.id);
 }
 
@@ -149,7 +227,31 @@ export function ownedIds(db: Database, viewer: Viewer): string[] {
   return rows.map((r) => r.id);
 }
 
+// Ids of every collection the viewer owns or holds any grant on.
+export function visibleCollectionIds(db: Database, viewer: Viewer): string[] {
+  const user = subject(viewer).name;
+  const principals = JSON.stringify(principalsOf(viewer));
+  const rows = db
+    .query(
+      `SELECT id FROM collections WHERE owner = ? OR id IN (
+         SELECT collection_id FROM collection_grants WHERE principal IN (SELECT value FROM json_each(?)))`,
+    )
+    .all(user, principals) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+// Ids of every collection the viewer owns.
+export function ownedCollectionIds(db: Database, viewer: Viewer): string[] {
+  const rows = db.query("SELECT id FROM collections WHERE owner = ?").all(actingUser(viewer)) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
 // The artifact's grant set, in a stable order. The caller has already established the viewer may see it.
 export function listGrants(db: Database, artifactId: string): Grant[] {
   return db.query("SELECT principal, level FROM grants WHERE artifact_id = ? ORDER BY principal").all(artifactId) as Grant[];
+}
+
+// The collection's grant set, in a stable order. The caller has already established the viewer may see it.
+export function listCollectionGrants(db: Database, collectionId: string): Grant[] {
+  return db.query("SELECT principal, level FROM collection_grants WHERE collection_id = ? ORDER BY principal").all(collectionId) as Grant[];
 }

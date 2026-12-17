@@ -28,6 +28,8 @@
     </span>
     <span id="folio-picker" class="picker" hidden></span>
     <select id="folio-version" class="field" aria-label="Version" disabled></select>
+    <button id="folio-collection" class="button small plain" type="button" hidden></button>
+    <a id="folio-collection-link" class="button small plain" href="/" hidden></a>
     <button id="folio-pin" class="button small plain" type="button" aria-pressed="false" disabled>Pin</button>
     <button id="folio-reload" class="button small plain" type="button" title="Reload the page" disabled>Reload</button>
     <button id="folio-permissions" class="button small plain" type="button" hidden>Permissions</button>
@@ -92,6 +94,7 @@
 </main>
 <dialog id="folio-share-dialog" class="dialog" aria-labelledby="folio-share-heading">
   <h2 id="folio-share-heading">Share</h2>
+  <p id="folio-share-collection-note" class="muted share-collection-note" hidden></p>
   <p id="folio-share-empty" class="muted">Only you can see this.</p>
   <ul id="folio-grants" class="grants"></ul>
   <div class="grant-add">
@@ -140,6 +143,19 @@
   <div class="dialog-foot">
     <p id="folio-permissions-status" class="muted" role="status"></p>
     <button id="folio-permissions-close" class="button" type="button">Done</button>
+  </div>
+</dialog>
+<dialog id="folio-move-dialog" class="dialog" aria-labelledby="folio-move-heading">
+  <h2 id="folio-move-heading" data-move-heading>Move to collection</h2>
+  <p class="muted" data-move-lead></p>
+  <div class="move-list" data-move-list></div>
+  <form class="move-create" data-move-create-form>
+    <input class="field" type="text" placeholder="New collection name…" maxlength="120" autocomplete="off" data-move-create-title>
+    <button class="button primary" type="submit" data-move-create-submit>Create &amp; move</button>
+  </form>
+  <div class="dialog-foot">
+    <p class="muted" role="status" data-move-status></p>
+    <button class="button" type="button" data-move-close>Close</button>
   </div>
 </dialog>
 </body>

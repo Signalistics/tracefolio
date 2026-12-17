@@ -7,6 +7,8 @@ const ID_LENGTH = 22;
 export const ARTIFACT_ID = /^[0-9A-Za-z]{22}$/;
 // A link to an artifact: an http(s) URL whose path ends /a/<id> (what publish prints and the viewer shows).
 const ARTIFACT_LINK_PATH = /\/a\/([0-9A-Za-z]{22})\/?$/;
+// A link to a collection: an http(s) URL whose path ends /c/<id>.
+const COLLECTION_LINK_PATH = /\/c\/([0-9A-Za-z]{22})\/?$/;
 // Largest multiple of 62 that fits in a byte; bytes at or above it are redrawn so each
 // character is uniform (256 % 62 != 0).
 const UNBIASED_LIMIT = 248;
@@ -47,4 +49,17 @@ export function artifactIdFrom(ref: string): string | null {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   return ARTIFACT_LINK_PATH.exec(url.pathname)?.[1] ?? null;
+}
+
+// The collection id a reference names: a bare 22-char base62 id, or a link whose path ends /c/<id>.
+export function collectionIdFrom(ref: string): string | null {
+  if (ARTIFACT_ID.test(ref)) return ref;
+  let url: URL;
+  try {
+    url = new URL(ref);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  return COLLECTION_LINK_PATH.exec(url.pathname)?.[1] ?? null;
 }

@@ -32,6 +32,7 @@ export type ArtifactMeta = {
   description: string | null;
   icon: string | null;
   type: string | null;
+  collectionId: string | null;
   currentVersion: number;
   createdAt: string;
   updatedAt: string;
@@ -62,7 +63,7 @@ type Details = {
 // `fetcher` is how CDN references are downloaded at publish; tests pass a fake, production leaves it out.
 // `type` names an Artifact type (docs, design...); it is set when the artifact is made and a plain page has none.
 export type CreateInput = Details & {
-  owner: string; author: string; page: Uint8Array; files: FileIn[]; type?: string; fetcher?: Fetcher;
+  owner: string; author: string; page: Uint8Array; files: FileIn[]; type?: string; collectionId?: string | null; fetcher?: Fetcher;
 };
 export type PublishInput = Details & {
   author: string;
@@ -311,7 +312,7 @@ async function storeFiles(cfg: Config, incoming: Incoming[], held: string[]): Pr
 
 type ArtifactRow = {
   id: string; owner: string; title: string; description: string | null; icon: string | null;
-  type: string | null; current_version: number; created_at: string; updated_at: string; deleted_at: string | null;
+  type: string | null; collection_id: string | null; current_version: number; created_at: string; updated_at: string; deleted_at: string | null;
 };
 type VersionRow = {
   n: number; author: string; label: string | null; created_at: string; manifest: string; capabilities: string | null;
@@ -320,7 +321,7 @@ type VersionRow = {
 function toMeta(row: ArtifactRow): ArtifactMeta {
   return {
     id: row.id, owner: row.owner, title: row.title, description: row.description, icon: row.icon, type: row.type,
-    currentVersion: row.current_version, createdAt: row.created_at, updatedAt: row.updated_at, deletedAt: row.deleted_at,
+    collectionId: row.collection_id ?? null, currentVersion: row.current_version, createdAt: row.created_at, updatedAt: row.updated_at, deletedAt: row.deleted_at,
   };
 }
 
@@ -392,7 +393,7 @@ export function listVersions(db: Database, id: string): VersionSummary[] {
 export function listArtifacts(
   db: Database,
   ids: string[] | "all",
-  opts: { q?: string; limit: number; cursor?: string },
+  opts: { q?: string; limit: number; cursor?: string; collectionId?: string; excludeCollectionIds?: string[] },
 ): { items: ArtifactMeta[]; next: string | null } {
   if (!Number.isSafeInteger(opts.limit) || opts.limit < 1) throw new RangeError(`limit must be a positive integer, got ${opts.limit}`);
   const where = ["deleted_at IS NULL"];
@@ -400,6 +401,14 @@ export function listArtifacts(
   if (ids !== "all") {
     where.push("id IN (SELECT value FROM json_each(?))"); // one parameter, so no cap on how many ids
     params.push(JSON.stringify(ids));
+  }
+  if (opts.collectionId !== undefined) {
+    where.push("collection_id = ?");
+    params.push(opts.collectionId);
+  }
+  if (opts.excludeCollectionIds !== undefined && opts.excludeCollectionIds.length > 0) {
+    where.push("(collection_id IS NULL OR collection_id NOT IN (SELECT value FROM json_each(?)))");
+    params.push(JSON.stringify(opts.excludeCollectionIds));
   }
   const q = opts.q?.trim();
   if (q) {
@@ -459,10 +468,14 @@ export async function createArtifact(
     const now = new Date().toISOString();
     const title = resolveTitle(input.page, input.title, "Untitled");
     let queued = 0;
+    const collectionId = input.collectionId ?? null;
     db.transaction(() => {
       db.query(
-        "INSERT INTO artifacts (id, owner, title, description, icon, type, current_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-      ).run(id, input.owner, title, input.description ?? null, input.icon ?? null, input.type ?? null, now, now);
+        "INSERT INTO artifacts (id, owner, title, description, icon, type, collection_id, current_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+      ).run(id, input.owner, title, input.description ?? null, input.icon ?? null, input.type ?? null, collectionId, now, now);
+      if (collectionId !== null) {
+        db.query("UPDATE collections SET updated_at = ? WHERE id = ?").run(now, collectionId);
+      }
       insertVersion(db, id, 1, input.author, input.label, now, manifest, capabilities);
       queued = enqueueWebhookEventInTx(db, cfg.publicAppOrigin, "artifact.created", {
         artifactId: id,

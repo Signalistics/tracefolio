@@ -8,8 +8,8 @@ import { z } from "zod";
 import { randomBase62 } from "../domain/ids";
 import { INDEX_FILE } from "../domain/paths";
 import {
-  actOnArtifact, addComment, artifactId, artifactLine, AS_LEVELS, checkDataCall, checkShareLevel, conflictMessage, dataCall, DATA_VERBS, dataText, exportToFile, grantLine, ID_ACTIONS,
-  moreArtifacts, publishPage, publishTarget, refuseExisting, replyComment, requireFile, resolveComment, SHARE_LEVELS_OR_NONE, shareWith, sharePrincipal, threadLine, threadReading, UsageError, uploadFor,
+  actOnArtifact, addComment, artifactId, artifactLine, AS_LEVELS, checkDataCall, checkShareLevel, collectionId, collectionLine, conflictMessage, dataCall, DATA_VERBS, dataText, exportToFile, grantLine, ID_ACTIONS,
+  moreArtifacts, publishPage, publishTarget, refuseExisting, replyComment, requireFile, resolveComment, SHARE_LEVELS_OR_NONE, shareCollectionWith, shareWith, sharePrincipal, threadLine, threadReading, UsageError, uploadFor,
   waitingLines, writeNew, zipNote, type Mark,
 } from "./actions";
 import { FolioApiError, FolioClient } from "./client";
@@ -41,6 +41,7 @@ function textOf(data: Uint8Array): string | null {
 }
 
 const url = z.string().describe("the artifact's id, or a link ending /a/<id>");
+const collectionRef = z.string().describe("the collection's id, or a link ending /c/<id>");
 
 const TAG_LENGTH = 8;
 
@@ -90,13 +91,15 @@ export function folioMcpServer(env: Env): McpServer {
     base: z.number().int().positive().optional().describe("the version your page is based on; normally remembered from the last publish"),
     title: z.string().optional(), description: z.string().optional(), icon: z.string().optional().describe("one short word naming the icon"),
     label: z.string().optional().describe("a note on this version"),
+    collection: collectionRef.optional().describe("place the artifact into this collection (id or /c/<id> link)"),
     capabilities: z.record(z.string(), z.unknown()).optional().describe('what the page may use, as an object, e.g. {"db":{}} for shared data'),
   }, async (a) => {
     const page = realpathSync(requireFile(a.file_path));
     const files = Object.entries(a.files ?? {}).map(([published, local]) => uploadFor(published, local));
     const urlId = a.url === undefined ? undefined : artifactId(a.url, "url as an artifact id or a link ending /a/<id>");
+    const colId = a.collection === undefined ? undefined : collectionId(a.collection, "collection as a collection id or a link ending /c/<id>");
     publishTarget(env, page, urlId, a.base); // a bad base is refused before the config is read
-    const details = { title: a.title, description: a.description, icon: a.icon, label: a.label, capabilities: a.capabilities };
+    const details = { title: a.title, description: a.description, icon: a.icon, label: a.label, collectionId: colId, capabilities: a.capabilities };
     const outcome = await publishPage(client(), env, { page, files, details, urlId, base: a.base });
     if (outcome.kind === "conflict") return ok(`conflict: ${conflictMessage(outcome, "base")}`);
     return `published ${outcome.url} (version ${outcome.version})`;
@@ -122,13 +125,88 @@ export function folioMcpServer(env: Env): McpServer {
   });
 
   tool("list", "List artifacts, one per line: id, last update, title, link.", {
-    scope: z.string().optional().describe("which artifacts: mine (default), shared, all, pinned, ..."), q: z.string().optional().describe("text to search for"),
+    scope: z.string().optional().describe("which artifacts: mine (default), shared, all, pinned, ..."),
+    collection: collectionRef.optional().describe("list artifacts inside this collection only"),
+    unfiled: z.boolean().optional().describe("when true (and no collection is named), omit artifacts inside visible collections of this scope"),
+    q: z.string().optional().describe("text to search for"),
     limit: z.number().int().positive().optional().describe("at most this many (the server caps it)"),
   }, async (a) => {
-    const result = await client().list({ scope: a.scope, q: a.q, limit: a.limit });
+    const colId = a.collection === undefined ? undefined : collectionId(a.collection, "collection as a collection id or a link ending /c/<id>");
+    const result = await client().list({ scope: a.scope, collection: colId, unfiled: a.unfiled === true ? true : undefined, q: a.q, limit: a.limit });
     const lines = result.items.map(artifactLine);
     if (result.next !== null) lines.push(moreArtifacts("limit"));
     return lines.length === 0 ? "no artifacts match" : lines.join("\n");
+  });
+
+  // ---- collections ----
+
+  tool("collections", "List collections (folders of artifacts), one per line: id, artifact count, title, link. Give collection to inspect one collection with its grants and member artifacts.", {
+    scope: z.string().optional().describe("mine (default), shared, or all"),
+    q: z.string().optional().describe("filter collections by title or description"),
+    collection: collectionRef.optional().describe("inspect this one collection and list its artifacts"),
+  }, async (a) => {
+    const api = client();
+    if (a.collection !== undefined) {
+      const id = collectionId(a.collection);
+      const [shown, items] = await Promise.all([api.showCollection(id), api.list({ collection: id, limit: 200 })]);
+      const lines = [collectionLine(shown.collection)];
+      if (shown.collection.description) lines.push(`description:\t${shown.collection.description}`);
+      if (shown.grants && shown.grants.length > 0) {
+        for (const g of shown.grants) lines.push(`grant:\t${grantLine(g)}`);
+      }
+      for (const item of items.items) lines.push(artifactLine(item));
+      return lines.join("\n");
+    }
+    const cols = await api.listCollections({ scope: a.scope, q: a.q });
+    return cols.length === 0 ? "no collections match" : cols.map(collectionLine).join("\n");
+  });
+
+  tool("manage_collection", "Create, update (rename/description), or delete a collection. Deleting a collection unfiles its artifacts without deleting them.", {
+    action: z.enum(["create", "update", "delete"]),
+    collection: collectionRef.optional().describe("required for update and delete"),
+    title: z.string().optional().describe("collection title (required for create)"),
+    description: z.string().nullable().optional().describe("optional description (pass null on update to clear)"),
+  }, async (a) => {
+    const api = client();
+    if (a.action === "create") {
+      if (typeof a.title !== "string" || a.title.trim() === "") throw new UsageError("create requires a non-empty title");
+      const created = await api.createCollection({ title: a.title, ...(typeof a.description === "string" ? { description: a.description } : {}) });
+      return collectionLine(created);
+    }
+    if (a.collection === undefined) throw new UsageError(`${a.action} requires collection`);
+    const id = collectionId(a.collection);
+    if (a.action === "delete") {
+      const res = await api.deleteCollection(id);
+      return `deleted ${id} (unfiled ${res.unfiled})`;
+    }
+    if (a.title === undefined && a.description === undefined) throw new UsageError("update requires title and/or description");
+    const updated = await api.updateCollection(id, {
+      ...(a.title !== undefined ? { title: a.title } : {}),
+      ...(a.description !== undefined ? { description: a.description } : {}),
+    });
+    return collectionLine(updated);
+  });
+
+  tool("move_artifact", "Move an artifact into a collection, or pass collection: null to remove it from its collection (unfile it). Moving an artifact into a collection shares it with everyone on that collection, so only the artifact owner can move it in.", {
+    url,
+    collection: collectionRef.nullable().describe("destination collection id or /c/<id> link, or null to unfile"),
+  }, async (a) => {
+    const id = artifactId(a.url);
+    const targetId = a.collection === null ? null : collectionId(a.collection);
+    const moved = await client().moveArtifact(id, targetId);
+    return moved.collection === null ? `unfiled ${id}` : `moved ${id} -> ${moved.collection.id}\t${moved.collection.title}`;
+  });
+
+  tool("share_collection", "Share a collection with one user, group, or everyone at a level (none removes the share). People shared on a collection inherit at least that access level on every artifact inside it. Owner only.", {
+    collection: collectionRef,
+    user: z.string().optional(), group: z.string().optional(), everyone: z.boolean().optional(),
+    level: z.enum(SHARE_LEVELS_OR_NONE as [string, ...string[]]),
+  }, async (a) => {
+    const id = collectionId(a.collection);
+    const principal = sharePrincipal({ user: a.user, group: a.group, everyone: a.everyone });
+    const level = checkShareLevel(a.level);
+    const grants = await shareCollectionWith(client(), id, principal, level);
+    return grants.length === 0 ? "no grants" : grants.map(grantLine).join("\n");
   });
 
   const ID_DESCRIPTIONS: Record<string, string> = {

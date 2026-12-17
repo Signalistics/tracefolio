@@ -9,8 +9,8 @@ import { mediaType } from "../domain/mediatype";
 import { INDEX_FILE } from "../domain/paths";
 import { isObject } from "../domain/values";
 import {
-  actOnArtifact, addComment, artifactId, artifactLine, checkDataCall, checkShareLevel, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, dataText, exportToFile, grantLine, isDataVerb, moreArtifacts,
-  publishPage, publishTarget, refuseExisting, replyComment, requireFile, resolveComment, shareWith, sharePrincipal, threadLine, threadReading, UsageError, unmarked, uploadFor, waitForComments, waitingLines, writeNew,
+  actOnArtifact, addComment, artifactId, artifactLine, checkDataCall, checkShareLevel, collectionId, collectionLine, conflictMessage, dataArityProblem, dataCall, DATA_USAGE, dataText, exportToFile, grantLine, isDataVerb, moreArtifacts,
+  publishPage, publishTarget, refuseExisting, replyComment, requireFile, resolveComment, shareCollectionWith, shareWith, sharePrincipal, threadLine, threadReading, UsageError, unmarked, uploadFor, waitForComments, waitingLines, writeNew,
   zipNote,
 } from "./actions";
 import { FolioApiError, FolioClient, type Details, type FileUpload } from "./client";
@@ -19,14 +19,24 @@ import { ConfigError, loadConfig, type Env } from "./state";
 
 const USAGE = `usage:
   folio publish <page> [--file pub/path=local/path]... [--title t] [--description d] [--icon i]
-                       [--label l] [--url <id|link>] [--base <n>] [--capabilities <json>]
-  folio list [--scope mine|shared|all] [--q text] [--limit n] [--json]
+                       [--label l] [--url <id|link>] [--base <n>] [--collection <id|link>] [--capabilities <json>]
+  folio list [--scope mine|shared|all|pinned] [--collection <id|link>] [--unfiled] [--q text] [--limit n] [--json]
   folio read <id> [--path p] [--version n] [-o file [--force]]
   folio delete <id>            folio restore <id>
   folio pin <id>               folio unpin <id>
+  folio move <artifact-id> <collection-id|none>
+  folio collections [--scope mine|shared|all] [--q text] [--json]
+  folio collection list [--scope mine|shared|all] [--q text] [--json]
+  folio collection create <title> [--description d]
+  folio collection show <id>
+  folio collection rename <id> <title> [--description d]
+  folio collection delete <id>
+  folio collection share <id> (--user name | --group g | --everyone) --level view|comment|interact|admin|none
+  folio collection add <collection-id> <artifact-id>...
+  folio collection remove <artifact-id>...
   folio asset <id> <file>...
-  folio video <file> [--title t] [--description d]
-  folio create docs|slides|spreadsheet|dashboard|design|design-system [file] [--title t] [--description d]
+  folio video <file> [--title t] [--description d] [--collection <id|link>]
+  folio create docs|slides|spreadsheet|dashboard|design|design-system [file] [--title t] [--description d] [--collection <id|link>]
   folio export <id> --format pdf|png|md|html|zip|docx|pptx|xlsx|csv|json|css [-o out] [--force]
   folio share <id> (--user name | --group g | --everyone) --level view|comment|interact|admin|none
   folio import <bundle.zip>
@@ -106,12 +116,16 @@ function parseDetails(values: Opts): Details {
 async function publish(args: string[], env: Env, io: Io, client: () => FolioClient): Promise<number> {
   const { values, positionals } = parse(args, {
     file: { type: "string", multiple: true }, title: { type: "string" }, description: { type: "string" }, icon: { type: "string" },
-    label: { type: "string" }, url: { type: "string" }, base: { type: "string" }, capabilities: { type: "string" },
+    label: { type: "string" }, url: { type: "string" }, base: { type: "string" }, collection: { type: "string" }, capabilities: { type: "string" },
   });
   const [pageArg] = exactly(positionals, 1, "one <page>");
   const page = realpathSync(requireFile(pageArg!));
   const files = ((values.file as string[] | undefined) ?? []).map(parseFileFlag);
   const details = parseDetails(values);
+  const rawCollection = str(values, "collection");
+  if (rawCollection !== undefined) {
+    details.collectionId = collectionId(rawCollection, "--collection as a collection id or a link ending /c/<id>");
+  }
   const urlId = str(values, "url") === undefined ? undefined : artifactId(str(values, "url")!, "--url as an artifact id or a link ending /a/<id>");
   const explicitBase = str(values, "base") === undefined ? undefined : positiveInt(str(values, "base")!, "--base");
 
@@ -128,10 +142,17 @@ async function publish(args: string[], env: Env, io: Io, client: () => FolioClie
 // ---- the other commands ----
 
 async function list(args: string[], io: Io, client: () => FolioClient): Promise<number> {
-  const { values, positionals } = parse(args, { scope: { type: "string" }, q: { type: "string" }, limit: { type: "string" }, json: { type: "boolean" } });
+  const { values, positionals } = parse(args, {
+    scope: { type: "string" }, q: { type: "string" }, limit: { type: "string" },
+    collection: { type: "string" }, unfiled: { type: "boolean" }, json: { type: "boolean" },
+  });
   exactly(positionals, 0, "no arguments");
   const limit = str(values, "limit") === undefined ? undefined : positiveInt(str(values, "limit")!, "--limit");
-  const result = await client().list({ scope: str(values, "scope"), q: str(values, "q"), limit });
+  const rawCol = str(values, "collection");
+  const colId = rawCol === undefined ? undefined : collectionId(rawCol, "--collection as a collection id or a link ending /c/<id>");
+  const result = await client().list({
+    scope: str(values, "scope"), q: str(values, "q"), limit, collection: colId, unfiled: values.unfiled === true ? true : undefined,
+  });
   if (values.json === true) {
     io.out(JSON.stringify(result) + "\n");
     return 0;
@@ -182,8 +203,10 @@ async function asset(args: string[], io: Io, client: () => FolioClient): Promise
 }
 
 async function videoCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
-  const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" } });
+  const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" }, collection: { type: "string" } });
   const filePath = requireFile(exactly(positionals, 1, "one <video-file>")[0]!);
+  const rawCol = str(values, "collection");
+  const colId = rawCol === undefined ? undefined : collectionId(rawCol, "--collection as a collection id or a link ending /c/<id>");
   const size = statSync(filePath).size;
   if (size <= 0) throw new UsageError(`video file is empty: ${filePath}`);
   const filename = basename(filePath);
@@ -195,6 +218,7 @@ async function videoCommand(args: string[], io: Io, client: () => FolioClient): 
     size,
     title: str(values, "title"),
     description: str(values, "description"),
+    ...(colId !== undefined ? { collectionId: colId } : {}),
   });
   let uploaded;
   try {
@@ -219,7 +243,7 @@ const CREATE_KINDS = ["docs", "slides", "spreadsheet", "dashboard", "design", "d
 type CreateKind = (typeof CREATE_KINDS)[number];
 
 async function createTypedCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
-  const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" } });
+  const { values, positionals } = parse(args, { title: { type: "string" }, description: { type: "string" }, collection: { type: "string" } });
   if (positionals.length < 1 || positionals.length > 2) {
     throw new UsageError("expected create docs|slides|spreadsheet|dashboard|design|design-system [file]");
   }
@@ -231,6 +255,8 @@ async function createTypedCommand(args: string[], io: Io, client: () => FolioCli
   if (rawTitle !== undefined && rawTitle.trim() === "") {
     throw new UsageError("--title must not be empty");
   }
+  const rawCol = str(values, "collection");
+  const colId = rawCol === undefined ? undefined : collectionId(rawCol, "--collection as a collection id or a link ending /c/<id>");
   const fileArg = positionals[1];
   let data: unknown;
   let defaultTitle = `Untitled ${kind}`;
@@ -264,6 +290,7 @@ async function createTypedCommand(args: string[], io: Io, client: () => FolioCli
     title,
     description: str(values, "description"),
     ...(data !== undefined ? { data } : {}),
+    ...(colId !== undefined ? { collectionId: colId } : {}),
   });
   io.out(created.url + "\n");
   return 0;
@@ -311,6 +338,107 @@ async function importClaude(args: string[], io: Io, client: () => FolioClient): 
   io.out(out);
   if (err !== "") io.err(err);
   return report.failed.length > 0 ? EXIT_FAILURE : 0;
+}
+
+// ---- collections ----
+
+async function moveCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
+  const [rawArt, rawTarget] = exactly(parse(args, {}).positionals, 2, "<artifact-id> <collection-id|none>");
+  const artId = artifactId(rawArt!);
+  const targetId = rawTarget === "none" ? null : collectionId(rawTarget!, "a collection id, /c/<id> link, or \"none\"");
+  const moved = await client().moveArtifact(artId, targetId);
+  io.out(moved.collection === null ? `unfiled ${artId}\n` : `moved ${artId} -> ${moved.collection.id}\t${moved.collection.title}\n`);
+  return 0;
+}
+
+async function listCollectionsCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
+  const { values, positionals } = parse(args, { scope: { type: "string" }, q: { type: "string" }, json: { type: "boolean" } });
+  exactly(positionals, 0, "no arguments");
+  const cols = await client().listCollections({ scope: str(values, "scope"), q: str(values, "q") });
+  if (values.json === true) {
+    io.out(JSON.stringify({ collections: cols }) + "\n");
+    return 0;
+  }
+  for (const c of cols) io.out(collectionLine(c) + "\n");
+  return 0;
+}
+
+async function collectionCommand(args: string[], io: Io, client: () => FolioClient): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub === undefined) throw new UsageError("expected collection list|create|show|rename|delete|share|add|remove");
+  switch (sub) {
+    case "list":
+      return listCollectionsCommand(rest, io, client);
+    case "create": {
+      const { values, positionals } = parse(rest, { description: { type: "string" } });
+      const title = exactly(positionals, 1, "one <title>")[0]!;
+      const created = await client().createCollection({ title, description: str(values, "description") });
+      io.out(collectionLine(created) + "\n");
+      return 0;
+    }
+    case "show": {
+      const id = collectionId(exactly(parse(rest, {}).positionals, 1, "one <id>")[0]!);
+      const api = client();
+      const [shown, items] = await Promise.all([api.showCollection(id), api.list({ collection: id, limit: 200 })]);
+      io.out(collectionLine(shown.collection) + "\n");
+      if (shown.collection.description) io.out(`description:\t${shown.collection.description}\n`);
+      if (shown.grants && shown.grants.length > 0) {
+        for (const g of shown.grants) io.out(`grant:\t${grantLine(g)}\n`);
+      }
+      for (const a of items.items) io.out(artifactLine(a) + "\n");
+      return 0;
+    }
+    case "rename": {
+      const { values, positionals } = parse(rest, { description: { type: "string" } });
+      const [rawId, title] = exactly(positionals, 2, "<id> <title>");
+      const id = collectionId(rawId!);
+      const desc = str(values, "description");
+      const updated = await client().updateCollection(id, { title, ...(desc !== undefined ? { description: desc || null } : {}) });
+      io.out(collectionLine(updated) + "\n");
+      return 0;
+    }
+    case "delete": {
+      const id = collectionId(exactly(parse(rest, {}).positionals, 1, "one <id>")[0]!);
+      const res = await client().deleteCollection(id);
+      io.out(`deleted ${id} (unfiled ${res.unfiled})\n`);
+      return 0;
+    }
+    case "share": {
+      const { values, positionals } = parse(rest, {
+        user: { type: "string" }, group: { type: "string" }, everyone: { type: "boolean" }, level: { type: "string" },
+      });
+      const id = collectionId(exactly(positionals, 1, "one <id>")[0]!);
+      const principal = sharePrincipal({ user: str(values, "user"), group: str(values, "group"), everyone: values.everyone === true }, "--");
+      const level = checkShareLevel(str(values, "level"));
+      for (const g of await shareCollectionWith(client(), id, principal, level)) io.out(grantLine(g) + "\n");
+      return 0;
+    }
+    case "add": {
+      const { positionals } = parse(rest, {});
+      if (positionals.length < 2) throw new UsageError("expected <collection-id> and at least one <artifact-id>");
+      const colId = collectionId(positionals[0]!);
+      const artIds = positionals.slice(1).map((a) => artifactId(a));
+      const api = client();
+      for (const a of artIds) {
+        const moved = await api.moveArtifact(a, colId);
+        io.out(`moved ${a} -> ${moved.collection?.id ?? colId}\n`);
+      }
+      return 0;
+    }
+    case "remove": {
+      const { positionals } = parse(rest, {});
+      if (positionals.length < 1) throw new UsageError("expected at least one <artifact-id>");
+      const artIds = positionals.map((a) => artifactId(a));
+      const api = client();
+      for (const a of artIds) {
+        await api.moveArtifact(a, null);
+        io.out(`unfiled ${a}\n`);
+      }
+      return 0;
+    }
+    default:
+      throw new UsageError(`unknown collection command: ${sub}`);
+  }
 }
 
 // ---- data ----
@@ -438,6 +566,9 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
       case "restore": return await byId(args, io, "restore", client);
       case "pin": return await byId(args, io, "pin", client);
       case "unpin": return await byId(args, io, "unpin", client);
+      case "move": return await moveCommand(args, io, client);
+      case "collections": return await listCollectionsCommand(args, io, client);
+      case "collection": return await collectionCommand(args, io, client);
       case "asset": return await asset(args, io, client);
       case "video": return await videoCommand(args, io, client);
       case "create": return await createTypedCommand(args, io, client);

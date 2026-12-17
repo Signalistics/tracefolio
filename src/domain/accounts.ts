@@ -5,7 +5,7 @@
 // is never reused; creating one for a name that already owns data needs an explicit adopt.
 import type { Database } from "bun:sqlite";
 import type { AuthMode, Config } from "../config";
-import { actingUser, countGrantsToUser } from "./access";
+import { actingUser, countCollectionsOwnedBy, countGrantsToUser } from "./access";
 import { countOwnedBy } from "./artifacts";
 import { emitPersonChange } from "./changes";
 import type { Viewer } from "./identity";
@@ -72,7 +72,10 @@ const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" 
 // modules that own artifacts, grants and tokens.
 function ownedBy(db: Database, name: string): string[] {
   const owned: [number, string][] = [
-    [countOwnedBy(db, name), "artifact"], [countGrantsToUser(db, name), "grant"], [countTokensActingFor(db, name), "agent token"],
+    [countOwnedBy(db, name), "artifact"],
+    [countCollectionsOwnedBy(db, name), "collection"],
+    [countGrantsToUser(db, name), "grant"],
+    [countTokensActingFor(db, name), "agent token"],
   ];
   return owned.filter(([n]) => n > 0).map(([n, noun]) => plural(n, noun));
 }

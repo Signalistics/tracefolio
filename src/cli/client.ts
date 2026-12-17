@@ -4,14 +4,30 @@
 // binary. The one thing taken from it is a type, erased before the binary is built.
 import type { CommentView, ThreadView } from "../domain/comments";
 
-// `type` is only accepted when an artifact is created.
-export type Details = { title?: string; description?: string; icon?: string; label?: string; type?: string; capabilities?: Record<string, unknown> };
+// `type` and `collectionId` are accepted when an artifact is created.
+export type Details = {
+  title?: string; description?: string; icon?: string; label?: string; type?: string;
+  collectionId?: string; capabilities?: Record<string, unknown>;
+};
 export type FileUpload = { path: string; data: Blob };
 export type Created = { id: string; version: number; url: string };
 export type Published = { version: number; url: string };
 export type ManifestEntry = { sha: string; size: number; type: string };
+export type CollectionRef = { id: string; title: string; url?: string };
+export type CollectionInfo = {
+  id: string; owner: string; title: string; description: string | null;
+  createdAt: string; updatedAt: string; url: string; level: string;
+  canManage: boolean; canAdd: boolean; artifactCount: number; shared: boolean;
+  thumbnails: string[];
+};
+export type ShownCollection = {
+  collection: CollectionInfo;
+  grants?: Grant[];
+  grantLevels?: string[];
+};
 export type ArtifactSummary = {
   id: string; owner: string; title: string; description: string | null; icon: string | null; type: string | null;
+  collectionId?: string | null; collection?: CollectionRef | null;
   currentVersion: number; createdAt: string; updatedAt: string; deletedAt: string | null; url: string;
 };
 export type Grant = { principal: string; level: string };
@@ -85,11 +101,15 @@ export class FolioClient {
     return (await (await this.request(method, path, init)).json()) as T;
   }
 
-  private static multipart(fields: Record<string, string | Blob | undefined>, details: Details, files: FileUpload[]): FormData {
+  private static multipart(fields: Record<string, string | Blob | undefined>, details: Details, files: FileUpload[], includeCreateOnly: boolean): FormData {
     const form = new FormData();
     for (const [name, value] of Object.entries(fields)) if (value !== undefined) form.set(name, value);
-    for (const key of ["title", "description", "icon", "label", "type"] as const) {
+    for (const key of ["title", "description", "icon", "label"] as const) {
       if (details[key] !== undefined) form.set(key, details[key]);
+    }
+    if (includeCreateOnly) {
+      if (details.type !== undefined) form.set("type", details.type);
+      if (details.collectionId !== undefined) form.set("collection_id", details.collectionId);
     }
     if (details.capabilities !== undefined) form.set("capabilities", JSON.stringify(details.capabilities));
     for (const f of files) form.set(`file:${f.path}`, f.data);
@@ -97,13 +117,13 @@ export class FolioClient {
   }
 
   create(page: Blob, details: Details, files: FileUpload[]): Promise<Created> {
-    return this.json("POST", "/api/artifacts", { body: FolioClient.multipart({ page }, details, files) });
+    return this.json("POST", "/api/artifacts", { body: FolioClient.multipart({ page }, details, files, true) });
   }
 
   // `page` is left out to keep the live page; `remove` names files of the live version to drop.
   publish(id: string, baseVersion: number, page: Blob | undefined, details: Details, files: FileUpload[], remove: string[] = []): Promise<Published> {
     const fields = { base_version: String(baseVersion), page, remove: remove.length > 0 ? JSON.stringify(remove) : undefined };
-    const body = FolioClient.multipart(fields, details, files);
+    const body = FolioClient.multipart(fields, details, files, false);
     return this.json("POST", `/api/artifacts/${id}/versions`, { body });
   }
 
@@ -113,9 +133,16 @@ export class FolioClient {
     return { live: shown.manifestVersion, manifest: shown.manifest };
   }
 
-  async list(opts: { scope?: string; q?: string; limit?: number; cursor?: string }): Promise<{ items: ArtifactSummary[]; next: string | null }> {
+  async list(opts: { scope?: string; q?: string; limit?: number; cursor?: string; collection?: string; unfiled?: boolean }): Promise<{ items: ArtifactSummary[]; next: string | null }> {
     const params = new URLSearchParams();
-    for (const [k, v] of Object.entries(opts)) if (v !== undefined) params.set(k, String(v));
+    for (const [k, v] of Object.entries(opts)) {
+      if (v === undefined) continue;
+      if (k === "unfiled") {
+        if (v) params.set("unfiled", "1");
+      } else {
+        params.set(k, String(v));
+      }
+    }
     const query = params.size > 0 ? `?${params}` : "";
     return this.json("GET", `/api/artifacts${query}`);
   }
@@ -161,7 +188,7 @@ export class FolioClient {
   }
 
   createVideoArtifact(opts: {
-    filename: string; contentType: string; size: number; title?: string; description?: string;
+    filename: string; contentType: string; size: number; title?: string; description?: string; collectionId?: string;
   }): Promise<{ artifact: Created; upload: UploadSessionInfo }> {
     return this.json("POST", "/api/artifacts/video", {
       body: JSON.stringify(opts),
@@ -174,6 +201,7 @@ export class FolioClient {
     title: string;
     description?: string;
     data?: unknown;
+    collectionId?: string;
   }): Promise<Created & { type: string }> {
     return this.json("POST", "/api/artifacts/typed", {
       body: JSON.stringify(opts),
@@ -297,6 +325,45 @@ export class FolioClient {
   // Every thread waiting for an agent, on every artifact the token may comment on.
   async waiting(): Promise<WaitingItem[]> {
     return (await this.json<{ items: WaitingItem[] }>("GET", "/api/comments/waiting")).items;
+  }
+
+  // ---- collections ----
+
+  async listCollections(opts: { scope?: string; q?: string; addable?: boolean } = {}): Promise<CollectionInfo[]> {
+    const params = new URLSearchParams();
+    if (opts.scope !== undefined) params.set("scope", opts.scope);
+    if (opts.q !== undefined) params.set("q", opts.q);
+    if (opts.addable === true) params.set("addable", "1");
+    const query = params.size > 0 ? `?${params}` : "";
+    return (await this.json<{ collections: CollectionInfo[] }>("GET", `/api/collections${query}`)).collections;
+  }
+
+  showCollection(id: string): Promise<ShownCollection> {
+    return this.json("GET", `/api/collections/${id}`);
+  }
+
+  async createCollection(opts: { title: string; description?: string }): Promise<CollectionInfo> {
+    const body = JSON.stringify({ title: opts.title, ...(opts.description !== undefined ? { description: opts.description } : {}) });
+    return (await this.json<{ collection: CollectionInfo }>("POST", "/api/collections", { body, headers: { "Content-Type": "application/json" } })).collection;
+  }
+
+  async updateCollection(id: string, patch: { title?: string; description?: string | null }): Promise<CollectionInfo> {
+    const body = JSON.stringify(patch);
+    return (await this.json<{ collection: CollectionInfo }>("PATCH", `/api/collections/${id}`, { body, headers: { "Content-Type": "application/json" } })).collection;
+  }
+
+  deleteCollection(id: string): Promise<{ deleted: true; unfiled: number }> {
+    return this.json("DELETE", `/api/collections/${id}`);
+  }
+
+  async setCollectionGrants(id: string, grants: Grant[]): Promise<Grant[]> {
+    const body = JSON.stringify({ grants });
+    return (await this.json<{ grants: Grant[] }>("PUT", `/api/collections/${id}/grants`, { body, headers: { "Content-Type": "application/json" } })).grants;
+  }
+
+  moveArtifact(id: string, collectionId: string | null): Promise<{ artifactId: string; collection: { id: string; title: string } | null }> {
+    const body = JSON.stringify({ collectionId });
+    return this.json("PUT", `/api/artifacts/${id}/collection`, { body, headers: { "Content-Type": "application/json" } });
   }
 
   importZip(zip: Blob): Promise<Created> {

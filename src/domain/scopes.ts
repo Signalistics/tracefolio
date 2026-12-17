@@ -2,7 +2,7 @@
 //   mine = owned by the viewer, shared = visible but owned by someone else,
 //   pinned = visible and pinned by the viewer, all = everything visible.
 import type { Database } from "bun:sqlite";
-import { actingUser, ownedIds, visibleIds } from "./access";
+import { actingUser, ownedCollectionIds, ownedIds, visibleCollectionIds, visibleIds } from "./access";
 import type { Viewer } from "./identity";
 import { pinnedIds } from "./pins";
 
@@ -12,8 +12,11 @@ export type Scope = (typeof SCOPES)[number];
 // The tab a library opens on: the viewer's own work, unless they have none and others have shared
 // something with them.
 export function defaultScope(db: Database, viewer: Viewer): Scope {
-  if (ownedIds(db, viewer).length > 0) return "mine";
-  return idsInScope(db, viewer, "shared").length > 0 ? "shared" : "mine";
+  if (ownedIds(db, viewer).length > 0 || ownedCollectionIds(db, viewer).length > 0) return "mine";
+  if (idsInScope(db, viewer, "shared").length > 0) return "shared";
+  const ownedCols = new Set(ownedCollectionIds(db, viewer));
+  const hasSharedCol = visibleCollectionIds(db, viewer).some((id) => !ownedCols.has(id));
+  return hasSharedCol ? "shared" : "mine";
 }
 
 export function idsInScope(db: Database, viewer: Viewer, scope: Scope): string[] {

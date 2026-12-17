@@ -24,6 +24,8 @@
       <details id="folio-new-menu" class="menu">
         <summary class="button small primary">New</summary>
         <div class="menu-list">
+          <button id="folio-new-collection-menu" type="button" class="menu-item">New collection</button>
+          <div class="menu-sep"></div>
           <button type="button" class="menu-item" data-new-type="docs">Document (Docs)</button>
           <button type="button" class="menu-item" data-new-type="slides">Slide deck (Slides)</button>
           <button type="button" class="menu-item" data-new-type="spreadsheet">Spreadsheet</button>
@@ -61,20 +63,47 @@
   </div>
 </aside>
 <main class="gallery">
+  <section id="folio-collection-bar" class="collection-header" aria-label="Collection" hidden>
+    <div class="collection-head-top">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a id="folio-collection-back" class="breadcrumb-link" href="/">&larr; Library</a>
+        <span class="breadcrumb-sep" aria-hidden="true">/</span>
+        <span id="folio-collection-crumb" class="breadcrumb-current"></span>
+      </nav>
+      <div id="folio-collection-actions" class="collection-head-actions">
+        <button id="folio-collection-share" class="button small" type="button" hidden>Share</button>
+        <button id="folio-collection-edit" class="button small" type="button" hidden>Edit</button>
+        <button id="folio-collection-delete" class="button small danger" type="button" hidden>Delete</button>
+      </div>
+    </div>
+    <div class="collection-head-meta">
+      <h2 id="folio-collection-title" class="collection-title"></h2>
+      <p id="folio-collection-desc" class="collection-desc muted" hidden></p>
+      <p id="folio-collection-info" class="collection-sub muted"></p>
+    </div>
+  </section>
   <div class="library-bar">
-    <nav class="tabs" role="tablist" aria-label="Library">
+    <nav id="folio-tabs" class="tabs" role="tablist" aria-label="Library">
       <button class="tab" role="tab" data-scope="mine" aria-selected="true">Mine</button>
       <button class="tab" role="tab" data-scope="shared" aria-selected="false">Shared</button>
       <button class="tab" role="tab" data-scope="all" aria-selected="false">All</button>
       <button class="tab" role="tab" data-scope="pinned" aria-selected="false">Pinned</button>
     </nav>
-    <div class="search-wrap">
-      <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-      <input id="folio-search" class="field" type="search" placeholder="Search titles and descriptions" aria-label="Search" autocomplete="off">
-      <span class="search-kbd" aria-hidden="true">/</span>
+    <div class="library-bar-right">
+      <button id="folio-new-collection" class="button small" type="button">+ New collection</button>
+      <div class="search-wrap">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="folio-search" class="field" type="search" placeholder="Search titles and descriptions" aria-label="Search" autocomplete="off">
+        <span class="search-kbd" aria-hidden="true">/</span>
+      </div>
     </div>
   </div>
   <p id="folio-status" class="muted" role="status"></p>
+  <section id="folio-collections-section" class="collections-section" aria-label="Collections" hidden>
+    <h2 class="gallery-section-label">Collections</h2>
+    <div id="folio-collections" class="folder-grid"></div>
+  </section>
+  <h2 id="folio-artifacts-heading" class="gallery-section-label" hidden>Artifacts</h2>
   <div id="folio-cards" class="cards"></div>
   <div class="more"><button id="folio-more" class="button" hidden>Load more</button></div>
 </main>
@@ -131,6 +160,71 @@
       </div>
     </div>
   </form>
+</dialog>
+<dialog id="folio-collection-dialog" class="dialog" aria-labelledby="folio-col-dialog-heading">
+  <form id="folio-col-form" class="video-form">
+    <h2 id="folio-col-dialog-heading">New collection</h2>
+    <p class="muted">Group related artifacts together and share them as a folder.</p>
+    <label class="video-field">
+      <span>Name</span>
+      <input id="folio-col-title" class="field" type="text" placeholder="e.g. Q4 Decks" maxlength="120" required autocomplete="off">
+    </label>
+    <label class="video-field">
+      <span>Description <span class="muted">(optional)</span></span>
+      <input id="folio-col-description" class="field" type="text" placeholder="What belongs in this collection?" maxlength="500" autocomplete="off">
+    </label>
+    <div class="dialog-foot">
+      <p id="folio-col-status" class="muted" role="status"></p>
+      <div class="video-actions">
+        <button id="folio-col-cancel" class="button" type="button">Cancel</button>
+        <button id="folio-col-submit" class="button primary" type="submit">Create</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="folio-collection-delete-dialog" class="dialog" aria-labelledby="folio-col-del-heading">
+  <h2 id="folio-col-del-heading">Delete collection?</h2>
+  <p id="folio-col-del-text" class="muted"></p>
+  <div class="dialog-foot">
+    <p id="folio-col-del-status" class="muted" role="status"></p>
+    <div class="video-actions">
+      <button id="folio-col-del-cancel" class="button" type="button">Cancel</button>
+      <button id="folio-col-del-confirm" class="button danger" type="button">Delete collection</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="folio-collection-share-dialog" class="dialog" aria-labelledby="folio-cshare-heading">
+  <h2 id="folio-cshare-heading" data-cshare-heading>Share collection</h2>
+  <p class="muted">People shared on this collection get at least that access level on every artifact inside it.</p>
+  <p class="muted" data-cshare-empty>Only you can see this collection.</p>
+  <ul class="grants" data-cshare-grants></ul>
+  <div class="grant-add">
+    <select class="field" aria-label="Who" data-cshare-kind>
+      <option value="user">Person</option>
+      <option value="group">Group</option>
+      <option value="everyone">Everyone</option>
+    </select>
+    <input class="field" type="text" placeholder="Name" aria-label="Name" autocomplete="off" data-cshare-name>
+    <select class="field" aria-label="Access" data-cshare-level></select>
+    <button class="button primary" type="button" data-cshare-add>Add</button>
+  </div>
+  <div class="dialog-foot">
+    <p class="muted" role="status" data-cshare-status></p>
+    <button class="button" type="button" data-cshare-close>Done</button>
+  </div>
+</dialog>
+<dialog id="folio-move-dialog" class="dialog" aria-labelledby="folio-move-heading">
+  <h2 id="folio-move-heading" data-move-heading>Move to collection</h2>
+  <p class="muted" data-move-lead></p>
+  <div class="move-list" data-move-list></div>
+  <form class="move-create" data-move-create-form>
+    <input class="field" type="text" placeholder="New collection name…" maxlength="120" autocomplete="off" data-move-create-title>
+    <button class="button primary" type="submit" data-move-create-submit>Create &amp; move</button>
+  </form>
+  <div class="dialog-foot">
+    <p class="muted" role="status" data-move-status></p>
+    <button class="button" type="button" data-move-close>Close</button>
+  </div>
 </dialog>
 </body>
 </html>

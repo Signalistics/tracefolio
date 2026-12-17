@@ -5,6 +5,7 @@
 // a new version reloads a view that shows the current one, and db news and a revoke go into the page.
 import { SESSION_EXPIRED, api, apiResponse, signInAgainLink, whenSignedOut } from "./api.js";
 import { DECLINE_COOLDOWN_MS, GATED_CAPABILITIES, SENSOR_CAPABILITIES, startBridge } from "./bridge.js";
+import { folderIcon, mountMoveDialog } from "./collections-ui.js";
 import { mountComments } from "./comments.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
@@ -27,6 +28,8 @@ const $ = (id) => document.getElementById(id);
 const frame = $("folio-frame");
 const title = $("folio-title");
 const versionPicker = $("folio-version");
+const collectionButton = $("folio-collection");
+const collectionLink = $("folio-collection-link");
 const pinButton = $("folio-pin");
 const reloadButton = $("folio-reload");
 const permissionsButton = $("folio-permissions");
@@ -44,6 +47,7 @@ const permissionsList = $("folio-permissions-list");
 const permissionsEmpty = $("folio-permissions-empty");
 const permissionsStatus = $("folio-permissions-status");
 const shareDialog = $("folio-share-dialog");
+const shareCollectionNote = $("folio-share-collection-note");
 const grantList = $("folio-grants");
 const shareEmpty = $("folio-share-empty");
 const shareStatus = $("folio-share-status");
@@ -138,6 +142,7 @@ function closeView(heading, text, action) {
   withdrawLink();
   bridge.end();
   if (permissionsDialog.open) permissionsDialog.close();
+  moveDialog.close();
   permissionsButton.hidden = true;
   clearTimeout(refreshTimer);
   clearInterval(accessTimer);
@@ -236,7 +241,14 @@ function load(link) {
 async function accessChanged() {
   try {
     const fresh = await api(base);
-    if (!closed) comments?.infoChanged(fresh);
+    if (!closed) {
+      info.collection = fresh.collection;
+      info.canMove = fresh.canMove;
+      info.canRemoveFromCollection = fresh.canRemoveFromCollection;
+      renderCollection();
+      if (info.grants) renderShareCollectionNote();
+      comments?.infoChanged(fresh);
+    }
   } catch (err) {
     if (err.status !== 404 && err.code !== SESSION_EXPIRED) console.error("Folio: could not read the artifact's access again", err);
   }
@@ -748,6 +760,77 @@ versionPicker.addEventListener("change", async () => {
   }
 });
 
+// ---- collection ----
+
+const moveDialog = mountMoveDialog($("folio-move-dialog"), {
+  onMoved: (_artifactId, col) => {
+    if (!info) return;
+    info.collection = col ? { ...col, url: `/c/${encodeURIComponent(col.id)}`, shared: false } : null;
+    renderCollection();
+    if (info.grants) {
+      void api(base).then((fresh) => {
+        if (closed || !info) return;
+        info.collection = fresh.collection;
+        renderCollection();
+        renderShareCollectionNote();
+      }).catch(() => {});
+    }
+    renew();
+  },
+});
+
+function renderCollection() {
+  if (!info) return;
+  if (info.canMove) {
+    collectionLink.hidden = true;
+    collectionButton.hidden = false;
+    collectionButton.replaceChildren(
+      folderIcon("ic ic-sm"),
+      document.createTextNode(info.collection ? info.collection.title : "Add to collection"),
+    );
+    collectionButton.title = info.collection ? `In collection “${info.collection.title}” — click to move` : "Add to a collection";
+  } else if (info.collection) {
+    collectionButton.hidden = true;
+    collectionLink.hidden = false;
+    collectionLink.href = `/c/${encodeURIComponent(info.collection.id)}`;
+    collectionLink.replaceChildren(folderIcon("ic ic-sm"), document.createTextNode(info.collection.title));
+    collectionLink.title = `Open collection “${info.collection.title}”`;
+  } else {
+    collectionButton.hidden = true;
+    collectionLink.hidden = true;
+  }
+}
+
+collectionButton.addEventListener("click", () => {
+  if (!info || !info.canMove) return;
+  moveDialog.open({
+    artifactId: info.artifact.id,
+    title: info.artifact.title,
+    currentCollectionId: info.collection?.id ?? null,
+    canMove: info.canMove,
+    canRemoveFromCollection: info.canRemoveFromCollection,
+  });
+});
+
+function renderShareCollectionNote() {
+  if (!info?.collection) {
+    shareCollectionNote.hidden = true;
+    shareCollectionNote.replaceChildren();
+    return;
+  }
+  shareCollectionNote.hidden = false;
+  const link = document.createElement("a");
+  link.href = `/c/${encodeURIComponent(info.collection.id)}`;
+  link.textContent = info.collection.title;
+  shareCollectionNote.replaceChildren(
+    "In collection ",
+    link,
+    info.collection.shared
+      ? " — people shared on that collection also inherit access here."
+      : " — share the collection to share every artifact inside it.",
+  );
+}
+
 // ---- pin ----
 
 function renderPin() {
@@ -814,6 +897,7 @@ function grantRow(grant, index) {
 }
 
 function renderGrants() {
+  renderShareCollectionNote();
   grantList.replaceChildren(...info.grants.map(grantRow));
   shareEmpty.hidden = info.grants.length > 0;
 }
@@ -880,6 +964,7 @@ async function start() {
   }
   renderTitle();
   renderVersions();
+  renderCollection();
   renderPin();
   pinButton.disabled = false;
   if (info.grants) setUpShare();
