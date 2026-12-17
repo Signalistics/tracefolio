@@ -345,6 +345,7 @@ In the viewer, open **Export** and choose a format. You get the version you are 
 | Excel (`.xlsx`) | a multi-sheet Excel workbook with live formulas (on Spreadsheet, Dashboard, or `db` artifacts) |
 | CSV | RFC 4180 CSV (or a `.zip` of CSVs when there are multiple sheets/tables) |
 | JSON | structured source JSON for typed artifacts, or viewer-readable `db` collections |
+| CSS tokens (`.css`) | `:root` CSS custom properties for `design-system` artifacts |
 | Single HTML file | one file with the scripts, styles, images and fonts its markup names |
 | Zip bundle | the version's files, which `folio import` can bring back in |
 
@@ -365,9 +366,15 @@ folio read <id> -o copy.html
 folio share <id> --user carol --level view
 folio share <id> --everyone --level none                # take a share back
 folio export <id> --format pdf -o numbers.pdf
-folio create docs notes.md --title "Architecture Notes" # create Docs, Slides, Spreadsheet, or Dashboard
+folio create docs notes.md --title "Architecture Notes" # create docs, slides, spreadsheet, dashboard, design, or design-system
 folio create spreadsheet budget.csv --title "Q4 Budget" # import CSV into a formula-enabled workbook
-folio export <id> --format xlsx -o budget.xlsx          # export to docx, pptx, xlsx, csv, or json
+folio export <id> --format xlsx -o budget.xlsx          # export to docx, pptx, xlsx, csv, json, or css
+folio collections                                       # list your collections (folders)
+folio collection create "Q4 Decks" --description "Board materials"
+folio publish deck.html --collection <col-id>           # publish straight into a collection
+folio move <id> <col-id>                                # move an artifact into a collection (or "none" to unfile)
+folio collection share <col-id> --user carol --level comment # share a whole folder (inherited by artifacts inside)
+folio list --collection <col-id>                        # list artifacts in a collection (--unfiled omits filed ones)
 folio asset <id> clip.mp4                               # upload an image or video for the page (resumable > 8 MiB)
 folio video clip.mov --title "Cut v2"                   # upload a video and create a Video Review artifact
 folio delete <id>                                       # to the trash for 30 days; folio restore <id> undoes it

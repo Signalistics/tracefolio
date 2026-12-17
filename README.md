@@ -1,8 +1,8 @@
 # TraceFolio
 
 TraceFolio hosts HTML pages, documents, slide decks, spreadsheets, dashboards, design specs, design systems, video reviews and small web apps on a server you run. You publish a page,
-create a structured document, or upload a video from the browser or the command line. TraceFolio keeps every version, lets you share the page with
-other people on the same server, and exports it as PDF, PNG, Markdown, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, JSON, CSS tokens, a single HTML file or a zip.
+create a structured document, or upload a video from the browser or the command line. TraceFolio keeps every version, lets you organize artifacts into shareable collections (folders with inherited access), share individual pages with
+other people on the same server, and export as PDF, PNG, Markdown, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, JSON, CSS tokens, a single HTML file or a zip.
 
 Each page runs in a sandbox on a second address, so a page cannot act as the person viewing it.
 A page can ask for a few abilities, such as shared records, uploaded files and the viewer's name,
@@ -155,8 +155,9 @@ The server makes requests of its own in these cases, and no others:
 - [Installing TraceFolio](docs/install.md): settings, running as a service, TLS, connecting models,
   backups, updates
 - [Signing in through a proxy](docs/proxy-sign-in.md): gateway mode
-- [Using TraceFolio](docs/README.md): the gallery, sharing, comments, exports, the `folio` command,
-  limits
+- [Using TraceFolio](docs/README.md): the gallery, collections, sharing, comments, exports, the `folio` command,
+  MCP tools, limits
+- [Outbound webhooks](docs/webhooks.md): Standard Webhooks delivery for artifact and comment events
 - [The page API](docs/page-api.md), with TypeScript declarations in `runtime/types/`
 - [Importing artifacts from claude.ai](docs/import-from-claude.md)
 - [Security](SECURITY.md): what the sandbox does and does not protect, and how to report a problem
