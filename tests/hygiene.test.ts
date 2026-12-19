@@ -226,8 +226,8 @@ describe("docs", () => {
 // The viewer shell is served as plain JS modules and cannot import a .ts constant, so it keeps its own
 // copy of the entry file's name. This keeps that copy equal to INDEX_FILE.
 describe("copies the shell keeps", () => {
-  test("src/ui/bridge.js sends the entry file named by INDEX_FILE as the page", () => {
-    const source = readFileSync(join(ROOT, "src", "ui", "bridge.js"), "utf8");
+  test("src/ui/bridge-helpers.js sends the entry file named by INDEX_FILE as the page", () => {
+    const source = readFileSync(join(ROOT, "src", "ui", "bridge-helpers.js"), "utf8");
     expect(source).toContain(`if (path === ${JSON.stringify(INDEX_FILE)}) {\n      form.set("page", blob);`);
   });
 
