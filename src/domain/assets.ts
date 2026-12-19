@@ -194,6 +194,7 @@ export function sanitizeSvg(svg: string): string {
   const body = purify.sanitize(doc.documentElement, {
     USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ["use"], RETURN_DOM: true,
   });
+  if (!body) throw new AssetError("bad_svg", "an SVG could not be sanitized");
   const out = new window.XMLSerializer();
   return [...body.childNodes].map((n) => out.serializeToString(n)).join("");
 }

@@ -20,20 +20,20 @@ Each licence was read from the package's own `package.json` and licence file.
 
 | Package | Version | Licence | Where TraceFolio uses it |
 |---|---|---|---|
-| `dompurify` | 3.5.0 | MPL-2.0 OR Apache-2.0; TraceFolio uses it under **Apache-2.0** | server: cleaning uploaded SVG files (`src/domain/assets.ts`) |
+| `dompurify` | 3.5.1 | MPL-2.0 OR Apache-2.0; TraceFolio uses it under **Apache-2.0** | server: cleaning uploaded SVG files (`src/domain/assets.ts`) |
 | `jsdom` | 31.0.1 | MIT | server: the DOM DOMPurify works on (`src/domain/assets.ts`) |
-| `fflate` | 0.8.3 | MIT | server: zip bundles and Markdown exports (`src/export/bundle.ts`, `src/export/markdown.ts`) |
+| `fflate` | 0.8.4 | MIT | server: zip bundles and Markdown exports (`src/export/bundle.ts`, `src/export/markdown.ts`) |
 | `turndown` | 7.2.5 | MIT | server: HTML to Markdown for exports (`src/export/markdown.ts`) |
 | `turndown-plugin-gfm` | 1.0.2 | MIT | server: tables and other GitHub-flavoured Markdown in exports (`src/export/markdown.ts`) |
 | `puppeteer-core` | 25.18.1 | Apache-2.0 | server: driving headless Chrome for PDF, PNG and Markdown exports (`src/export/render.ts`); also the browser tests (`tests/e2e/`) |
-| `marked` | 18.2.1 | MIT (with a BSD-3-Clause notice for the original Markdown) | CLI (`src/cli/importclaude.ts`) and server Docs/DOCX rendering (`src/domain/types/docs.ts`, `src/export/office.ts`) |
-| `docx` | 9.16.2 | MIT | server: Word (.docx) export (`src/export/office.ts`) |
+| `marked` | 18.4.2 | MIT (with a BSD-3-Clause notice for the original Markdown) | CLI (`src/cli/importclaude.ts`) and server Docs/DOCX rendering (`src/domain/types/docs.ts`, `src/export/office.ts`) |
+| `docx` | 9.18.0 | MIT | server: Word (.docx) export (`src/export/office.ts`) |
 | `pptxgenjs` | 4.0.1 | MIT | server: PowerPoint (.pptx) export (`src/export/office.ts`) |
 | `exceljs` | 4.4.0 | MIT | server: Excel (.xlsx) export (`src/export/office.ts`) |
-| `@modelcontextprotocol/sdk` | 1.32.2 | MIT | CLI: `folio mcp`, the MCP server for agents (`src/cli/mcp.ts`, `src/cli/folio.ts`); bundled into the compiled `folio` binary (with the packages listed below) |
+| `@modelcontextprotocol/sdk` | 1.32.3 | MIT | CLI: `folio mcp`, the MCP server for agents (`src/cli/mcp.ts`, `src/cli/folio.ts`); bundled into the compiled `folio` binary (with the packages listed below) |
 | `zod` | 4.6.7 | MIT | CLI: the input schemas of the `folio mcp` tools (`src/cli/mcp.ts`); a required peer of the MCP SDK |
 | `typescript` | 7.0.2 | Apache-2.0 | development only: `bun run typecheck` |
-| `@types/bun` | 1.4.5 | MIT | development only: type declarations |
+| `@types/bun` | 1.5.0 | MIT | development only: type declarations |
 | `@types/jsdom` | 30.0.0 | MIT | development only: type declarations |
 | `@types/turndown` | 5.0.6 | MIT | development only: type declarations |
 
