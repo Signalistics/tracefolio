@@ -355,6 +355,7 @@ const { openPermissionsDialog, refreshPermissionsDialog } = mountPermissionsDial
   base,
   permissionsButton,
   permissionsDialog,
+  permissionsEmpty,
   permissionsList,
   permissionsStatus,
   permissionsClose: $("folio-permissions-close"),

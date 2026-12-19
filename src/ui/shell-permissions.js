@@ -1,7 +1,7 @@
 // Viewer shell: permissions & consent management dialog.
 import { api } from "./api.js";
 
-export function mountPermissionsDialog({ base, permissionsButton, permissionsDialog, permissionsList, permissionsStatus, permissionsClose, getBridge, getFrameLink }) {
+export function mountPermissionsDialog({ base, permissionsButton, permissionsDialog, permissionsEmpty, permissionsList, permissionsStatus, permissionsClose, getBridge, getFrameLink }) {
   // ---- permissions dialog ----
 
   function permissionMeta(entry) {
