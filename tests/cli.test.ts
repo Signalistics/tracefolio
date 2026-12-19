@@ -288,7 +288,7 @@ describe("the other commands", () => {
     expect((await folio(["export", id, "--format", "zip", "-o", named])).out).toBe(named + "\n");
     expect(existsSync(named)).toBe(true);
     expect((await folio(["export", id])).code).toBe(2);
-    expect((await folio(["export", id, "--format", "docx"])).err).toMatch(/^folio: bad_request: /);
+    expect((await folio(["export", id, "--format", "rtf"])).err).toMatch(/^folio: bad_request: /);
   });
 
   test("markdown with media asked for as x.md is written as x.zip, and says so", async () => {

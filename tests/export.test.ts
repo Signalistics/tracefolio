@@ -852,7 +852,7 @@ describe("export routes", () => {
 
   test("bad format, paper, version", async () => {
     const id = await publish(main, "<title>Params</title><p>x</p>");
-    expect(await errorCode(await getExport(id, "format=docx"), 400)).toBe("bad_request");
+    expect(await errorCode(await getExport(id, "format=rtf"), 400)).toBe("bad_request");
     expect(await errorCode(await getExport(id, ""), 400)).toBe("bad_request");
     expect(await errorCode(await getExport(id, "format=pdf&paper=legal"), 400)).toBe("bad_request");
     expect(await errorCode(await getExport(id, "format=html&v=0"), 400)).toBe("bad_request");
