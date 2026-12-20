@@ -25,7 +25,7 @@ Each licence was read from the package's own `package.json` and licence file.
 | `fflate` | 0.8.4 | MIT | server: zip bundles and Markdown exports (`src/export/bundle.ts`, `src/export/markdown.ts`) |
 | `turndown` | 7.2.5 | MIT | server: HTML to Markdown for exports (`src/export/markdown.ts`) |
 | `turndown-plugin-gfm` | 1.0.2 | MIT | server: tables and other GitHub-flavoured Markdown in exports (`src/export/markdown.ts`) |
-| `puppeteer-core` | 25.18.1 | Apache-2.0 | server: driving headless Chrome for PDF, PNG and Markdown exports (`src/export/render.ts`); also the browser tests (`tests/e2e/`) |
+| `puppeteer-core` | 26.3.0 | Apache-2.0 | server: driving headless Chrome for PDF, PNG and Markdown exports (`src/export/render.ts`); also the browser tests (`tests/e2e/`) |
 | `marked` | 18.4.2 | MIT (with a BSD-3-Clause notice for the original Markdown) | CLI (`src/cli/importclaude.ts`) and server Docs/DOCX rendering (`src/domain/types/docs.ts`, `src/export/office.ts`) |
 | `docx` | 9.18.0 | MIT | server: Word (.docx) export (`src/export/office.ts`) |
 | `pptxgenjs` | 4.0.1 | MIT | server: PowerPoint (.pptx) export (`src/export/office.ts`) |
