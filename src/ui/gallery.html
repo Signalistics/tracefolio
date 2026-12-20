@@ -65,7 +65,7 @@
 <main class="gallery">
   <section id="folio-collection-bar" class="collection-header" aria-label="Collection" hidden>
     <div class="collection-head-top">
-      <nav class="breadcrumbs" aria-label="Breadcrumb">
+      <nav id="folio-breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb">
         <a id="folio-collection-back" class="breadcrumb-link" href="/">&larr; Library</a>
         <span class="breadcrumb-sep" aria-hidden="true">/</span>
         <span id="folio-collection-crumb" class="breadcrumb-current"></span>
@@ -93,11 +93,29 @@
       <button id="folio-new-collection" class="button small" type="button">+ New collection</button>
       <div class="search-wrap">
         <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="folio-search" class="field" type="search" placeholder="Search titles and descriptions" aria-label="Search" autocomplete="off">
+        <input id="folio-search" class="field" type="search" placeholder="Search titles, content, and comments" aria-label="Search" autocomplete="off">
         <span class="search-kbd" aria-hidden="true">/</span>
       </div>
     </div>
   </div>
+  <div id="folio-filter-bar" class="filter-bar">
+    <div id="folio-type-filters" class="filter-pills" role="group" aria-label="Filter by type">
+      <button class="pill" type="button" data-type="" aria-pressed="true">All types</button>
+      <button class="pill" type="button" data-type="page" aria-pressed="false">Pages</button>
+      <button class="pill" type="button" data-type="docs" aria-pressed="false">Docs</button>
+      <button class="pill" type="button" data-type="slides" aria-pressed="false">Slides</button>
+      <button class="pill" type="button" data-type="spreadsheet" aria-pressed="false">Sheets</button>
+      <button class="pill" type="button" data-type="dashboard" aria-pressed="false">Dashboards</button>
+      <button class="pill" type="button" data-type="design" aria-pressed="false">Design</button>
+      <button class="pill" type="button" data-type="video" aria-pressed="false">Video</button>
+    </div>
+    <select id="folio-sort" class="field filter-sort" aria-label="Sort artifacts">
+      <option value="updated">Sort: Updated</option>
+      <option value="created">Sort: Created</option>
+      <option value="title">Sort: Title</option>
+    </select>
+  </div>
+  <div id="folio-tag-filters" class="tag-filter-row" role="group" aria-label="Filter by tag" hidden></div>
   <p id="folio-status" class="muted" role="status"></p>
   <section id="folio-collections-section" class="collections-section" aria-label="Collections" hidden>
     <h2 class="gallery-section-label">Collections</h2>

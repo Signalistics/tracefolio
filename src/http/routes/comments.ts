@@ -4,6 +4,7 @@ import {
   changeThread, listThreads, readThread, removeComment, removeThread, reply, startThread, waitingThreads,
 } from "../../domain/comments";
 import { askAgain, revertEdit, sendToModel, stopAnswer } from "../../domain/comments/answers";
+import { reindexArtifact } from "../../domain/search";
 import type { Viewer } from "../../domain/identity";
 import { HttpError } from "../errors";
 import { badRequest, byMethod, integerParam, json, notFound, readFields, requireLevel, type AppContext } from "../helpers";
@@ -23,6 +24,7 @@ export function createCommentsRoutes(ctx: AppContext) {
           const thread = then === "model" || then === "edit"
             ? sendToModel(db, cfg, viewer, id, { text, anchor, version, mode: then === "edit" ? "edit" : "answer" }, modelHooks)
             : startThread(db, viewer, id, { text, anchor, version, then }, cfg.publicAppOrigin);
+          reindexArtifact(db, cfg, id);
           return json({ thread }, 201);
         },
       });
@@ -63,6 +65,7 @@ export function createCommentsRoutes(ctx: AppContext) {
           const thread = toModel
             ? sendToModel(db, cfg, viewer, id, { thread: ref, text, version, mode: then === "edit" ? "edit" : "answer" }, modelHooks)
             : reply(db, viewer, id, ref, { text, then }, cfg.publicAppOrigin);
+          reindexArtifact(db, cfg, id);
           return json({ thread }, 201);
         },
       });

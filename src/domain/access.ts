@@ -62,9 +62,39 @@ function higher(a: Level | null, b: Level | null): Level | null {
   return rank(b) > rank(a) ? b : a;
 }
 
+// Walks up parent_id links (cycle-safe, bounded to 32 levels), returning [collectionId, parent, ...].
+export function collectionAncestorIds(db: Database, collectionId: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let cur: string | null = collectionId;
+  while (cur !== null && !seen.has(cur) && out.length < 32) {
+    seen.add(cur);
+    const row = db.query("SELECT parent_id FROM collections WHERE id = ?").get(cur) as { parent_id: string | null } | null;
+    if (!row) break;
+    out.push(cur);
+    cur = row.parent_id;
+  }
+  return out;
+}
+
+// Returns collectionId and all descendant collection ids (cycle-safe, bounded).
+export function collectionSubtreeIds(db: Database, collectionId: string): string[] {
+  const rows = db
+    .query(
+      `WITH RECURSIVE tree(id, depth) AS (
+         SELECT id, 0 FROM collections WHERE id = ?
+         UNION ALL
+         SELECT c.id, t.depth + 1 FROM collections c JOIN tree t ON c.parent_id = t.id WHERE t.depth < 32
+       )
+       SELECT DISTINCT id FROM tree`,
+    )
+    .all(collectionId) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
 // Null when the viewer has no access, the artifact does not exist, or it is in the trash.
 // Access is the highest of direct grants and any grant inherited from the artifact's collection
-// (a collection's owner gets Editor/`admin` access on another person's artifact filed in their collection).
+// or its ancestor collections (a collection's owner gets Editor/`admin` access on another person's artifact inside it).
 export function levelFor(db: Database, viewer: Viewer, artifactId: string): Level | null {
   const artifact = getArtifact(db, artifactId);
   if (!artifact || artifact.deletedAt !== null) return null;
@@ -77,14 +107,16 @@ export function levelFor(db: Database, viewer: Viewer, artifactId: string): Leve
   let best: Level | null = null;
   for (const { level } of rows) best = higher(best, level);
   if (artifact.collectionId !== null) {
-    const col = db.query("SELECT owner FROM collections WHERE id = ?").get(artifact.collectionId) as { owner: string } | null;
-    if (col) {
+    const chain = collectionAncestorIds(db, artifact.collectionId);
+    for (const colId of chain) {
+      const col = db.query("SELECT owner FROM collections WHERE id = ?").get(colId) as { owner: string } | null;
+      if (!col) continue;
       if (col.owner === user) {
         best = higher(best, "admin");
       } else {
         const colRows = db
           .query("SELECT level FROM collection_grants WHERE collection_id = ? AND principal IN (SELECT value FROM json_each(?))")
-          .all(artifact.collectionId, principals) as { level: Level }[];
+          .all(colId, principals) as { level: Level }[];
         for (const { level } of colRows) best = higher(best, level);
       }
     }
@@ -93,16 +125,27 @@ export function levelFor(db: Database, viewer: Viewer, artifactId: string): Leve
 }
 
 // Null when the viewer has no access or the collection does not exist.
+// Inherits grants from ancestor collections.
 export function collectionLevelFor(db: Database, viewer: Viewer, collectionId: string): Level | null {
   const col = db.query("SELECT owner FROM collections WHERE id = ?").get(collectionId) as { owner: string } | null;
   if (!col) return null;
   const user = subject(viewer).name;
   if (col.owner === user) return "owner";
-  const rows = db
-    .query("SELECT level FROM collection_grants WHERE collection_id = ? AND principal IN (SELECT value FROM json_each(?))")
-    .all(collectionId, JSON.stringify(principalsOf(viewer))) as { level: Level }[];
+  const chain = collectionAncestorIds(db, collectionId);
+  const principals = JSON.stringify(principalsOf(viewer));
   let best: Level | null = null;
-  for (const { level } of rows) best = higher(best, level);
+  for (const colId of chain) {
+    const ancestor = db.query("SELECT owner FROM collections WHERE id = ?").get(colId) as { owner: string } | null;
+    if (!ancestor) continue;
+    if (ancestor.owner === user) {
+      best = higher(best, "admin");
+    } else {
+      const rows = db
+        .query("SELECT level FROM collection_grants WHERE collection_id = ? AND principal IN (SELECT value FROM json_each(?))")
+        .all(colId, principals) as { level: Level }[];
+      for (const { level } of rows) best = higher(best, level);
+    }
+  }
   return best;
 }
 
@@ -157,7 +200,10 @@ export function setCollectionGrants(db: Database, collectionId: string, grants: 
     db.query("DELETE FROM collection_grants WHERE collection_id = ?").run(collectionId);
     const insert = db.query("INSERT INTO collection_grants (collection_id, principal, level) VALUES (?, ?, ?)");
     for (const { principal, level } of grants) insert.run(collectionId, principal, level);
-    const rows = db.query("UPDATE artifacts SET access_epoch = access_epoch + 1 WHERE collection_id = ? RETURNING id").all(collectionId) as { id: string }[];
+    const subtree = collectionSubtreeIds(db, collectionId);
+    const rows = db
+      .query("UPDATE artifacts SET access_epoch = access_epoch + 1 WHERE collection_id IN (SELECT value FROM json_each(?)) RETURNING id")
+      .all(JSON.stringify(subtree)) as { id: string }[];
     return rows.map((r) => r.id);
   }).immediate();
   for (const id of affected) emitChange(id, { type: "access" });
@@ -201,23 +247,20 @@ export function countCollectionsOwnedBy(db: Database, owner: string): number {
   return (db.query("SELECT count(*) AS n FROM collections WHERE owner = ?").get(owner) as { n: number }).n;
 }
 
-// Ids of every non-trashed artifact the viewer owns, holds a direct grant on, or reaches via a collection.
+// Ids of every non-trashed artifact the viewer owns, holds a direct grant on, or reaches via a collection (including nested sub-collections).
 export function visibleIds(db: Database, viewer: Viewer): string[] {
   const user = subject(viewer).name;
   const principals = JSON.stringify(principalsOf(viewer));
+  const colIds = JSON.stringify(visibleCollectionIds(db, viewer));
   const rows = db
     .query(
       `SELECT id FROM artifacts WHERE deleted_at IS NULL AND (
          owner = ?
          OR id IN (SELECT artifact_id FROM grants WHERE principal IN (SELECT value FROM json_each(?)))
-         OR collection_id IN (
-           SELECT id FROM collections WHERE owner = ?
-           UNION
-           SELECT collection_id FROM collection_grants WHERE principal IN (SELECT value FROM json_each(?))
-         )
+         OR collection_id IN (SELECT value FROM json_each(?))
        )`,
     )
-    .all(user, principals, user, principals) as { id: string }[];
+    .all(user, principals, colIds) as { id: string }[];
   return rows.map((r) => r.id);
 }
 
@@ -227,14 +270,20 @@ export function ownedIds(db: Database, viewer: Viewer): string[] {
   return rows.map((r) => r.id);
 }
 
-// Ids of every collection the viewer owns or holds any grant on.
+// Ids of every collection the viewer owns, holds a direct grant on, or inherits via an ancestor collection.
 export function visibleCollectionIds(db: Database, viewer: Viewer): string[] {
   const user = subject(viewer).name;
   const principals = JSON.stringify(principalsOf(viewer));
   const rows = db
     .query(
-      `SELECT id FROM collections WHERE owner = ? OR id IN (
-         SELECT collection_id FROM collection_grants WHERE principal IN (SELECT value FROM json_each(?)))`,
+      `WITH RECURSIVE vis(id, depth) AS (
+         SELECT id, 0 FROM collections WHERE owner = ?
+         UNION
+         SELECT collection_id, 0 FROM collection_grants WHERE principal IN (SELECT value FROM json_each(?))
+         UNION
+         SELECT c.id, v.depth + 1 FROM collections c JOIN vis v ON c.parent_id = v.id WHERE v.depth < 32
+       )
+       SELECT DISTINCT id FROM vis`,
     )
     .all(user, principals) as { id: string }[];
   return rows.map((r) => r.id);

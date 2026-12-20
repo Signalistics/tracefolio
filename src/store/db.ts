@@ -139,6 +139,23 @@ const MIGRATIONS: string[] = [
   CREATE INDEX collection_grants_principal ON collection_grants (principal);
   ALTER TABLE artifacts ADD COLUMN collection_id TEXT REFERENCES collections (id) ON DELETE SET NULL;
   CREATE INDEX artifacts_collection ON artifacts (collection_id);`,
+  // 21: nested collections (parent_id), artifact tags, and FTS5 full-text search index.
+  `ALTER TABLE collections ADD COLUMN parent_id TEXT REFERENCES collections (id) ON DELETE SET NULL;
+  CREATE INDEX collections_parent ON collections (parent_id);
+  CREATE TABLE artifact_tags (
+    artifact_id TEXT NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, tag)
+  );
+  CREATE INDEX artifact_tags_tag ON artifact_tags (tag);
+  CREATE VIRTUAL TABLE artifact_fts USING fts5(
+    artifact_id UNINDEXED,
+    title,
+    description,
+    body,
+    comments,
+    tokenize = 'unicode61'
+  );`,
 ];
 
 const BUSY_MS = 5000;

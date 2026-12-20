@@ -28,7 +28,11 @@ const collectionsGrid = document.getElementById("folio-collections");
 const artifactsHeading = document.getElementById("folio-artifacts-heading");
 const collectionBar = document.getElementById("folio-collection-bar");
 const collectionBack = document.getElementById("folio-collection-back");
+const breadcrumbsNav = document.getElementById("folio-breadcrumbs");
 const collectionCrumb = document.getElementById("folio-collection-crumb");
+const typeFilterGroup = document.getElementById("folio-type-filters");
+const sortSelect = document.getElementById("folio-sort");
+const tagFilterRow = document.getElementById("folio-tag-filters");
 const collectionTitleEl = document.getElementById("folio-collection-title");
 const collectionDescEl = document.getElementById("folio-collection-desc");
 const collectionInfoEl = document.getElementById("folio-collection-info");
@@ -52,6 +56,10 @@ const params = new URLSearchParams(location.search);
 const askedScope = tabs.some((t) => t.dataset.scope === params.get("scope")) ? params.get("scope") : null;
 let scope = askedScope ?? "mine";
 let query = params.get("q") ?? "";
+let filterType = params.get("type") ?? "";
+let filterTag = params.get("tag") ?? "";
+let sortOrder = ["updated", "created", "title"].includes(params.get("sort")) ? params.get("sort") : "updated";
+if (sortSelect) sortSelect.value = sortOrder;
 let activeCollectionId = parseCollectionPath();
 let activeCollection = null;
 let cursor = null;
@@ -141,7 +149,10 @@ function folderCard(col) {
 
   const meta = document.createElement("span");
   meta.className = "folder-card-meta";
-  meta.textContent = artifactCountLabel(col.artifactCount);
+  const countBits = [];
+  if (col.childCount > 0) countBits.push(`${col.childCount} ${col.childCount === 1 ? "folder" : "folders"}`);
+  countBits.push(artifactCountLabel(col.artifactCount));
+  meta.textContent = countBits.join(" · ");
   foot.append(meta);
 
   const badges = document.createElement("div");
@@ -256,6 +267,27 @@ function card(item, keepRoom) {
     body.append(chip);
   }
 
+  if (item.tags && item.tags.length > 0) {
+    const tagWrap = document.createElement("div");
+    tagWrap.className = "card-tags";
+    for (const t of item.tags.slice(0, 5)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tag-chip";
+      btn.textContent = `#${t}`;
+      btn.setAttribute("aria-pressed", String(filterTag === t));
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        filterTag = filterTag === t ? "" : t;
+        cursor = null;
+        void load(false);
+      });
+      tagWrap.append(btn);
+    }
+    body.append(tagWrap);
+  }
+
   const foot = document.createElement("div");
   foot.className = "card-foot";
   const time = document.createElement("time");
@@ -351,6 +383,94 @@ function renderCollectionHeader(col) {
   collectionShareBtn.hidden = !col.canManage;
   collectionEditBtn.hidden = !col.canManage;
   collectionDeleteBtn.hidden = !col.canManage;
+  if (breadcrumbsNav && Array.isArray(col.breadcrumbs) && col.breadcrumbs.length > 0) {
+    const nodes = [];
+    const libLink = document.createElement("a");
+    libLink.className = "breadcrumb-link";
+    libLink.href = "/";
+    libLink.textContent = "← Library";
+    libLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      openLibrary({ push: true });
+    });
+    nodes.push(libLink);
+    col.breadcrumbs.forEach((crumb, idx) => {
+      const sep = document.createElement("span");
+      sep.className = "breadcrumb-sep";
+      sep.setAttribute("aria-hidden", "true");
+      sep.textContent = "/";
+      nodes.push(sep);
+      if (idx === col.breadcrumbs.length - 1) {
+        const cur = document.createElement("span");
+        cur.id = "folio-collection-crumb";
+        cur.className = "breadcrumb-current";
+        cur.textContent = crumb.title;
+        nodes.push(cur);
+      } else {
+        const a = document.createElement("a");
+        a.className = "breadcrumb-link";
+        a.href = `/c/${encodeURIComponent(crumb.id)}`;
+        a.textContent = crumb.title;
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          openCollection(crumb.id, { push: true });
+        });
+        nodes.push(a);
+      }
+    });
+    breadcrumbsNav.replaceChildren(...nodes);
+  }
+}
+
+function renderTagFilters(availableTags) {
+  if (!tagFilterRow) return;
+  const list = Array.isArray(availableTags) ? availableTags : [];
+  if (list.length === 0 && !filterTag) {
+    tagFilterRow.hidden = true;
+    tagFilterRow.replaceChildren();
+    return;
+  }
+  const nodes = [];
+  if (filterTag && !list.some((t) => t.tag === filterTag)) {
+    list.unshift({ tag: filterTag, count: 0 });
+  }
+  for (const t of list.slice(0, 18)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tag-chip";
+    btn.setAttribute("aria-pressed", String(filterTag === t.tag));
+    btn.textContent = t.count > 0 ? `#${t.tag} (${t.count})` : `#${t.tag}`;
+    btn.addEventListener("click", () => {
+      filterTag = filterTag === t.tag ? "" : t.tag;
+      cursor = null;
+      void load(false);
+    });
+    nodes.push(btn);
+  }
+  tagFilterRow.replaceChildren(...nodes);
+  tagFilterRow.hidden = false;
+}
+
+if (typeFilterGroup) {
+  for (const btn of typeFilterGroup.querySelectorAll("[data-type]")) {
+    btn.setAttribute("aria-pressed", String((btn.dataset.type ?? "") === filterType));
+    btn.addEventListener("click", () => {
+      filterType = btn.dataset.type ?? "";
+      for (const b of typeFilterGroup.querySelectorAll("[data-type]")) {
+        b.setAttribute("aria-pressed", String((b.dataset.type ?? "") === filterType));
+      }
+      cursor = null;
+      void load(false);
+    });
+  }
+}
+
+if (sortSelect) {
+  sortSelect.addEventListener("change", () => {
+    sortOrder = sortSelect.value;
+    cursor = null;
+    void load(false);
+  });
 }
 
 async function load(append) {
@@ -359,24 +479,35 @@ async function load(append) {
   if (!append) status.textContent = "Loading…";
 
   if (activeCollectionId) {
-    collectionsSection.hidden = true;
-    artifactsHeading.hidden = true;
     const qs = new URLSearchParams({ collection: activeCollectionId });
     if (query) qs.set("q", query);
+    if (filterType) qs.set("type", filterType);
+    if (filterTag) qs.set("tag", filterTag);
+    if (sortOrder !== "updated") qs.set("sort", sortOrder);
     if (append && cursor) qs.set("cursor", cursor);
     try {
-      const [colRes, page] = await Promise.all([
+      const childColQs = new URLSearchParams({ scope: "all", parent: activeCollectionId });
+      if (query) childColQs.set("q", query);
+      const [colRes, childColRes, page] = await Promise.all([
         append ? Promise.resolve(null) : api(`/api/collections/${encodeURIComponent(activeCollectionId)}`),
+        append ? Promise.resolve(null) : api(`/api/collections?${childColQs}`),
         api(`/api/artifacts?${qs}`),
       ]);
       if (mine !== request) return;
       if (colRes) renderCollectionHeader(colRes.collection);
+      if (childColRes) {
+        const subCols = childColRes.collections ?? [];
+        collectionsSection.hidden = subCols.length === 0;
+        collectionsGrid.replaceChildren(...subCols.map((c) => folderCard(c, childColRes.thumbnails)));
+        artifactsHeading.hidden = subCols.length === 0;
+      }
+      renderTagFilters(page.availableTags);
       if (!append) cards.replaceChildren();
       cards.append(...page.items.map((item) => card(item, page.thumbnails)));
       cursor = page.next;
       more.hidden = cursor === null;
-      status.textContent = cards.childElementCount === 0
-        ? (query ? `Nothing in this collection matches “${query}”.` : "This collection is empty. Create a new artifact or move one here.")
+      status.textContent = cards.childElementCount === 0 && collectionsSection.hidden
+        ? (query || filterType || filterTag ? "Nothing in this collection matches your filters." : "This collection is empty. Create a new artifact or move one here.")
         : "";
       status.classList.remove("error");
     } catch (err) {
@@ -410,16 +541,21 @@ async function load(append) {
   renderCollectionHeader(null);
   const qs = new URLSearchParams({ scope });
   if (query) qs.set("q", query);
-  else if (scope !== "pinned") qs.set("unfiled", "1");
+  else if (scope !== "pinned" && !filterType && !filterTag) qs.set("unfiled", "1");
+  if (filterType) qs.set("type", filterType);
+  if (filterTag) qs.set("tag", filterTag);
+  if (sortOrder !== "updated") qs.set("sort", sortOrder);
   if (append && cursor) qs.set("cursor", cursor);
   try {
     const colQs = new URLSearchParams({ scope });
+    if (!query) colQs.set("parent", "root");
     if (query) colQs.set("q", query);
     const [colRes, page] = await Promise.all([
-      append || scope === "pinned" ? Promise.resolve(null) : api(`/api/collections?${colQs}`),
+      append || scope === "pinned" || filterType || filterTag ? Promise.resolve(null) : api(`/api/collections?${colQs}`),
       api(`/api/artifacts?${qs}`),
     ]);
     if (mine !== request) return;
+    renderTagFilters(page.availableTags);
     if (!append) {
       const cols = colRes?.collections ?? [];
       collectionsGrid.replaceChildren(...cols.map(folderCard));
@@ -700,11 +836,15 @@ colForm.addEventListener("submit", async (event) => {
     } else {
       await api("/api/collections", {
         method: "POST",
-        body: { title: titleVal, ...(descVal ? { description: descVal } : {}) },
+        body: {
+          title: titleVal,
+          ...(descVal ? { description: descVal } : {}),
+          ...(activeCollectionId ? { parentId: activeCollectionId } : {}),
+        },
       });
       colDialog.close();
       if (activeCollectionId) {
-        openLibrary({ push: true });
+        void load(false);
       } else {
         if (scope !== "mine" && scope !== "all") {
           scope = "mine";

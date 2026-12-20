@@ -28,6 +28,8 @@
     </span>
     <span id="folio-picker" class="picker" hidden></span>
     <select id="folio-version" class="field" aria-label="Version" disabled></select>
+    <button id="folio-diff" class="button small plain" type="button" hidden>Diff</button>
+    <button id="folio-tags" class="button small plain" type="button" hidden>Tags</button>
     <button id="folio-collection" class="button small plain" type="button" hidden></button>
     <a id="folio-collection-link" class="button small plain" href="/" hidden></a>
     <button id="folio-pin" class="button small plain" type="button" aria-pressed="false" disabled>Pin</button>
@@ -92,6 +94,32 @@
     </aside>
   </div>
 </main>
+<dialog id="folio-diff-dialog" class="dialog diff-dialog" aria-labelledby="folio-diff-heading">
+  <div class="diff-head">
+    <h2 id="folio-diff-heading">Compare versions</h2>
+    <div class="diff-pickers">
+      <select id="folio-diff-from" class="field" aria-label="From version"></select>
+      <span class="muted" aria-hidden="true">&rarr;</span>
+      <select id="folio-diff-to" class="field" aria-label="To version"></select>
+    </div>
+    <button id="folio-diff-close" class="button small plain" type="button">Close</button>
+  </div>
+  <p id="folio-diff-summary" class="diff-summary muted"></p>
+  <p id="folio-diff-status" class="muted" role="status"></p>
+  <div id="folio-diff-body" class="diff-body"></div>
+</dialog>
+<dialog id="folio-tags-dialog" class="dialog" aria-labelledby="folio-tags-heading">
+  <form id="folio-tags-form" class="tags-form">
+    <h2 id="folio-tags-heading">Artifact tags</h2>
+    <p class="muted">Comma-separated tags (lowercase letters, numbers, hyphens, underscores).</p>
+    <input id="folio-tags-input" class="field" type="text" placeholder="design, q4, roadmap" autocomplete="off">
+    <p id="folio-tags-status" class="muted" role="status"></p>
+    <div class="dialog-actions">
+      <button id="folio-tags-cancel" class="button" type="button">Cancel</button>
+      <button id="folio-tags-save" class="button primary" type="submit">Save tags</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="folio-share-dialog" class="dialog" aria-labelledby="folio-share-heading">
   <h2 id="folio-share-heading">Share</h2>
   <p id="folio-share-collection-note" class="muted share-collection-note" hidden></p>

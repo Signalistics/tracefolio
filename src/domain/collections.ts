@@ -3,7 +3,7 @@
 // validation, folder-level listings, and safe assignment of artifacts to collections.
 import type { Database } from "bun:sqlite";
 import {
-  actingUser, atLeast, collectionLevelFor, levelFor, ownedCollectionIds, visibleCollectionIds, type Level,
+  actingUser, atLeast, collectionAncestorIds, collectionLevelFor, collectionSubtreeIds, levelFor, ownedCollectionIds, visibleCollectionIds, type Level,
 } from "./access";
 import { getArtifact } from "./artifacts";
 import { emitChange } from "./changes";
@@ -28,6 +28,7 @@ export type CollectionMeta = {
   owner: string;
   title: string;
   description: string | null;
+  parentId: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -47,7 +48,9 @@ export type CollectionSummary = CollectionMeta & {
   canManage: boolean;
   canAdd: boolean;
   artifactCount: number;
+  childCount: number;
   shared: boolean;
+  breadcrumbs: CollectionRef[];
   previewThumbs: CollectionThumb[];
 };
 
@@ -56,6 +59,7 @@ type CollectionRow = {
   owner: string;
   title: string;
   description: string | null;
+  parent_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -66,6 +70,7 @@ function toMeta(row: CollectionRow): CollectionMeta {
     owner: row.owner,
     title: row.title,
     description: row.description,
+    parentId: row.parent_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -100,38 +105,70 @@ export function getCollection(db: Database, id: string): CollectionMeta | null {
 export function createCollection(
   db: Database,
   viewer: Viewer,
-  input: { title: unknown; description?: unknown },
+  input: { title: unknown; description?: unknown; parentId?: unknown },
 ): CollectionMeta {
   const title = checkTitle(input.title);
   const description = checkDescription(input.description);
+  let parentId: string | null = null;
+  if (input.parentId !== undefined && input.parentId !== null && input.parentId !== "") {
+    if (typeof input.parentId !== "string") throw new CollectionError("bad_request", "parentId must be a string or null");
+    const parent = assertCanAddToCollection(db, viewer, input.parentId);
+    parentId = parent.id;
+  }
   const id = newId();
   const owner = actingUser(viewer);
   const now = new Date().toISOString();
   db.query(
-    "INSERT INTO collections (id, owner, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(id, owner, title, description, now, now);
-  return { id, owner, title, description, createdAt: now, updatedAt: now };
+    "INSERT INTO collections (id, owner, title, description, parent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).run(id, owner, title, description, parentId, now, now);
+  return { id, owner, title, description, parentId, createdAt: now, updatedAt: now };
 }
 
 export function updateCollection(
   db: Database,
   viewer: Viewer,
   id: string,
-  patch: { title?: unknown; description?: unknown },
+  patch: { title?: unknown; description?: unknown; parentId?: unknown },
 ): CollectionMeta {
   const level = collectionLevelFor(db, viewer, id);
   if (level === null) throw new CollectionError("not_found", "not found");
   if (level !== "owner") throw new CollectionError("forbidden", "only the collection owner can edit it");
-  if (patch.title === undefined && patch.description === undefined) {
-    throw new CollectionError("bad_request", "send title and/or description");
+  if (patch.title === undefined && patch.description === undefined && patch.parentId === undefined) {
+    throw new CollectionError("bad_request", "send title, description, and/or parentId");
   }
   const existing = getCollection(db, id);
   if (!existing) throw new CollectionError("not_found", "not found");
   const title = patch.title === undefined ? existing.title : checkTitle(patch.title);
   const description = patch.description === undefined ? existing.description : checkDescription(patch.description);
+  let parentId = existing.parentId;
+  if (patch.parentId !== undefined) {
+    if (patch.parentId === null || patch.parentId === "") {
+      parentId = null;
+    } else {
+      if (typeof patch.parentId !== "string") throw new CollectionError("bad_request", "parentId must be a string or null");
+      if (patch.parentId === id) throw new CollectionError("bad_request", "a collection cannot be its own parent");
+      assertCanAddToCollection(db, viewer, patch.parentId);
+      const subtree = new Set(collectionSubtreeIds(db, id));
+      if (subtree.has(patch.parentId)) {
+        throw new CollectionError("bad_request", "a collection cannot be moved inside one of its own sub-collections");
+      }
+      parentId = patch.parentId;
+    }
+  }
   const now = new Date().toISOString();
-  db.query("UPDATE collections SET title = ?, description = ?, updated_at = ? WHERE id = ?").run(title, description, now, id);
-  return { ...existing, title, description, updatedAt: now };
+  const parentChanged = parentId !== existing.parentId;
+  db.transaction(() => {
+    db.query("UPDATE collections SET title = ?, description = ?, parent_id = ?, updated_at = ? WHERE id = ?").run(
+      title, description, parentId, now, id,
+    );
+    if (parentChanged) {
+      const subtree = collectionSubtreeIds(db, id);
+      db.query("UPDATE artifacts SET access_epoch = access_epoch + 1 WHERE collection_id IN (SELECT value FROM json_each(?))").run(
+        JSON.stringify(subtree),
+      );
+    }
+  }).immediate();
+  return { ...existing, title, description, parentId, updatedAt: now };
 }
 
 // Deletes the collection while keeping all member artifacts intact (unfiled back to collection_id = NULL).
@@ -143,14 +180,18 @@ export function deleteCollection(db: Database, viewer: Viewer, id: string): { un
   const affected = db.transaction(() => {
     const col = db.query("SELECT id FROM collections WHERE id = ?").get(id);
     if (!col) throw new CollectionError("not_found", "not found");
+    const subtree = collectionSubtreeIds(db, id);
     const rows = db
-      .query("UPDATE artifacts SET collection_id = NULL, access_epoch = access_epoch + 1 WHERE collection_id = ? RETURNING id")
+      .query("UPDATE artifacts SET access_epoch = access_epoch + 1 WHERE collection_id IN (SELECT value FROM json_each(?)) RETURNING id")
+      .all(JSON.stringify(subtree)) as { id: string }[];
+    const unfiledRows = db
+      .query("UPDATE artifacts SET collection_id = NULL WHERE collection_id = ? RETURNING id")
       .all(id) as { id: string }[];
     db.query("DELETE FROM collections WHERE id = ?").run(id);
-    return rows.map((r) => r.id);
+    return { affected: rows.map((r) => r.id), unfiled: unfiledRows.length };
   }).immediate();
-  for (const artifactId of affected) emitChange(artifactId, { type: "access" });
-  return { unfiled: affected.length };
+  for (const artifactId of affected.affected) emitChange(artifactId, { type: "access" });
+  return { unfiled: affected.unfiled };
 }
 
 // Verifies the viewer can place a new or owned artifact into `collectionId`.
@@ -231,12 +272,20 @@ export function collectionIdsInScope(db: Database, viewer: Viewer, scope: Scope)
 export function listCollections(
   db: Database,
   viewer: Viewer,
-  opts: { scope: Scope; q?: string; addableOnly?: boolean },
+  opts: { scope: Scope; q?: string; addableOnly?: boolean; parentId?: string | null },
 ): CollectionSummary[] {
   const ids = collectionIdsInScope(db, viewer, opts.scope);
   if (ids.length === 0) return [];
   const where = ["id IN (SELECT value FROM json_each(?))"];
   const params: string[] = [JSON.stringify(ids)];
+  if (opts.parentId === null) {
+    // Root view: show top-level collections, plus shared sub-collections whose parent the viewer can't see.
+    where.push("(parent_id IS NULL OR parent_id NOT IN (SELECT value FROM json_each(?)))");
+    params.push(JSON.stringify(ids));
+  } else if (opts.parentId !== undefined) {
+    where.push("parent_id = ?");
+    params.push(opts.parentId);
+  }
   const q = opts.q?.trim();
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
@@ -278,6 +327,11 @@ export function listCollections(
     }
   }
 
+  const childCountRows = db
+    .query("SELECT parent_id, count(*) AS n FROM collections WHERE parent_id IN (SELECT value FROM json_each(?)) GROUP BY parent_id")
+    .all(matchedJson) as { parent_id: string; n: number }[];
+  const childCounts = new Map(childCountRows.map((r) => [r.parent_id, r.n]));
+
   const summaries: CollectionSummary[] = [];
   for (const row of rows) {
     const level = collectionLevelFor(db, viewer, row.id);
@@ -290,11 +344,25 @@ export function listCollections(
       canManage: level === "owner",
       canAdd,
       artifactCount: counts.get(row.id) ?? 0,
+      childCount: childCounts.get(row.id) ?? 0,
       shared: sharedSet.has(row.id),
+      breadcrumbs: visibleBreadcrumbs(db, viewer, row.id),
       previewThumbs: thumbsByCol.get(row.id) ?? [],
     });
   }
   return summaries;
+}
+
+// Breadcrumb chain (root -> self) containing only ancestors visible to `viewer`.
+function visibleBreadcrumbs(db: Database, viewer: Viewer, id: string): CollectionRef[] {
+  const chain = collectionAncestorIds(db, id).reverse();
+  const refs = visibleCollectionRefs(db, viewer, chain);
+  const out: CollectionRef[] = [];
+  for (const cid of chain) {
+    const ref = refs.get(cid);
+    if (ref) out.push(ref);
+  }
+  return out;
 }
 
 // One collection's summary for `viewer`, or null when invisible/missing.
@@ -305,6 +373,9 @@ export function describeCollection(db: Database, viewer: Viewer, id: string): Co
   if (!col) return null;
   const count = (
     db.query("SELECT count(*) AS n FROM artifacts WHERE deleted_at IS NULL AND collection_id = ?").get(id) as { n: number }
+  ).n;
+  const childCount = (
+    db.query("SELECT count(*) AS n FROM collections WHERE parent_id = ?").get(id) as { n: number }
   ).n;
   const shared = db.query("SELECT 1 FROM collection_grants WHERE collection_id = ? LIMIT 1").get(id) !== null;
   const thumbRows = db
@@ -322,7 +393,9 @@ export function describeCollection(db: Database, viewer: Viewer, id: string): Co
     canManage: level === "owner",
     canAdd: atLeast(level, "admin"),
     artifactCount: count,
+    childCount,
     shared,
+    breadcrumbs: visibleBreadcrumbs(db, viewer, id),
     previewThumbs: thumbRows.map((r) => ({ artifactId: r.artifact_id, version: r.version })),
   };
 }

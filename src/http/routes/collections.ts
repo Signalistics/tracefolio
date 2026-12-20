@@ -17,6 +17,7 @@ export function createCollectionsRoutes(ctx: AppContext) {
     owner: c.owner,
     title: c.title,
     description: c.description,
+    parentId: c.parentId,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
     url: collectionUrl(c.id),
@@ -24,7 +25,9 @@ export function createCollectionsRoutes(ctx: AppContext) {
     canManage: c.canManage,
     canAdd: c.canAdd,
     artifactCount: c.artifactCount,
+    childCount: c.childCount,
     shared: c.shared,
+    breadcrumbs: c.breadcrumbs,
     thumbnails: c.previewThumbs.map((t) => `/api/artifacts/${t.artifactId}/thumbnail/${t.version}`),
   });
 
@@ -37,17 +40,20 @@ export function createCollectionsRoutes(ctx: AppContext) {
           const scope = url.searchParams.get("scope") ?? "mine";
           if (!(SCOPES as readonly string[]).includes(scope)) throw badRequest(`scope must be one of ${SCOPES.join(", ")}`);
           const addableOnly = url.searchParams.get("addable") === "1" || url.searchParams.get("addable") === "true";
+          const parentParam = url.searchParams.get("parent");
+          const parentId = parentParam === null ? undefined : parentParam === "root" || parentParam === "" ? null : parentParam;
           const items = listCollections(db, viewer, {
             scope: scope as Scope,
             q: url.searchParams.get("q") ?? undefined,
             addableOnly,
+            parentId,
           });
           return json({ collections: items.map(collectionJson), thumbnails: thumbnails.available() });
         },
         POST: async () => {
-          const usage = 'send {"title": "...", "description"?: "..."}';
-          const { title, description } = await readFields(req, ["title", "description"], usage);
-          const created = createCollection(db, viewer, { title, description });
+          const usage = 'send {"title": "...", "description"?: "...", "parentId"?: "<id>" | null}';
+          const { title, description, parentId } = await readFields(req, ["title", "description", "parentId"], usage);
+          const created = createCollection(db, viewer, { title, description, parentId });
           const summary = describeCollection(db, viewer, created.id)!;
           return json({ collection: collectionJson(summary) }, 201);
         },
@@ -66,9 +72,9 @@ export function createCollectionsRoutes(ctx: AppContext) {
           });
         },
         PATCH: async () => {
-          const usage = 'send {"title"?: "...", "description"?: "..." | null}';
-          const { title, description } = await readFields(req, ["title", "description"], usage);
-          updateCollection(db, viewer, id, { title, description });
+          const usage = 'send {"title"?: "...", "description"?: "..." | null, "parentId"?: "<id>" | null}';
+          const { title, description, parentId } = await readFields(req, ["title", "description", "parentId"], usage);
+          updateCollection(db, viewer, id, { title, description, parentId });
           const summary = describeCollection(db, viewer, id)!;
           return json({ collection: collectionJson(summary) });
         },

@@ -10,6 +10,7 @@ import { mountComments } from "./comments.js";
 import { isTabId, newTabId } from "./tabid.js";
 import { fullTime, shortDate } from "./format.js";
 import { mountPicker } from "./picker.js";
+import { mountDiffDialog } from "./shell-diff.js";
 import { mountPermissionsDialog } from "./shell-permissions.js";
 
 // A view link is renewed a minute before it expires, or halfway through a lifetime shorter than
@@ -29,6 +30,14 @@ const $ = (id) => document.getElementById(id);
 const frame = $("folio-frame");
 const title = $("folio-title");
 const versionPicker = $("folio-version");
+const diffButton = $("folio-diff");
+const tagsButton = $("folio-tags");
+const tagsDialog = $("folio-tags-dialog");
+const tagsForm = $("folio-tags-form");
+const tagsInput = $("folio-tags-input");
+const tagsStatus = $("folio-tags-status");
+const tagsCancel = $("folio-tags-cancel");
+const tagsSave = $("folio-tags-save");
 const collectionButton = $("folio-collection");
 const collectionLink = $("folio-collection-link");
 const pinButton = $("folio-pin");
@@ -624,7 +633,60 @@ function renderVersions() {
     }),
   );
   versionPicker.disabled = info.versions.length < 2;
+  diffButton.hidden = info.versions.length < 2;
 }
+
+mountDiffDialog({
+  base,
+  diffButton,
+  diffDialog: $("folio-diff-dialog"),
+  diffFrom: $("folio-diff-from"),
+  diffTo: $("folio-diff-to"),
+  diffSummary: $("folio-diff-summary"),
+  diffBody: $("folio-diff-body"),
+  diffStatus: $("folio-diff-status"),
+  diffClose: $("folio-diff-close"),
+  getVersions: () => info?.versions ?? [],
+});
+
+function renderTagsButton() {
+  if (!info) return;
+  const tags = info.artifact.tags ?? [];
+  tagsButton.hidden = !info.canEdit && tags.length === 0;
+  tagsButton.textContent = tags.length > 0 ? `Tags (${tags.length})` : "Tags";
+  tagsButton.title = tags.length > 0 ? tags.join(", ") : "Add or edit tags";
+}
+
+tagsButton.addEventListener("click", () => {
+  if (!info) return;
+  const tags = info.artifact.tags ?? [];
+  tagsInput.value = tags.join(", ");
+  tagsInput.disabled = !info.canEdit;
+  tagsSave.hidden = !info.canEdit;
+  tagsStatus.textContent = "";
+  tagsStatus.classList.remove("error");
+  tagsDialog.showModal();
+});
+tagsCancel.addEventListener("click", () => tagsDialog.close());
+tagsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!info || !info.canEdit) return;
+  const parsed = tagsInput.value.split(",").map((s) => s.trim()).filter(Boolean);
+  tagsSave.disabled = true;
+  tagsStatus.textContent = "Saving…";
+  tagsStatus.classList.remove("error");
+  try {
+    const res = await api(`${base}/tags`, { method: "PUT", body: { tags: parsed } });
+    info.artifact.tags = res.tags;
+    renderTagsButton();
+    tagsDialog.close();
+  } catch (err) {
+    tagsStatus.textContent = err.message || "Could not save tags.";
+    tagsStatus.classList.add("error");
+  } finally {
+    tagsSave.disabled = false;
+  }
+});
 
 // The address names a version only when it is not the current one, so a reload follows the current one.
 function showInAddress(n) {
@@ -854,6 +916,7 @@ async function start() {
   }
   renderTitle();
   renderVersions();
+  renderTagsButton();
   renderCollection();
   renderPin();
   pinButton.disabled = false;

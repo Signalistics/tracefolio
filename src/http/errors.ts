@@ -14,6 +14,7 @@ import { DictationError } from "../domain/dictation";
 import { ModelError, type ModelErrorCode } from "../domain/models/errors";
 import { ConsentError } from "../domain/permissions";
 import { SampleError } from "../domain/sample";
+import { TagError } from "../domain/tags";
 import { TtsError } from "../domain/tts";
 import { DuplicateTokenError, InvalidNameError } from "../domain/tokens";
 import { TypedError } from "../domain/types/schemas";
@@ -110,7 +111,7 @@ export function toResponse(e: unknown): Response {
   if (e instanceof CdnError) return errorResponse(400, e.code, e.message, {}, { url: e.url });
   if (e instanceof AssetError) return errorResponse(e.code === "not_uploader" ? 403 : 400, e.code, e.message);
   if (e instanceof NotFoundError) return errorResponse(404, e.code, NOT_FOUND_MESSAGE);
-  if (e instanceof BadPathError || e instanceof ContentError || e instanceof NotUtf8Error || e instanceof BadCursorError || e instanceof GrantError || e instanceof CapabilityError || e instanceof BadBundleError || e instanceof TypedError || e instanceof UnsupportedFormatError) {
+  if (e instanceof BadPathError || e instanceof ContentError || e instanceof NotUtf8Error || e instanceof BadCursorError || e instanceof GrantError || e instanceof CapabilityError || e instanceof BadBundleError || e instanceof TypedError || e instanceof TagError || e instanceof UnsupportedFormatError) {
     return errorResponse(400, e.code, e.message);
   }
   console.error("internal error:", e);

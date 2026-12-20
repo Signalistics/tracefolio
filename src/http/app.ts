@@ -13,11 +13,14 @@ import {
 } from "../domain/artifacts";
 import { assertCanAddToCollection, collectionIdsInScope, describeCollection, getCollection, listCollections, visibleCollectionRefs } from "../domain/collections";
 import { openCounts } from "../domain/comments";
+import { diffVersions } from "../domain/diff";
 import { actor, resolveViewer, type Viewer } from "../domain/identity";
 import { recordPerson } from "../domain/people";
 import { isPinned, pin, unpin } from "../domain/pins";
 import { INDEX_FILE, PAGE_PREFIX } from "../domain/paths";
 import { SCOPES, defaultScope, idsInScope, type Scope } from "../domain/scopes";
+import { reindexArtifact, searchArtifactIds } from "../domain/search";
+import { listAllTagsForIds, listTagsForArtifact, listTagsForArtifacts, setArtifactTags } from "../domain/tags";
 import { createThrottle } from "../domain/throttle";
 import { currentThumbs, thumbOf } from "../domain/thumbnails";
 import type { VideoTranscoder } from "../domain/transcode";
@@ -31,7 +34,7 @@ import { HttpError, toResponse } from "./errors";
 import { eventStream } from "./events";
 import {
   DEFAULT_LIMIT, MAX_LIMIT, SCALAR_FIELDS, TYPE_NAME, badRequest, byMethod, checkSameSite, clientAddress,
-  integerParam, json, nonNegIntParam, notFound, openedElsewhere, readJson, readUpload, requireBoundedBody,
+  integerParam, json, nonNegIntParam, notFound, openedElsewhere, readFields, readJson, readUpload, requireBoundedBody,
   requireLevel, safeNext, type AddressSource, type AppContext,
 } from "./helpers";
 import { serveBlob } from "./ranges";
@@ -121,8 +124,21 @@ export function appHandler(
       listIds = idsInScope(db, viewer, scope as Scope);
       if (unfiled) excludeCollectionIds = collectionIdsInScope(db, viewer, scope as Scope);
     }
+    const q = url.searchParams.get("q") ?? undefined;
+    const typeParam = url.searchParams.get("type") ?? undefined;
+    if (typeParam !== undefined && !TYPE_NAME.test(typeParam)) throw badRequest("invalid type filter");
+    const tagParam = url.searchParams.get("tag")?.trim().toLowerCase() || undefined;
+    const sortParam = url.searchParams.get("sort") ?? "updated";
+    if (sortParam !== "updated" && sortParam !== "created" && sortParam !== "title") {
+      throw badRequest("sort must be one of updated, created, title");
+    }
+    const ftsIds = q && q.trim() ? (searchArtifactIds(db, q) ?? undefined) : undefined;
     const { items, next } = listArtifacts(db, listIds, {
-      q: url.searchParams.get("q") ?? undefined,
+      q,
+      ftsIds,
+      type: typeParam,
+      tag: tagParam,
+      sort: sortParam,
       limit,
       cursor: url.searchParams.get("cursor") ?? undefined,
       collectionId,
@@ -130,6 +146,8 @@ export function appHandler(
     });
     const thumbs = currentThumbs(db, items.map((a) => a.id));
     const counts = openCounts(db, viewer, items.map((a) => a.id));
+    const tagsById = listTagsForArtifacts(db, items.map((a) => a.id));
+    const availableTags = listAllTagsForIds(db, listIds);
     const colRefs = visibleCollectionRefs(db, viewer, items.map((a) => a.collectionId));
     const me = actingUser(viewer);
     const thumbnail = (id: string) => {
@@ -141,6 +159,7 @@ export function appHandler(
         const col = a.collectionId === null ? null : (colRefs.get(a.collectionId) ?? null);
         return {
           ...a,
+          tags: tagsById.get(a.id) ?? [],
           collectionId: col?.id ?? null,
           collection: col ? { id: col.id, title: col.title, url: collectionUrl(col.id) } : null,
           canMove: a.owner === me,
@@ -150,6 +169,7 @@ export function appHandler(
           ...openCommentsOf(counts, a.id),
         };
       }),
+      availableTags,
       next,
       thumbnails: thumbnails.available(),
     });
@@ -162,7 +182,7 @@ export function appHandler(
     const artifact = getArtifact(db, id)!;
     const colSummary = artifact.collectionId === null ? null : describeCollection(db, viewer, artifact.collectionId);
     const me = actingUser(viewer);
-    const sanitizedArtifact = { ...artifact, collectionId: colSummary?.id ?? null };
+    const sanitizedArtifact = { ...artifact, collectionId: colSummary?.id ?? null, tags: listTagsForArtifact(db, id) };
     return json({
       artifact: sanitizedArtifact,
       collection: colSummary
@@ -171,6 +191,7 @@ export function appHandler(
             title: colSummary.title,
             url: collectionUrl(colSummary.id),
             shared: colSummary.shared,
+            breadcrumbs: colSummary.breadcrumbs,
             ...(colSummary.canManage ? { grants: listCollectionGrants(db, colSummary.id) } : {}),
           }
         : null,
@@ -208,7 +229,26 @@ export function appHandler(
       requireLevel(db, viewer, id, "owner");
     }
     restoreArtifact(db, id, { publicAppOrigin: cfg.publicAppOrigin, by: actor(viewer) });
+    reindexArtifact(db, cfg, id);
     return json({ restored: true });
+  };
+
+  const putTags = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
+    requireLevel(db, viewer, id, ACTION_LEVELS["files.write"]);
+    const { tags } = await readFields(req, ["tags"], 'send {"tags": ["..."]}');
+    const saved = setArtifactTags(db, id, tags);
+    return json({ artifactId: id, tags: saved });
+  };
+
+  const diffRoute = (url: URL, id: string, viewer: Viewer): Response => {
+    requireLevel(db, viewer, id, "view");
+    const fromN = integerParam(url.searchParams.get("from"), "from");
+    const toN = integerParam(url.searchParams.get("to"), "to");
+    if (fromN === undefined || toN === undefined) throw badRequest("from and to version numbers are required");
+    const fromV = getVersion(db, id, fromN);
+    const toV = getVersion(db, id, toN);
+    if (!fromV || !toV) throw notFound();
+    return json(diffVersions(cfg, fromV, toV));
   };
 
   const putGrants = async (req: Request, id: string, viewer: Viewer): Promise<Response> => {
@@ -421,6 +461,10 @@ export function appHandler(
         return byMethod(req, { PUT: () => putGrants(req, id, viewer) });
       case "collection":
         return byMethod(req, { PUT: () => putArtifactCollection(req, id, viewer) });
+      case "tags":
+        return byMethod(req, { PUT: () => putTags(req, id, viewer) });
+      case "diff":
+        return byMethod(req, { GET: () => diffRoute(url, id, viewer) });
       case "permissions":
         return byMethod(req, { GET: () => listPermissionsRoute(url, id, viewer) });
       case "sample":

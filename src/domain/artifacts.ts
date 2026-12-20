@@ -9,6 +9,7 @@ import { blobPath, putBlob } from "../store/blobs";
 import { configOf, parseCapabilities } from "./capabilities";
 import { localize, localizeCss, type Fetcher } from "./cdn";
 import { emitChange } from "./changes";
+import { reindexArtifact, removeArtifactFromSearch } from "./search";
 import { declaredFilesTarget, filesTargetsEqual } from "./files/rules";
 import { newId } from "./ids";
 import { mcpScopeChangedForConsent, parseAllowlist } from "./mcp/rules";
@@ -388,14 +389,27 @@ export function listVersions(db: Database, id: string): VersionSummary[] {
   return rows.map((r) => ({ n: r.n, author: r.author, label: r.label, createdAt: r.created_at }));
 }
 
-// Newest-updated first. `ids` is the set the caller may see (access is decided elsewhere); trashed
+export type ArtifactSort = "updated" | "created" | "title";
+
+// Newest-updated first by default. `ids` is the set the caller may see (access is decided elsewhere); trashed
 // artifacts are never listed. `next` is the cursor for the following page, null at the end.
 export function listArtifacts(
   db: Database,
   ids: string[] | "all",
-  opts: { q?: string; limit: number; cursor?: string; collectionId?: string; excludeCollectionIds?: string[] },
+  opts: {
+    q?: string;
+    ftsIds?: string[];
+    type?: string;
+    tag?: string;
+    sort?: ArtifactSort;
+    limit: number;
+    cursor?: string;
+    collectionId?: string;
+    excludeCollectionIds?: string[];
+  },
 ): { items: ArtifactMeta[]; next: string | null } {
   if (!Number.isSafeInteger(opts.limit) || opts.limit < 1) throw new RangeError(`limit must be a positive integer, got ${opts.limit}`);
+  const sort: ArtifactSort = opts.sort ?? "updated";
   const where = ["deleted_at IS NULL"];
   const params: (string | number)[] = [];
   if (ids !== "all") {
@@ -410,27 +424,50 @@ export function listArtifacts(
     where.push("(collection_id IS NULL OR collection_id NOT IN (SELECT value FROM json_each(?)))");
     params.push(JSON.stringify(opts.excludeCollectionIds));
   }
+  if (opts.type !== undefined) {
+    if (opts.type === "page") where.push("type IS NULL");
+    else {
+      where.push("type = ?");
+      params.push(opts.type);
+    }
+  }
+  if (opts.tag !== undefined) {
+    where.push("id IN (SELECT artifact_id FROM artifact_tags WHERE tag = ?)");
+    params.push(opts.tag);
+  }
   const q = opts.q?.trim();
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-    where.push("(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
-    params.push(like, like);
+    if (opts.ftsIds && opts.ftsIds.length > 0) {
+      where.push("(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR id IN (SELECT value FROM json_each(?)))");
+      params.push(like, like, JSON.stringify(opts.ftsIds));
+    } else {
+      where.push("(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
+      params.push(like, like);
+    }
   }
+  const orderCol = sort === "created" ? "created_at" : sort === "title" ? "lower(title)" : "updated_at";
+  const orderDir = sort === "title" ? "ASC" : "DESC";
+  const cmp = sort === "title" ? ">" : "<";
   if (opts.cursor !== undefined) {
-    const [updatedAt, id] = decodeCursor(opts.cursor);
-    where.push("(updated_at < ? OR (updated_at = ? AND id < ?))");
-    params.push(updatedAt, updatedAt, id);
+    const [val, id] = decodeCursor(opts.cursor);
+    where.push(`(${orderCol} ${cmp} ? OR (${orderCol} = ? AND id ${cmp} ?))`);
+    params.push(val, val, id);
   }
   const rows = db
-    .query(`SELECT * FROM artifacts WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`)
+    .query(`SELECT * FROM artifacts WHERE ${where.join(" AND ")} ORDER BY ${orderCol} ${orderDir}, id ${orderDir} LIMIT ?`)
     .all(...params, opts.limit + 1) as ArtifactRow[];
   const page = rows.slice(0, opts.limit);
   const last = page[page.length - 1];
-  return { items: page.map(toMeta), next: rows.length > opts.limit && last ? encodeCursor(last) : null };
+  const cursorVal = (row: ArtifactRow) => (sort === "created" ? row.created_at : sort === "title" ? row.title.toLowerCase() : row.updated_at);
+  return {
+    items: page.map(toMeta),
+    next: rows.length > opts.limit && last ? encodeCursorValue(cursorVal(last), last.id) : null,
+  };
 }
 
-function encodeCursor(row: ArtifactRow): string {
-  return Buffer.from(JSON.stringify([row.updated_at, row.id])).toString("base64url");
+function encodeCursorValue(val: string, id: string): string {
+  return Buffer.from(JSON.stringify([val, id])).toString("base64url");
 }
 
 function decodeCursor(cursor: string): [string, string] {
@@ -488,6 +525,7 @@ export async function createArtifact(
         url: `${cfg.publicAppOrigin}/a/${id}`,
       }, now);
     })();
+    reindexArtifact(db, cfg, id);
     emitChange(id, { type: "version", n: 1, author: input.author });
     if (queued > 0) notifyWebhooks();
     return { id, version: 1 };
@@ -634,6 +672,7 @@ export async function publishVersion(
     for (const r of resetConsents) {
       emitChange(id, { type: "consent", viewer: r.viewer, capability: r.capability, state: "prompt" });
     }
+    reindexArtifact(db, cfg, id);
     emitChange(id, { type: "version", n: result.version, author: input.author });
     if (queued > 0) notifyWebhooks();
     return result;
@@ -666,6 +705,7 @@ export function trashArtifact(db: Database, id: string, event?: ArtifactEventCon
       }, now);
     }
   }).immediate();
+  removeArtifactFromSearch(db, id);
   emitChange(id, { type: "access" });
   if (queued > 0) notifyWebhooks();
 }

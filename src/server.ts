@@ -9,6 +9,7 @@ import { anyAdmin, issueLink, warmPasswordCheck, welcomeLink } from "./domain/ac
 import { purgeTrash } from "./domain/artifacts";
 import { failUnfinished, stopAnswers } from "./domain/comments/answers";
 import { createRoomHub } from "./domain/room/hub";
+import { rebuildSearchIndex } from "./domain/search";
 import { purgeSignins } from "./domain/signins";
 import { purgeSessions } from "./domain/storage";
 import { startTranscoder, type VideoTranscoder } from "./domain/transcode";
@@ -123,6 +124,13 @@ export function startServer(cfg: Config): RunningServer {
   // must not make this process report the version on disk instead of the one it runs.
   currentVersion();
   const db = openDb(cfg.dataDir);
+  try {
+    const ftsCount = (db.query("SELECT count(*) AS n FROM artifact_fts").get() as { n: number }).n;
+    const artCount = (db.query("SELECT count(*) AS n FROM artifacts WHERE deleted_at IS NULL").get() as { n: number }).n;
+    if (ftsCount === 0 && artCount > 0) rebuildSearchIndex(db, cfg);
+  } catch {
+    // Best-effort initial backfill; writes keep the index current going forward.
+  }
   clearInstalledVersion(db); // this process runs the code on disk
   failUnfinished(db); // a model's answer the last process left running will never finish
   sweepTmp(cfg.dataDir, new Date(), HOUR_MS, isExportFile); // leftovers from a crash; no export outlives the process

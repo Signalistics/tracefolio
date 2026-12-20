@@ -129,6 +129,10 @@ describe("folio-admin", () => {
 
   test("a database at version 6 upgrades to accounts without touching its grants", async () => {
     const old = openDb(dir);
+    old.run("DROP TABLE artifact_fts");
+    old.run("DROP TABLE artifact_tags");
+    old.run("DROP INDEX collections_parent");
+    old.run("ALTER TABLE collections DROP COLUMN parent_id");
     old.run("DROP INDEX artifacts_collection");
     old.run("ALTER TABLE artifacts DROP COLUMN collection_id");
     old.run("DROP TABLE collection_grants");
@@ -158,7 +162,7 @@ describe("folio-admin", () => {
     old.close();
 
     const upgraded = openDb(dir);
-    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 20 });
+    expect(upgraded.query("PRAGMA user_version").get()).toEqual({ user_version: 21 });
     expect(upgraded.query("SELECT artifact_id, principal, level FROM grants").all()).toEqual([{ artifact_id: "a", principal: "user:frank", level: "view" }]);
     expect(upgraded.query("SELECT count(*) AS n FROM accounts").get()).toEqual({ n: 0 });
     expect(upgraded.query("SELECT count(*) AS n FROM account_links").get()).toEqual({ n: 0 });
